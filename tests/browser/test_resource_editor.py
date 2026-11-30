@@ -77,7 +77,7 @@ def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
         dialog = page.get_by_role("dialog")
         expect(dialog.get_by_role("heading", name="资源失效预警")).to_be_visible()
         expect(dialog).to_contain_text("工具 order_lookup 丢失")
-        expect(dialog).to_contain_text("下次保存时会从最新配置中剔除")
+        expect(dialog).to_contain_text("下次保存最新配置时会移除失效项")
         expect(dialog).to_contain_text("Hook audit_hook 配置已调整")
         expect(dialog).to_contain_text(
             "audit_level，并使用代码中声明的默认值"  # noqa: RUF001

@@ -2,11 +2,10 @@
 defineProps({
   items: { type: Array, default: () => [] },
   title: { type: String, default: "代码注册项" },
-  description: { type: String, default: "当前进程通过装饰器登记的代码能力。" },
   actionLabel: { type: String, default: "创建配置" },
   actionable: { type: Boolean, default: true },
   usageLabel: { type: String, default: "仅供配置引用" },
-  emptyText: { type: String, default: "当前进程还没有发现此类代码注册项。" },
+  emptyText: { type: String, default: "暂无注册项。请确认启动时已导入注册模块。" },
 });
 
 defineEmits(["create"]);
@@ -51,7 +50,6 @@ function memberLabel(item) {
     <header>
       <div>
         <h2>{{ title }}</h2>
-        <UiDescription>{{ description }}</UiDescription>
       </div>
       <span>{{ items.length }}</span>
     </header>

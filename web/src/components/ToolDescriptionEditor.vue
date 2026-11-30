@@ -41,7 +41,6 @@ function fieldType(schema = {}) {
       <header>
         <div>
           <h3>模型可见描述<RequiredMark /></h3>
-          <UiDescription>模型根据这段说明判断何时使用该工具。</UiDescription>
         </div>
         <UiButton
           variant="ghost"
@@ -64,7 +63,7 @@ function fieldType(schema = {}) {
       <header>
         <div>
           <h3>参数说明</h3>
-          <UiDescription>参数结构来自函数签名，描述会写入模型看到的工具 Schema。</UiDescription>
+          <UiDescription>参数来自函数签名，说明会随工具 Schema 提供给模型。</UiDescription>
         </div>
         <span>{{ parameters.length }} 个参数</span>
       </header>

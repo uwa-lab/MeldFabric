@@ -351,7 +351,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
       </div>
       <span v-if="connectionSource" class="connection-hint">选择后续任务 · Esc 取消</span
       ><span v-else-if="dependencyTarget" class="connection-hint">选择一个前置任务 · Esc 取消</span>
-      <span v-else class="canvas-hint">拖动画布 · 拖拽任务 · 右击打开操作</span>
+      <span v-else class="canvas-hint">拖动画布 · 拖拽任务 · 右击或长按打开操作</span>
     </div>
 
     <svg
@@ -481,12 +481,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
       @dismiss="menu.open = false"
     />
 
-    <ModalFrame
-      v-if="editingTask"
-      title="编辑工作流任务"
-      description="设置当前节点的指令与依赖关系。"
-      @dismiss="editingTask = null"
-    >
+    <ModalFrame v-if="editingTask" title="编辑工作流任务" @dismiss="editingTask = null">
       <div class="workflow-task-editor">
         <TechnicalId label="Task ID" :value="editingTask.id" />
         <label

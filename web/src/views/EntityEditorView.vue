@@ -310,10 +310,13 @@ async function save() {
 }
 
 async function remove() {
-  const ok = await confirmAction(
-    `删除“${draft.value.display_name || draft.value.name}”并解除所有相关挂载。持久化会话和记忆不会自动清理。`,
-    { title: "永久删除配置？", confirmText: "删除", danger: true },
-  );
+  const name = draft.value.display_name || draft.value.name;
+  const retained = effectiveType.value === "agents" ? "会话快照和长期记忆将保留。" : "";
+  const ok = await confirmAction(`删除「${name}」并解除相关挂载。${retained}`, {
+    title: "永久删除配置？",
+    confirmText: "删除",
+    danger: true,
+  });
   if (!ok) return;
   try {
     await deleteEntity(effectiveType.value, props.id);
@@ -430,12 +433,7 @@ onBeforeUnmount(() => setEditorDirty(false));
       <p v-else class="empty-state">当前没有其他配置引用此项。</p>
     </ModalFrame>
 
-    <ModalFrame
-      v-if="topologyData"
-      title="远程 Agent 调用拓扑"
-      description="展示配置中当前 Agent 直接挂载的远程 Agent。"
-      @dismiss="topologyData = null"
-    >
+    <ModalFrame v-if="topologyData" title="远程 Agent 调用拓扑" @dismiss="topologyData = null">
       <div v-if="topologyData.bindings.length" class="topology-list">
         <article v-for="binding in topologyData.bindings" :key="binding.id">
           <span>{{ topologyData.agent.name }}</span>

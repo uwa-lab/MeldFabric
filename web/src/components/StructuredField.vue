@@ -342,7 +342,6 @@ function inputString(event) {
       <header class="structured-collection-heading">
         <div>
           <strong>{{ Object.keys(properties).length ? "附加字段" : "字段" }}</strong>
-          <small>以明确的名称和类型保存自定义配置。</small>
         </div>
         <div>
           <span>{{ dynamicEntries.length }} 项</span>
@@ -402,7 +401,6 @@ function inputString(event) {
           >{{ !root || layout === "dialog" ? title : "条目" }}<RequiredMark v-if="markRequired"
         /></strong>
         <small v-if="help">{{ help }}</small>
-        <small v-else>按顺序管理列表中的内容。</small>
       </div>
       <div>
         <span>{{ arrayValue.length }} 项</span>
@@ -541,13 +539,12 @@ function inputString(event) {
   <ModalFrame
     v-if="modal.mode"
     :title="modal.mode.includes('add') ? '添加结构化内容' : '编辑结构化内容'"
-    description="修改先保存在当前页面草稿中，点击页面保存后才会写入配置。"
+    description="修改会随页面配置一并保存。"
     @dismiss="closeModal"
   >
     <div ref="modalForm" class="structured-modal-form">
       <label v-if="modal.mode.startsWith('object')" class="structured-modal-key"
         ><span>字段名称<RequiredMark v-if="modal.mode === 'object-add'" /></span
-        ><small>名称用于程序读取，并作为 JSON 对象的键。</small
         ><input v-model="modal.key" class="field" :disabled="modal.mode === 'object-edit'" required
       /></label>
       <label
@@ -558,7 +555,6 @@ function inputString(event) {
         "
       >
         <span>内容类型</span>
-        <small>选择这个字段保存的数据结构。</small>
         <SelectControl
           :model-value="modal.type"
           :options="JSON_TYPES"

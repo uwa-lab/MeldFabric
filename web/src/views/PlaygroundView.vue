@@ -397,10 +397,11 @@ async function resumeInterrupt(value) {
 
 async function abandonInterrupt() {
   if (!pendingInterrupt.value || running.value) return;
-  const confirmed = await confirmAction(
-    "结束当前等待？\n这会放弃本次中断，不会删除会话快照或长期记忆。",
-    { danger: true, confirmText: "结束等待" },
-  );
+  const confirmed = await confirmAction("结束等待后，此次运行将不会继续。", {
+    title: "结束当前等待？",
+    danger: true,
+    confirmText: "结束等待",
+  });
   if (!confirmed) return;
   try {
     const conversationId = current.value.id;
@@ -428,8 +429,8 @@ async function stop() {
 async function removeConversation() {
   if (!current.value || running.value || deleting.value) return;
   const confirmed = await confirmAction(
-    "删除这条调试历史？\n只会删除调试台中的会话与消息，不会清除 Agent 的会话快照或长期记忆。",
-    { danger: true, confirmText: "删除" },
+    "删除调试台中的会话与消息。Agent 的会话快照和长期记忆会保留。",
+    { title: "删除调试历史？", danger: true, confirmText: "删除" },
   );
   if (!confirmed) return;
   deleting.value = true;
@@ -477,7 +478,6 @@ onUnmounted(() => controller?.abort());
       <aside class="pool-navigation playground-history">
         <header>
           <h1>端点调试</h1>
-          <UiDescription>以工作空间测试用户持续对话</UiDescription>
         </header>
         <UiButton
           class="playground-new-conversation"
@@ -546,9 +546,6 @@ onUnmounted(() => controller?.abort());
                 current.endpoint_name.slice(0, 1).toUpperCase()
               }}</span>
               <h2>开始测试 {{ current.endpoint_name }}</h2>
-              <UiDescription>
-                调试台单独保存消息用于展示与续聊；Agent 仍按自身配置维护会话上下文与长期记忆。
-              </UiDescription>
             </div>
 
             <article
@@ -690,9 +687,7 @@ onUnmounted(() => controller?.abort());
         <div v-else class="playground-landing">
           <span class="landing-mark"><Icon name="playground" /></span>
           <h1>在这里验证已发布的 Agent</h1>
-          <UiDescription>
-            新建会话时选择一个已应用端点。每条历史会话都可以重新打开并继续交流。
-          </UiDescription>
+          <UiDescription>选择已应用的端点开始测试。</UiDescription>
           <UiButton variant="primary" @click="openNewConversation">选择端点</UiButton>
         </div>
       </section>
@@ -701,7 +696,7 @@ onUnmounted(() => controller?.abort());
     <ModalFrame
       v-if="endpointDialog"
       title="新建调试会话"
-      description="选择最新配置中的端点；开始后端点保持固定。"
+      description="会话创建后固定使用所选端点。"
       @dismiss="endpointDialog = false"
     >
       <div class="endpoint-picker">

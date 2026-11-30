@@ -97,7 +97,6 @@ onMounted(loadKeys);
       <div class="subsection-heading">
         <div>
           <h3>执行目标</h3>
-          <UiDescription>每个端点只发布一个目标；修改目标不会复制或改动其配置。</UiDescription>
         </div>
       </div>
       <div class="target-switch">
@@ -116,7 +115,7 @@ onMounted(loadKeys);
         </button>
       </div>
       <div class="settings-group">
-        <SettingRow title="目标" description="端点调用时实际执行的 Agent 或编排。"
+        <SettingRow title="目标"
           ><SelectControl
             :model-value="draft.target_ref"
             :options="targetItems"
@@ -130,7 +129,7 @@ onMounted(loadKeys);
       <div class="subsection-heading">
         <div>
           <h3>开放协议</h3>
-          <UiDescription>A2A 只能直接发布 Agent，其他协议同时支持 Agent 与编排。</UiDescription>
+          <UiDescription>编排支持 REST 和 AG-UI。发布 A2A 时请选择 Agent。</UiDescription>
         </div>
       </div>
       <RequiredValue label="开放协议（至少一项）" :valid="draft.protocols.length > 0" />
@@ -171,7 +170,6 @@ onMounted(loadKeys);
       <div class="collection-heading">
         <div>
           <h3>访问 Key</h3>
-          <UiDescription>Key 只在创建时完整显示；后台仅保留前缀和状态。</UiDescription>
         </div>
         <div class="button-row">
           <UiButton variant="secondary" @click="createKey('agent_api')">生成 API Key</UiButton

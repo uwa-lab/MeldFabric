@@ -381,7 +381,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
             aria-label="Graph 最大节点执行次数"
         /></label>
         <span v-if="connectionSource" class="connection-hint">选择目标节点 · Esc 取消</span>
-        <span v-else class="canvas-hint">拖动画布 · 拖拽节点 · 右击打开操作</span>
+        <span v-else class="canvas-hint">拖动画布 · 拖拽节点 · 右击或长按打开操作</span>
       </div>
     </div>
 
@@ -482,7 +482,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
         <foreignObject v-if="!draft.nodes.length" x="-210" y="-70" width="420" height="140">
           <div class="blueprint-empty">
             <strong>添加第一个 Agent 节点</strong>
-            <span>画布没有边界，复位会回到入口节点。</span>
           </div>
         </foreignObject>
       </g>
@@ -553,7 +552,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
       <div class="graph-condition-context">
         <header>
           <strong>当前路径上下文</strong>
-          <small>这些值会通过 GraphConditionContext 直接传给条件函数。</small>
+          <small>条件函数可从 GraphConditionContext 读取这些值。</small>
         </header>
         <div>
           <TechnicalId label="Edge ID" :value="configuringEdge.id" />

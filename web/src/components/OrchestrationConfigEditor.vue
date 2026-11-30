@@ -151,7 +151,7 @@ function enableSession(value) {
       <header>
         <div>
           <h3>选择协作方式</h3>
-          <UiDescription>创建后不能更换模式；不同模式具有不同的入口与执行边界。</UiDescription>
+          <UiDescription v-if="creating">保存后编排模式固定。</UiDescription>
         </div>
       </header>
       <div class="mode-grid">
@@ -196,7 +196,7 @@ function enableSession(value) {
         <header>
           <div>
             <h3>成员工作台</h3>
-            <UiDescription>点选候选 Agent 加入；加入后会作为原生 Agent Tool。</UiDescription>
+            <UiDescription>协调 Agent 可以把成员作为工具调用。</UiDescription>
           </div>
           <span>{{ draft.members.length }} 名成员</span>
         </header>
@@ -265,7 +265,6 @@ function enableSession(value) {
         <header>
           <div>
             <h3>Swarm 成员</h3>
-            <UiDescription>点选 Agent 进入协作网络，再指定入口成员。</UiDescription>
           </div>
           <strong>{{ draft.agent_refs.length }}</strong>
         </header>
@@ -328,7 +327,6 @@ function enableSession(value) {
       <header class="stage-heading">
         <div>
           <h3>Graph 画布</h3>
-          <UiDescription>拖拽整理节点；右击或长按节点可设置入口、发起连接或删除。</UiDescription>
         </div>
       </header>
       <GraphCanvas
@@ -344,7 +342,6 @@ function enableSession(value) {
       <header class="stage-heading">
         <div>
           <h3>Workflow 画布</h3>
-          <UiDescription>拖拽整理任务；右击或长按任务可编辑并连接后续任务。</UiDescription>
         </div>
       </header>
       <WorkflowCanvas v-model:draft="draft" :agents="agents" />
@@ -353,7 +350,7 @@ function enableSession(value) {
     <section v-if="['swarm', 'graph'].includes(draft.kind)" class="editor-panel session-dock">
       <div>
         <span class="stage-label">PERSISTENCE</span><strong>编排会话快照</strong
-        ><small>保存协作过程、节点状态与恢复信息。</small>
+        ><small>保存节点执行状态，供中断后恢复。</small>
       </div>
       <div class="session-dock-controls">
         <SelectControl

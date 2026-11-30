@@ -117,7 +117,7 @@ function enableMemory(value) {
         </label>
       </div>
       <div class="settings-group">
-        <SettingRow title="推理模型" description="未启用的模型不会出现在候选列表中。"
+        <SettingRow title="推理模型"
           ><SelectControl v-model="draft.model_ref" :options="modelOptions" required
         /></SettingRow>
       </div>
@@ -154,7 +154,7 @@ function enableMemory(value) {
             v-model="draft.tool_bindings"
             :items="collection('tools')"
             ref-field="tool_ref"
-            empty-available="没有可用工具；先在代码中 import 使用 @register.tool 的函数。"
+            empty-available="暂无可用工具。请在启动时导入使用 @register.tool 的模块。"
           />
           <BindingPicker
             v-else-if="capabilityTab === 'mcp'"
@@ -175,7 +175,6 @@ function enableMemory(value) {
             <div v-if="draft.remote_tool_bindings.length" class="remote-binding-settings">
               <header>
                 <h3>调用策略</h3>
-                <UiDescription>为每个远程 Agent 独立设置会话映射与交互处理方式。</UiDescription>
               </header>
               <article
                 v-for="binding in draft.remote_tool_bindings"
@@ -208,7 +207,7 @@ function enableMemory(value) {
       <div class="settings-group">
         <SettingRow
           title="上下文管理"
-          description="Strands ContextManager；启用时不会同时运行 ConversationManager。"
+          description="选择「使用会话裁剪」后，可配置滑动窗口或摘要压缩。"
           ><SelectControl
             v-model="draft.context_manager.strategy"
             :options="
@@ -223,7 +222,7 @@ function enableMemory(value) {
       <template v-if="draft.context_manager.strategy === 'disabled'">
         <div class="section-divider" />
         <div class="settings-group">
-          <SettingRow title="会话裁剪策略" description="只在上下文管理关闭时生效。"
+          <SettingRow title="会话裁剪策略"
             ><SelectControl
               v-model="draft.conversation_manager.strategy"
               :options="
@@ -237,7 +236,7 @@ function enableMemory(value) {
           <SettingRow
             v-if="draft.conversation_manager.strategy === 'sliding_window'"
             title="窗口大小"
-            description="保留的消息窗口规模。"
+            description="滑动窗口内保留的消息条数。"
             ><input
               v-model.number="draft.conversation_manager.window_size"
               class="field compact-control"
@@ -247,7 +246,7 @@ function enableMemory(value) {
           /></SettingRow>
           <SettingRow
             title="固定首部消息"
-            description="始终保留最前方的消息数量；留空表示使用 Strands 默认值。"
+            description="在裁剪时保留开头的 N 条消息。留空使用 Strands 默认值。"
             ><input
               v-model.number="draft.conversation_manager.pin_first"
               class="field compact-control"
@@ -265,18 +264,18 @@ function enableMemory(value) {
       <div class="subsection-heading">
         <div>
           <h3>会话快照</h3>
-          <UiDescription>保存 Strands Agent 的消息、状态和中断恢复数据。</UiDescription>
+          <UiDescription>保存会话消息和 Agent 状态，支持恢复中断。</UiDescription>
         </div>
         <ToggleSwitch :model-value="!!draft.session_manager" @update:model-value="enableSession" />
       </div>
       <div v-if="draft.session_manager" class="settings-group">
-        <SettingRow title="存储数据库" description="需要支持 session_storage 能力。"
+        <SettingRow title="存储数据库"
           ><SelectControl
             v-model="draft.session_manager.database_ref"
             :options="databaseOptions"
             required
         /></SettingRow>
-        <SettingRow title="保存时机" description="一次调用结束或每条消息后写入快照。"
+        <SettingRow title="保存时机"
           ><SelectControl
             v-model="draft.session_manager.save_latest_on"
             :options="[
@@ -292,27 +291,27 @@ function enableMemory(value) {
       <div class="subsection-heading">
         <div>
           <h3>长期记忆</h3>
-          <UiDescription>按 Agent 与用户隔离的 Strands MemoryManager。</UiDescription>
+          <UiDescription>每个 Agent 按用户分别保存记忆。</UiDescription>
         </div>
         <ToggleSwitch :model-value="!!draft.memory_manager" @update:model-value="enableMemory" />
       </div>
       <div v-if="draft.memory_manager" class="settings-group">
-        <SettingRow title="存储数据库" description="需要支持 memory_storage 能力。"
+        <SettingRow title="存储数据库"
           ><SelectControl
             v-model="draft.memory_manager.database_ref"
             :options="databaseOptions"
             required
         /></SettingRow>
-        <SettingRow title="命名空间" description="在默认隔离键上增加业务分区。"
+        <SettingRow title="命名空间" description="为同一 Agent 和用户划分独立的记忆空间。"
           ><input
             v-model="draft.memory_manager.namespace"
             class="field compact-control"
             placeholder="default"
         /></SettingRow>
-        <SettingRow title="记忆搜索工具" description="允许模型主动检索长期记忆。"
+        <SettingRow title="记忆搜索工具"
           ><ToggleSwitch v-model="draft.memory_manager.search_tool"
         /></SettingRow>
-        <SettingRow title="记忆写入工具" description="允许模型主动写入长期记忆。"
+        <SettingRow title="记忆写入工具"
           ><ToggleSwitch v-model="draft.memory_manager.add_tool"
         /></SettingRow>
         <SettingRow title="自动注入" description="运行时自动把相关记忆注入上下文。"
@@ -325,7 +324,6 @@ function enableMemory(value) {
       <div class="extension-stack">
         <div>
           <h3>插件</h3>
-          <UiDescription>插件可在初始化阶段补充提示词、工具和生命周期行为。</UiDescription>
           <BindingPicker
             v-model="draft.plugin_bindings"
             :items="collection('plugins')"
@@ -336,7 +334,6 @@ function enableMemory(value) {
         </div>
         <div>
           <h3>Hooks</h3>
-          <UiDescription>在已注册的生命周期事件发生时执行应用代码。</UiDescription>
           <BindingPicker
             v-model="draft.hook_bindings"
             :items="collection('hooks')"
@@ -347,7 +344,7 @@ function enableMemory(value) {
         </div>
         <div>
           <h3>Interventions</h3>
-          <UiDescription>在工具调用期间介入；人工确认需要启用会话快照。</UiDescription>
+          <UiDescription>人工确认需要启用会话快照。</UiDescription>
           <BindingPicker
             v-model="draft.intervention_bindings"
             :items="collection('interventions')"
@@ -361,9 +358,7 @@ function enableMemory(value) {
 
     <section v-show="tab === 'runtime'" data-agent-tab="runtime" class="editor-panel">
       <div class="settings-group">
-        <SettingRow
-          title="失败重试"
-          description="对可重试的模型服务错误使用 Strands ModelRetryStrategy。"
+        <SettingRow title="失败重试" description="模型请求遇到可重试的错误时自动重试。"
           ><ToggleSwitch v-model="draft.retry_strategy.enabled"
         /></SettingRow>
         <SettingRow
@@ -404,7 +399,6 @@ function enableMemory(value) {
         <StructuredSettings
           v-model="draft.structured_output.json_schema"
           title="JSON Schema"
-          description="定义结果对象的字段、类型和必填约束。"
           :schema="jsonObjectSchema"
         />
       </div>
@@ -412,7 +406,7 @@ function enableMemory(value) {
       <StructuredSettings
         v-model="draft.initial_state"
         title="初始状态"
-        description="在每个新 Agent 实例中可用的 JSON 状态；没有需要时保持默认。"
+        description="创建 Agent 实例时载入的 JSON 状态。"
         :schema="jsonObjectSchema"
         collapsible
       />

@@ -58,7 +58,6 @@ const steps = [
       <header>
         <div>
           <h2>快速启动</h2>
-          <UiDescription>从可运行的最小配置开始，再逐步增加协作与扩展能力。</UiDescription>
         </div>
       </header>
       <ol>

@@ -56,10 +56,6 @@
 .login-heading h1 {
   font-size: var(--font-22);
 }
-.login-heading p {
-  margin-top: 5px;
-  color: var(--muted);
-}
 .login-card label {
   margin: 0 0 7px;
 }

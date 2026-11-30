@@ -70,7 +70,7 @@ async function copyKey() {
 <template>
   <ModalFrame
     :title="isA2A ? 'A2A Key 已生成' : 'API Key 已生成'"
-    description="请保存完整 Key，关闭后无法再次查看。"
+    description="完整 Key 只显示一次，请先复制。"
     @dismiss="$emit('dismiss')"
   >
     <div class="generated-key-dialog">
@@ -78,7 +78,7 @@ async function copyKey() {
 
       <div v-if="issuedKey.connections.length" class="endpoint-key-connections">
         <UiDescription v-if="isA2A">
-          接入远程 Agent 时，填写 Agent Card 地址，并把此 Key 配为 Bearer 凭据。
+          在调用方填写 Agent Card 地址，并使用此 Key 作为 Bearer 凭据。
         </UiDescription>
         <UiDescription v-else>
           请求使用 <code>Authorization: Bearer &lt;API Key&gt;</code>。默认用
@@ -104,7 +104,7 @@ async function copyKey() {
           </UiDescription>
         </section>
       </div>
-      <UiDescription v-else>为端点开放 REST 或 AG-UI，保存并应用配置后即可调用。</UiDescription>
+      <UiDescription v-else>请先开放 REST 或 AG-UI，再保存并应用配置。</UiDescription>
 
       <Disclosure v-if="issuedKey.connections.length">
         <template #title>查看 curl 示例</template>

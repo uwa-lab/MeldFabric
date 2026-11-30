@@ -184,7 +184,7 @@ code {
   min-width: 0;
   min-height: 30px;
   display: inline-grid;
-  grid-template-columns: auto minmax(0, auto) auto auto;
+  grid-template-columns: auto minmax(0, auto) auto;
   align-items: center;
   gap: 7px;
   padding: 4px 7px;
@@ -192,6 +192,9 @@ code {
   border-radius: var(--radius-md);
   background: var(--soft);
   text-align: left;
+}
+.technical-id.has-detail {
+  grid-template-columns: auto minmax(0, auto) auto auto;
 }
 .technical-id:hover {
   border-color: var(--line-strong);

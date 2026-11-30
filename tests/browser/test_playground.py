@@ -156,7 +156,7 @@ def test_playground_creates_streams_reopens_and_deletes_history(
 
         page.get_by_role("button", name="删除历史").click()
         confirm = page.get_by_role("dialog")
-        expect(confirm).to_contain_text("不会清除 Agent 的会话快照或长期记忆")
+        expect(confirm).to_contain_text("Agent 的会话快照和长期记忆会保留")
         confirm.get_by_role("button", name="删除").click()
         expect(page.get_by_role("heading", name="在这里验证已发布的 Agent")).to_be_visible()
         expect(page.locator(".conversation-list")).to_contain_text("暂无会话")

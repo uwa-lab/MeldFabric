@@ -27,13 +27,13 @@ const active = computed(() => {
 
 const toolParameters = [
   ["id", "否", "稳定注册 ID；省略后由类型、模块与 qualname 生成", "不可覆盖"],
-  ["name", "否", "模型看到的工具名；默认使用函数名并规范化", "可覆盖"],
+  ["name", "否", "模型看到的工具名，默认使用规范化的函数名", "不可覆盖"],
   ["description", "否", "说明何时使用；默认读取 docstring", "可覆盖"],
-  ["requires_sandbox", "否", "要求挂载它的 Agent 配置沙箱", "不可覆盖"],
+  ["requires_sandbox", "否", "要求挂载该工具的 Agent 配置沙箱", "可覆盖"],
 ];
 const registrationParameters = [
   ["id", "否", "全局唯一注册 ID；默认由类型、模块与 qualname 生成", "不可覆盖"],
-  ["name", "否", "后台展示名称；不参与身份识别，允许与其他项同名", "不可覆盖"],
+  ["name", "否", "后台展示名称，可重名", "不可覆盖"],
   ["description", "否", "代码能力说明；默认读取 docstring", "不可覆盖"],
   ["config_model", "否", "Pydantic BaseModel；生成后台配置表单", "填写字段值"],
 ];
@@ -86,9 +86,7 @@ const interventionActions = [
         <p class="eyebrow">DEVELOPER GUIDE</p>
         <h1>从注册到运行，逐步扩展 Agent</h1>
         <UiDescription>
-          先选择注册入口，再按照签名契约实现代码。模块被 Python
-          导入后，能力才会出现在后台并可被挂载。省略 id
-          时，移动模块或重命名目标会产生新的注册身份并解除旧挂载。
+          在启动代码中导入注册模块，后台即可发现。省略 id 时，移动模块或重命名会使旧挂载失效。
         </UiDescription>
       </div>
     </section>
@@ -113,7 +111,7 @@ const interventionActions = [
             <span>01</span>
             <div>
               <h2>注册工具</h2>
-              <p>把一个有严格输入输出契约的 Python 函数交给模型调用。</p>
+              <p>让模型调用同步或异步 Python 函数。</p>
             </div>
           </header>
 
@@ -122,20 +120,18 @@ const interventionActions = [
               <span>1</span>
               <div>
                 <h3>先了解怎么用</h3>
-                <p>工具只有一种注册方式。</p>
               </div>
             </header>
             <div class="decorator-deck single">
               <article class="decorator-card featured">
                 <code>@register.tool</code>
                 <strong>装饰函数</strong>
-                <p>注册普通同步或异步函数；后台会据此创建可挂载的工具资源。</p>
               </article>
             </div>
             <ol class="docs-registration-path">
               <li><span>1</span><strong>定义函数</strong><small>写完整类型标注</small></li>
-              <li><span>2</span><strong>添加装饰器</strong><small>模块导入时登记</small></li>
-              <li><span>3</span><strong>导入模块</strong><small>启动路径必须执行 import</small></li>
+              <li><span>2</span><strong>添加装饰器</strong><small>使用 @register.tool</small></li>
+              <li><span>3</span><strong>导入模块</strong><small>在服务启动时导入</small></li>
               <li><span>4</span><strong>后台挂载</strong><small>配置描述并绑定 Agent</small></li>
             </ol>
           </section>
@@ -145,7 +141,6 @@ const interventionActions = [
               <span>2</span>
               <div>
                 <h3>装饰器传参</h3>
-                <p>全部参数均可省略；长期运行或持久化配置的项目建议显式填写稳定 id。</p>
               </div>
             </header>
             <div class="docs-table-shell">
@@ -217,7 +212,6 @@ const interventionActions = [
               <span>4</span>
               <div>
                 <h3>完整示例</h3>
-                <p>定义工具后，在启动模块中显式导入它所在的模块。</p>
               </div>
             </header>
             <CodeExample title="检索工具与富结果工具" :code="toolCode" />
@@ -228,13 +222,10 @@ const interventionActions = [
               <span>5</span>
               <div>
                 <h3>注册失败检查</h3>
-                <p>错误会在 import 阶段尽早暴露。</p>
               </div>
             </header>
             <ul>
-              <li>
-                <strong>模块没有被导入</strong><span>装饰器从未执行，后台自然无法发现工具。</span>
-              </li>
+              <li><strong>模块没有被导入</strong><span>请在服务启动时导入工具模块。</span></li>
               <li>
                 <strong>缺少类型标注</strong><span>任一参数或返回值没有明确类型都会拒绝注册。</span>
               </li>
@@ -264,13 +255,11 @@ const interventionActions = [
               <span>1</span>
               <div>
                 <h3>先了解怎么用</h3>
-                <p>外层注册 class，成员装饰器只在该插件内部生效。</p>
               </div>
             </header>
             <div class="decorator-deck">
               <article class="decorator-card featured">
                 <code>@register.plugin</code><strong>注册插件 class</strong>
-                <p>创建后台可配置、可挂载的插件定义。</p>
               </article>
               <article class="decorator-card">
                 <code>@plugin_hook</code><strong>声明成员 Hook</strong>
@@ -288,7 +277,6 @@ const interventionActions = [
               <span>2</span>
               <div>
                 <h3>装饰器传参</h3>
-                <p>插件自身与成员使用不同参数。</p>
               </div>
             </header>
             <div class="docs-split-reference">
@@ -390,7 +378,6 @@ const interventionActions = [
               <span>4</span>
               <div>
                 <h3>完整示例</h3>
-                <p>一个插件同时追加系统提示词、监听调用并提供工具。</p>
               </div>
             </header>
             <CodeExample title="租户上下文插件" :code="pluginCode" />
@@ -401,7 +388,6 @@ const interventionActions = [
               <span>5</span>
               <div>
                 <h3>注册失败检查</h3>
-                <p>插件结构在 import 时校验。</p>
               </div>
             </header>
             <ul>
@@ -431,18 +417,15 @@ const interventionActions = [
             <span>03</span>
             <div>
               <h2>注册 Hooks</h2>
-              <p>观察或轻量调整生命周期；根据是否需要共享实例状态选择模式。</p>
+              <p>在 Agent 生命周期事件触发时执行回调。</p>
             </div>
           </header>
 
           <div class="mode-choice">
-            <article>
-              <span>一个时机</span><strong>函数模式</strong>
-              <p>一个注册项对应一个回调函数，结构最短。</p>
-            </article>
+            <article><span>一个时机</span><strong>函数模式</strong></article>
             <article>
               <span>多个时机 / 共享状态</span><strong>分组模式</strong>
-              <p>一个 class 内组织多个回调，并支持 close。</p>
+              <p>回调可共享实例状态，并在 close 中清理资源。</p>
             </article>
           </div>
 
@@ -451,7 +434,6 @@ const interventionActions = [
               <span>A</span>
               <div>
                 <h3>函数模式</h3>
-                <p>使用 @register.hook 直接装饰函数。</p>
               </div>
             </header>
             <div class="docs-mode-step">
@@ -521,7 +503,6 @@ const interventionActions = [
               <span>B</span>
               <div>
                 <h3>分组模式</h3>
-                <p>外层注册 class，成员方法分别声明触发时机。</p>
               </div>
             </header>
             <div class="docs-mode-step">
@@ -529,11 +510,9 @@ const interventionActions = [
               <div class="decorator-deck">
                 <article class="decorator-card featured">
                   <code>@register.hook_group</code><strong>注册 Hook class</strong>
-                  <p>创建一个可共享状态的 Hook 资源。</p>
                 </article>
                 <article class="decorator-card">
                   <code>@hook_callback</code><strong>标记回调方法</strong>
-                  <p>priority 控制该方法的执行顺序。</p>
                 </article>
               </div>
             </div>
@@ -613,18 +592,15 @@ const interventionActions = [
             <span>04</span>
             <div>
               <h2>注册 Interventions</h2>
-              <p>在五个明确的运行边界返回策略动作；需要共享状态时再使用分组模式。</p>
+              <p>根据运行事件决定是否继续、修改请求或等待人工确认。</p>
             </div>
           </header>
 
           <div class="mode-choice">
-            <article>
-              <span>一条策略 / 一个边界</span><strong>函数模式</strong>
-              <p>一个函数只处理一种 Event。</p>
-            </article>
+            <article><span>一条策略 / 一个边界</span><strong>函数模式</strong></article>
             <article>
               <span>一组策略 / 多个边界</span><strong>分组模式</strong>
-              <p>一个 class 为不同 Event 分别决策。</p>
+              <p>多条策略可共享实例状态和配置。</p>
             </article>
           </div>
 
@@ -633,7 +609,6 @@ const interventionActions = [
               <span>A</span>
               <div>
                 <h3>函数模式</h3>
-                <p>使用 @register.intervention 装饰一个策略函数。</p>
               </div>
             </header>
             <div class="docs-mode-step">
@@ -704,7 +679,6 @@ const interventionActions = [
               <span>B</span>
               <div>
                 <h3>分组模式</h3>
-                <p>一个策略对象覆盖多个不同的运行边界。</p>
               </div>
             </header>
             <div class="docs-mode-step">
@@ -712,7 +686,6 @@ const interventionActions = [
               <div class="decorator-deck">
                 <article class="decorator-card featured">
                   <code>@register.intervention_group</code><strong>注册策略 class</strong>
-                  <p>共享配置、上下文和实例状态。</p>
                 </article>
                 <article class="decorator-card">
                   <code>@intervention_callback</code><strong>标记策略方法</strong>
@@ -781,7 +754,6 @@ const interventionActions = [
               <span>参考</span>
               <div>
                 <h3>Event 与允许返回的 Action</h3>
-                <p>MeldFabric 会在运行时校验，不能跨边界返回不支持的动作。</p>
               </div>
             </header>
             <div class="action-matrix">
@@ -813,13 +785,11 @@ const interventionActions = [
               <span>1</span>
               <div>
                 <h3>先了解怎么用</h3>
-                <p>注册函数后，在 Graph 的具体边上选择它并填写配置。</p>
               </div>
             </header>
             <div class="decorator-deck single">
               <article class="decorator-card featured">
                 <code>@register.graph_condition</code><strong>装饰同步判断函数</strong>
-                <p>每次准备沿边继续时执行；返回 true 才允许通行。</p>
               </article>
             </div>
             <ol class="docs-registration-path three">
@@ -866,7 +836,6 @@ const interventionActions = [
               <span>3</span>
               <div>
                 <h3>函数契约</h3>
-                <p>只有 state 必填，其余上下文参数按名称选择性声明。</p>
               </div>
             </header>
             <div class="condition-signature">
@@ -890,13 +859,10 @@ const interventionActions = [
             <div class="docs-split-reference">
               <article>
                 <h4>当前边已有的上下文</h4>
-                <p>
-                  context 直接提供 orchestration_id、edge_id、source_node_id 和
-                  target_node_id；不要把这些值再次设计成管理员输入。
-                </p>
+                <p>从 context 读取 orchestration_id、edge_id、source_node_id 和 target_node_id。</p>
               </article>
               <article>
-                <h4>确实需要选择任意节点</h4>
+                <h4>在表单中选择节点</h4>
                 <p>
                   为 Pydantic 字段设置
                   <code>x-meldfabric-option-source: graph_nodes</code
@@ -911,7 +877,6 @@ const interventionActions = [
               <span>4</span>
               <div>
                 <h3>完整示例</h3>
-                <p>分别展示直接读取当前路径上下文，以及让管理员选择任意节点。</p>
               </div>
             </header>
             <CodeExample title="当前路径与可配置节点条件" :code="conditionCode" />

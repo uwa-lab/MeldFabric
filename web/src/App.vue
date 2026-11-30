@@ -147,7 +147,6 @@ onUnmounted(() => {
       <div class="brand-mark large">MF</div>
       <div class="login-heading">
         <h1>MeldFabric</h1>
-        <UiDescription>使用管理员 Key 进入配置控制台</UiDescription>
       </div>
       <label for="adminKey">管理员 Key<RequiredMark /></label>
       <input

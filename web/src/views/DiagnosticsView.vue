@@ -4,8 +4,8 @@ import { api } from "../api.js";
 import { state } from "../store.js";
 
 const loading = ref(false);
-const status = ref(state.configStatus);
-const capabilities = ref(state.features);
+const status = computed(() => state.configStatus);
+const capabilities = computed(() => state.features);
 
 const adapters = computed(() =>
   Object.entries(capabilities.value?.features || {})
@@ -20,24 +20,45 @@ const readyInstances = computed(
 const availableAdapters = computed(() => adapters.value.filter((item) => item.available).length);
 const health = computed(() => {
   if (issues.value.length) return { label: "需要处理", tone: "danger" };
-  if (status.value?.has_unapplied_changes) return { label: "有配置待发布", tone: "warning" };
+  if (status.value?.has_unapplied_changes) return { label: "有配置待应用", tone: "warning" };
   if (!status.value?.fully_applied) return { label: "正在同步", tone: "warning" };
   return { label: "运行正常", tone: "success" };
 });
-const latestApplied = computed(() => !status.value?.has_unapplied_changes);
-const localSynchronized = computed(
-  () => status.value?.local_generation === status.value?.active_generation,
-);
+const configSteps = computed(() => {
+  const current = status.value;
+  return [
+    {
+      title: "最新配置",
+      complete: current && !current.has_unapplied_changes,
+      ready: "已应用",
+      pending: "待应用",
+      description: "最近保存的配置",
+    },
+    {
+      title: "运行配置",
+      complete: current?.fully_applied,
+      ready: "已同步",
+      pending: "同步中",
+      description: "各进程应加载的配置",
+    },
+    {
+      title: "当前进程",
+      complete: current && current.local_generation === current.active_generation,
+      ready: "已更新",
+      pending: "待更新",
+      description: "本进程已加载的配置",
+    },
+  ];
+});
 
 async function refresh() {
   loading.value = true;
   try {
-    [status.value, capabilities.value] = await Promise.all([
+    const [configStatus, features] = await Promise.all([
       api("/admin/runtime/config-status"),
       api("/admin/runtime/capabilities"),
     ]);
-    state.configStatus = status.value;
-    state.features = capabilities.value;
+    Object.assign(state, { configStatus, features });
   } finally {
     loading.value = false;
   }
@@ -62,32 +83,19 @@ onMounted(refresh);
     </section>
 
     <section class="config-progress" aria-label="配置应用状态">
-      <article>
-        <span>01</span>
-        <div>
-          <small>最新配置</small>
-          <strong>{{ latestApplied ? "已应用" : "待应用" }}</strong>
-        </div>
-        <p>后台最近一次保存的内容</p>
-      </article>
-      <i>→</i>
-      <article>
-        <span>02</span>
-        <div>
-          <small>运行配置</small>
-          <strong>{{ status?.fully_applied ? "已同步" : "同步中" }}</strong>
-        </div>
-        <p>共享控制数据库中的运行状态</p>
-      </article>
-      <i>→</i>
-      <article>
-        <span>03</span>
-        <div>
-          <small>当前进程</small>
-          <strong>{{ localSynchronized ? "已更新" : "待更新" }}</strong>
-        </div>
-        <p>本进程内存中实际使用的配置</p>
-      </article>
+      <template v-for="(step, index) in configSteps" :key="step.title">
+        <i v-if="index" aria-hidden="true">→</i>
+        <article>
+          <span aria-hidden="true">0{{ index + 1 }}</span>
+          <div>
+            <small>{{ step.title }}</small>
+            <strong :class="!status ? 'unknown' : step.complete ? 'success' : 'warning'">
+              {{ !status ? "待检查" : step.complete ? step.ready : step.pending }}
+            </strong>
+          </div>
+          <p>{{ step.description }}</p>
+        </article>
+      </template>
     </section>
 
     <div class="diagnostic-grid">
@@ -95,7 +103,7 @@ onMounted(refresh);
         <header>
           <div>
             <h2>运行实例</h2>
-            <UiDescription>仅展示连接同一控制数据库且心跳未过期的服务进程。</UiDescription>
+            <UiDescription>共享控制数据库中仍有心跳的进程。</UiDescription>
           </div>
           <span>{{ instances.length }}</span>
         </header>
@@ -125,7 +133,6 @@ onMounted(refresh);
         <header>
           <div>
             <h2>运行能力</h2>
-            <UiDescription>缺少依赖的能力不会进入当前运行配置。</UiDescription>
           </div>
         </header>
         <div class="capability-matrix">
@@ -149,7 +156,6 @@ onMounted(refresh);
         <span>!</span>
         <div>
           <h2>需要处理</h2>
-          <UiDescription>配置引用了当前进程不能提供的适配器。</UiDescription>
         </div>
       </header>
       <div>

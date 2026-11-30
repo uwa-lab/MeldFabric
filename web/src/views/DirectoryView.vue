@@ -42,25 +42,17 @@ const title = computed(() =>
       extensionSections[props.type]?.label,
 );
 const descriptions = {
-  agents: "Agent 可以被发布端点直接调用，也可以作为编排成员复用。",
-  orchestrations: "组合多个 Agent；协作方式决定成员关系、入口与执行顺序。",
-  endpoints: "每个端点发布一个 Agent 或编排，并独立控制协议与访问 Key。",
-  models: "服务商负责连接与凭据，模型负责请求协议、能力和推理参数。",
-  databases: "统一维护会话、记忆和插件存储使用的数据库连接。",
-  tools: "只显示当前进程已导入的 @register.tool；模型看到的说明可在这里覆盖。",
-  mcp_servers: "连接 Streamable HTTP MCP 服务，并把远程工具挂载给 Agent。",
-  remote_agents: "发现其他 Agent 服务，并将其作为远程能力挂载给本地 Agent。",
-  skill_sources: "相对路径以 state_dir 为根；目录下每个有效子目录对应一个 Skill。",
-  plugins: "内置插件可直接配置；代码插件只有导入注册模块后才会出现。",
-  hooks: "Hook 在指定生命周期执行；先由代码注册，再创建可挂载配置。",
-  interventions: "Intervention 在工具或模型调用前后介入；人工确认需要可恢复会话。",
-  graph_conditions: "条件由代码注册，参数保存在具体的 Graph 路径上。",
-  sandbox_profiles: "为需要命令、代码或文件访问的工具提供隔离执行环境。",
-  observability_providers: "将调用链路发送到 Langfuse；凭据会加密保存。",
+  endpoints: "每个端点对应一个 Agent 或编排，可独立设置协议和访问 Key。",
+  models: "先添加服务商，再通过服务商发现并注册模型。",
+  tools: "导入含 @register.tool 的 Python 模块后，可在这里编辑模型看到的工具说明。",
+  mcp_servers: "通过 Streamable HTTP 接入 MCP 工具。",
+  remote_agents: "通过 Agent Card 发现 A2A 服务，并将其挂载到本地 Agent。",
+  skill_sources: "Skill 位于包含 SKILL.md 的子目录中。",
+  hooks: "从已注册的 Hook 创建配置，再挂载到 Agent。",
+  interventions: "使用人工确认的 Agent 需要启用会话快照。",
+  graph_conditions: "在 Graph 的路径条件配置中选择条件，并为每条边填写参数。",
 };
-const description = computed(
-  () => descriptions[props.type] || "创建可复用配置，并在 Agent 或编排中按需引用。",
-);
+const description = computed(() => descriptions[props.type]);
 const source = computed(() => collection(props.type));
 const items = computed(() =>
   source.value.filter((item) => {
@@ -79,19 +71,19 @@ const pluginTemplates = [
     key: "agent_skills",
     kind: "agent_skills",
     name: "AgentSkills",
-    description: "按需向 Agent 暴露 Skill 目录中的渐进式指令。",
+    description: "让 Agent 按需读取 Skill 指令。",
   },
   {
     key: "context_offloader",
     kind: "context_offloader",
     name: "ContextOffloader",
-    description: "把较大的工具结果移出上下文，并提供按需取回能力。",
+    description: "移出较长的工具结果，供 Agent 按需取回。",
   },
   {
     key: "goal_loop",
     kind: "goal_loop",
     name: "GoalLoop",
-    description: "围绕固定目标执行可控次数的自我检查与改进循环。",
+    description: "围绕固定目标多轮检查和改进结果。",
   },
 ];
 
@@ -180,7 +172,7 @@ function summary(item, type = props.type) {
       <div>
         <p class="eyebrow">{{ type.toUpperCase() }}</p>
         <h1>{{ title }}</h1>
-        <UiDescription>{{ description }}</UiDescription>
+        <UiDescription v-if="description">{{ description }}</UiDescription>
       </div>
       <div class="heading-actions">
         <template v-if="isModels">
@@ -202,7 +194,6 @@ function summary(item, type = props.type) {
       <header>
         <div>
           <h2>内置插件</h2>
-          <UiDescription>无需代码注册，创建配置后即可挂载到 Agent。</UiDescription>
         </div>
       </header>
       <div class="template-grid">
@@ -238,11 +229,6 @@ function summary(item, type = props.type) {
               ? '已注册的 Intervention'
               : '已注册的 Graph 条件'
       "
-      :description="
-        type === 'graph_conditions'
-          ? '这些定义只能在 Graph 的具体路径上选择和配置。'
-          : '只显示当前进程已经导入的注册项；创建配置后才能挂载到 Agent。'
-      "
       :actionable="!isGraphConditions"
       action-label="创建配置"
       usage-label="在 Graph 边中配置"
@@ -254,7 +240,6 @@ function summary(item, type = props.type) {
         <header>
           <div>
             <h2>模型服务商</h2>
-            <UiDescription>连接地址和认证凭据只在服务商层维护。</UiDescription>
           </div>
           <span>{{ providers.length }}</span>
         </header>
@@ -282,13 +267,12 @@ function summary(item, type = props.type) {
             />
           </article>
         </div>
-        <p v-else class="empty-state">还没有模型服务商。先添加连接，再从服务商发现模型。</p>
+        <p v-else class="empty-state">还没有模型服务商。</p>
       </section>
       <section class="directory-section">
         <header>
           <div>
             <h2>已注册模型</h2>
-            <UiDescription>Agent 只能选择这里已注册的模型。</UiDescription>
           </div>
           <span>{{ source.length }}</span>
         </header>
@@ -321,7 +305,6 @@ function summary(item, type = props.type) {
       >
         <div>
           <h2>配置实例</h2>
-          <UiDescription>这里的实例可以独立启停，并复用到不同 Agent。</UiDescription>
         </div>
         <span>{{ source.length }}</span>
       </header>
@@ -367,7 +350,7 @@ function summary(item, type = props.type) {
       <div v-else class="empty-state large">
         <strong>暂无{{ title }}</strong>
         <p>
-          {{ search ? "没有匹配当前筛选条件的项目。" : "创建第一个配置后会显示在这里。" }}
+          {{ search || status !== "all" ? "暂无匹配的配置。" : "暂无配置。" }}
         </p>
       </div>
     </template>

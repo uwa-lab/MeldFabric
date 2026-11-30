@@ -104,6 +104,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.config-progress strong.success {
+  color: var(--success);
+}
+.config-progress strong.warning {
+  color: var(--warning);
+}
+.config-progress strong.unknown {
+  color: var(--muted);
+}
 .config-progress p {
   min-width: 0;
   overflow: hidden;
@@ -1180,7 +1189,7 @@
   display: grid;
   gap: 10px;
 }
-.endpoint-key-connections .technical-id {
+.endpoint-key-connections .technical-id.has-detail {
   grid-template-columns: clamp(72px, 12vw, 86px) minmax(0, 1fr) 30px 32px;
 }
 .endpoint-key-connections .technical-id > em {

@@ -231,7 +231,6 @@ onMounted(loadSnapshots);
           <h1 :title="systemDraft.workspace.name">
             {{ systemDraft.workspace.name }}
           </h1>
-          <UiDescription>运行地址等设置重启后生效；快照与安全操作立即生效。</UiDescription>
         </div>
         <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存设置</UiButton>
       </section>
@@ -241,7 +240,6 @@ onMounted(loadSnapshots);
           <header>
             <div>
               <h2>工作空间</h2>
-              <UiDescription>在后台、发现信息与 Prompt 中识别当前服务。</UiDescription>
             </div>
           </header>
           <div class="workspace-fields">
@@ -305,7 +303,7 @@ onMounted(loadSnapshots);
               @update:model-value="suspendRuntime"
             />
           </footer>
-          <p>监听地址、端口与 Worker 数量在进程重启后生效。</p>
+          <p>监听地址、端口、Worker 数量和后台路径在重启后生效。</p>
         </section>
       </form>
 
@@ -314,9 +312,7 @@ onMounted(loadSnapshots);
           <div>
             <p class="eyebrow">CONFIG HISTORY</p>
             <h2>配置快照</h2>
-            <UiDescription
-              >每次保存都会保留修订记录；只有主动创建快照才会增加快照版本号。</UiDescription
-            >
+            <UiDescription>创建快照时分配版本号，保存配置时版本号不变。</UiDescription>
           </div>
           <div class="snapshot-composer">
             <input v-model="label" class="field" placeholder="快照名称" />
@@ -347,14 +343,13 @@ onMounted(loadSnapshots);
         <article class="backup-action">
           <div>
             <h3>控制数据库备份</h3>
-            <UiDescription>把配置历史、快照和密文完整复制到一次性提供的目标数据库。</UiDescription>
+            <UiDescription>将配置历史、快照和加密凭据复制到另一个数据库。</UiDescription>
           </div>
           <UiButton variant="secondary" @click="openBackup">创建备份</UiButton>
         </article>
         <article class="key-action">
           <div>
             <h3>管理员 Key</h3>
-            <UiDescription>设置新的管理员 Key；保存后当前登录会立即退出。</UiDescription>
           </div>
           <UiButton variant="danger" @click="openKeyEditor">修改 Key</UiButton>
         </article>
@@ -364,13 +359,13 @@ onMounted(loadSnapshots);
     <ModalFrame
       v-if="backupOpen"
       title="备份控制数据库"
-      description="连接仅用于本次操作，不写入配置、日志或运行内存池。"
+      description="使用另一个数据库保存备份。连接信息仅用于本次操作。"
       @dismiss="backupOpen = false"
     >
       <form class="backup-form" novalidate @submit.prevent="runBackup">
         <ConfigurationModes v-model="backupConfigurationMode" advanced-label="连接选项">
           <template #basic>
-            <SettingRow title="数据库类型" description="目标数据库必须与当前控制库不同。"
+            <SettingRow title="数据库类型"
               ><SelectControl
                 v-model="backup.engine"
                 :options="[
@@ -379,10 +374,7 @@ onMounted(loadSnapshots);
                   { value: 'mysql', label: 'MySQL' },
                 ]"
             /></SettingRow>
-            <SettingRow
-              title="连接 URL"
-              description="可包含用户名与密码，提交后不会持久化。"
-              required
+            <SettingRow title="连接 URL" required
               ><input
                 v-model="backup.url"
                 class="field control-wide"
@@ -400,7 +392,7 @@ onMounted(loadSnapshots);
             />
           </template>
         </ConfigurationModes>
-        <SettingRow title="管理员 Key" description="备份属于高风险操作，需要现场二次验证。" required
+        <SettingRow title="管理员 Key" required
           ><input
             v-model="backup.admin_key"
             class="field control-wide"
@@ -408,7 +400,7 @@ onMounted(loadSnapshots);
             autocomplete="current-password"
             required
         /></SettingRow>
-        <SettingRow title="覆盖同一工作空间" description="允许覆盖目标库中属于本工作空间的旧备份。"
+        <SettingRow title="覆盖此工作空间的已有备份"
           ><ToggleSwitch v-model="backup.overwrite"
         /></SettingRow>
         <div v-if="backupResult" class="operation-result">
@@ -442,7 +434,7 @@ onMounted(loadSnapshots);
             autocomplete="new-password"
             required
           />
-          <small>至少 16 个字符。建议使用密码管理器生成并保存。</small>
+          <small>至少 16 个字符</small>
         </label>
         <label
           ><span>再次输入<RequiredMark /></span>

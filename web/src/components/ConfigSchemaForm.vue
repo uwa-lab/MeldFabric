@@ -8,10 +8,6 @@ defineProps({
   optionSources: { type: Object, default: () => ({}) },
   layout: { type: String, default: "standard" },
   title: { type: String, default: "实现参数" },
-  description: {
-    type: String,
-    default: "字段和约束来自代码注册时声明的配置模型。",
-  },
   headerless: Boolean,
 });
 defineEmits(["update:modelValue"]);
@@ -21,7 +17,6 @@ defineEmits(["update:modelValue"]);
   <div class="schema-config-workspace">
     <StructuredSettings
       :title="title"
-      :description="description"
       :model-value="modelValue"
       :schema="schema"
       :option-sources="optionSources"

@@ -36,7 +36,7 @@ function add() {
 async function remove() {
   if (prompt.value.versions.length === 1) return;
   if (
-    !(await confirmAction("此 Prompt 版本将从配置中删除。", {
+    !(await confirmAction("保存 Agent 时会移除这个版本。", {
       title: `删除 ${version.value.version}？`,
       confirmText: "删除版本",
       danger: true,

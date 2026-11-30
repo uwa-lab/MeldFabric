@@ -378,12 +378,12 @@ onMounted(() => {
               required
               ><input v-model="draft.base_url" class="field control-wide" type="url" required
             /></SettingRow>
-            <SettingRow title="协议适配器" description="决定模型发现和请求的协议实现。"
+            <SettingRow title="协议适配器"
               ><SelectControl
                 v-model="draft.adapter"
                 :options="[{ value: 'openai_compatible', label: 'OpenAI Compatible' }]"
             /></SettingRow>
-            <SettingRow title="请求超时" description="服务商发现与默认模型请求的等待时间。"
+            <SettingRow title="请求超时（秒）" description="用于发现模型，也是模型请求的默认超时。"
               ><input
                 v-model.number="draft.timeout_seconds"
                 class="field compact-control"
@@ -391,7 +391,9 @@ onMounted(() => {
                 required
                 min="1"
             /></SettingRow>
-            <SettingRow title="API Key" description="留空不会清除已经保存的凭据。"
+            <SettingRow
+              title="API Key"
+              :description="draft.api_key_secret_ref ? '留空沿用已保存的 Key。' : undefined"
               ><input
                 :value="secret"
                 class="field control-wide"
@@ -420,10 +422,10 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="推理设置">
         <template #basic>
           <div class="settings-group">
-            <SettingRow title="模型服务商" description="凭据和基础 URL 由服务商统一管理。"
+            <SettingRow title="模型服务商"
               ><SelectControl v-model="draft.provider_ref" :options="providerOptions" required
             /></SettingRow>
-            <SettingRow title="服务商模型 ID" description="请求中实际发送的模型名。" required
+            <SettingRow title="服务商模型 ID" required
               ><input v-model="draft.model_name" class="field control-wide" required
             /></SettingRow>
             <SettingRow title="请求协议" description="某些推理模型只支持 Responses API。"
@@ -476,7 +478,7 @@ onMounted(() => {
           <div class="subsection-heading">
             <div>
               <h3>显式能力</h3>
-              <UiDescription>不按模型名称猜测。未确认保持“未知”，确认不支持时关闭。</UiDescription>
+              <UiDescription>未确认的能力可保留为「未知」。</UiDescription>
             </div>
           </div>
           <div class="model-capability-grid">
@@ -490,7 +492,6 @@ onMounted(() => {
               ]"
               :key="field"
               :title="label"
-              description="三态：未知 / 支持 / 不支持。"
               ><SelectControl
                 v-model="draft.capabilities[field]"
                 :options="[
@@ -504,7 +505,7 @@ onMounted(() => {
           <StructuredSettings
             v-model="draft.parameters"
             title="额外推理参数"
-            description="字段由当前模型适配器声明并校验；留空使用适配器默认值。"
+            description="留空时使用模型适配器的默认参数。"
             :schema="modelParametersSchema"
           />
         </template>
@@ -520,7 +521,7 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="连接选项">
         <template #basic>
           <div class="settings-group">
-            <SettingRow title="数据库类型" description="决定连接驱动和可用能力。"
+            <SettingRow title="数据库类型"
               ><SelectControl
                 v-model="draft.engine"
                 :options="
@@ -550,7 +551,7 @@ onMounted(() => {
 
     <section v-else-if="type === 'tools'" class="editor-panel">
       <div class="settings-group">
-        <SettingRow title="Python 位置" description="由 @register.tool 注册，只读。"
+        <SettingRow title="Python 位置"
           ><code>{{ draft.python_path }}</code></SettingRow
         ><SettingRow title="需要沙箱" description="启用后，挂载此工具的 Agent 必须选择沙箱。"
           ><ToggleSwitch v-model="draft.requires_sandbox"
@@ -563,22 +564,21 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="自定义 Header">
         <template #basic>
           <div class="settings-group">
-            <SettingRow
-              title="Streamable HTTP URL"
-              description="当前版本只开放 streamable_http。"
-              required
+            <SettingRow title="Streamable HTTP URL" required
               ><input
                 v-model="draft.url"
                 class="field control-wide"
                 type="url"
                 required /></SettingRow
-            ><SettingRow title="认证凭据" description="留空不会清除已有凭据。"
+            ><SettingRow
+              title="认证凭据"
+              :description="draft.credential_secret_ref ? '留空沿用已保存的凭据。' : undefined"
               ><input
                 :value="secret"
                 class="field control-wide"
                 type="password"
                 @input="emit('update:secret', $event.target.value)" /></SettingRow
-            ><SettingRow title="请求超时" description="连接与工具调用的最长等待时间。"
+            ><SettingRow title="请求超时（秒）" description="同时用于连接和工具调用。"
               ><input
                 v-model.number="draft.timeout_seconds"
                 class="field compact-control"
@@ -638,8 +638,8 @@ onMounted(() => {
             draft.credential_secret_ref
               ? '已配置凭证，留空沿用。'
               : remoteCredentialRequired
-                ? '输入所选鉴权方式的凭证。'
-                : '可先发现公开 Card。'
+                ? undefined
+                : '公开 Agent Card 可直接发现。'
           "
           ><input
             :value="secret"
@@ -647,7 +647,7 @@ onMounted(() => {
             type="password"
             :required="remoteCredentialRequired"
             @input="emit('update:secret', $event.target.value)" /></SettingRow
-        ><SettingRow title="调用超时" description="远程调用最长等待时间。"
+        ><SettingRow title="调用超时（秒）"
           ><input
             v-model.number="draft.timeout_seconds"
             class="field compact-control"
@@ -684,7 +684,7 @@ onMounted(() => {
       <div class="settings-group">
         <SettingRow
           title="Skill 目录"
-          description="相对路径以 state_dir 为根；每个 Skill 子目录应包含 SKILL.md。"
+          description="相对路径以 state_dir 为根。每个 Skill 子目录应包含 SKILL.md。"
           ><input v-model="draft.path" class="field control-wide" required /></SettingRow
         ><SettingRow title="加载顺序" description="数字较大的目录后加载。"
           ><input v-model.number="draft.order" class="field compact-control" type="number" required
@@ -717,9 +717,7 @@ onMounted(() => {
 
     <section v-else-if="type === 'plugins'" class="editor-panel">
       <div class="settings-group">
-        <SettingRow
-          title="插件类型"
-          description="类型在创建后不可修改；同一配置可以挂载到多个 Agent。"
+        <SettingRow title="插件类型" :description="creating ? '保存后插件类型固定。' : undefined"
           ><SelectControl
             v-model="draft.kind"
             :disabled="!creating"
@@ -737,9 +735,6 @@ onMounted(() => {
           <div class="subsection-heading">
             <div>
               <h3>Skill 目录<RequiredMark /></h3>
-              <UiDescription
-                >至少选择一个已启用的目录。Agent 只会读取这里明确选中的 Skill。</UiDescription
-              >
             </div>
             <span v-if="availableSkillSources.length" class="selection-count"
               >已选择 {{ draft.skill_source_refs?.length || 0 }} 项</span
@@ -767,9 +762,7 @@ onMounted(() => {
           <div v-else class="resource-prerequisite">
             <div>
               <strong>还没有可用的 Skill 目录</strong>
-              <UiDescription
-                >先创建并启用一个 Skill 目录，再回来创建 AgentSkills 插件。</UiDescription
-              >
+              <UiDescription>启用至少一个 Skill 目录后即可选择。</UiDescription>
             </div>
             <UiButton variant="secondary" @click="router.push('/resources/skill_sources/new')"
               >创建 Skill 目录</UiButton
@@ -789,7 +782,7 @@ onMounted(() => {
       ></template>
       <template v-else-if="draft.kind === 'context_offloader'"
         ><div class="settings-group">
-          <SettingRow title="存储数据库" description="保存被卸载的上下文内容。"
+          <SettingRow title="存储数据库"
             ><SelectControl
               v-model="draft.database_ref"
               :options="databaseOptions"
@@ -808,7 +801,7 @@ onMounted(() => {
               type="number"
               required
               min="50" /></SettingRow
-          ><SettingRow title="提供检索工具" description="允许模型取回卸载内容。"
+          ><SettingRow title="提供检索工具" description="让模型取回移出上下文的工具结果。"
             ><ToggleSwitch v-model="draft.include_retrieval_tool"
           /></SettingRow></div
       ></template>
@@ -820,7 +813,7 @@ onMounted(() => {
           </label>
         </div>
         <div class="settings-group">
-          <SettingRow title="最大尝试次数" description="GoalLoop 的改进轮次。"
+          <SettingRow title="最大尝试次数"
             ><input
               v-model.number="draft.max_attempts"
               class="field compact-control"
@@ -829,7 +822,7 @@ onMounted(() => {
               min="1"
               max="20"
           /></SettingRow>
-          <SettingRow title="运行超时" description="一次目标循环允许执行的秒数。"
+          <SettingRow title="运行超时（秒）"
             ><input
               v-model.number="draft.timeout_seconds"
               class="field compact-control"
@@ -846,10 +839,7 @@ onMounted(() => {
         <ConfigurationModes v-model="configurationMode" advanced-label="参数配置">
           <template #basic>
             <div class="settings-group">
-              <SettingRow
-                title="代码注册项"
-                description="由 @register.plugin 登记的插件实现。"
-                :required="registrationNeedsSelection"
+              <SettingRow title="代码注册项" :required="registrationNeedsSelection"
                 ><SelectControl
                   v-model="draft.registration_id"
                   :disabled="!creating"
@@ -874,10 +864,7 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="参数配置">
         <template #basic>
           <div class="settings-group">
-            <SettingRow
-              title="代码注册项"
-              description="选择 @register.hook 或 @register.hook_group 登记的实现。"
-              :required="registrationNeedsSelection"
+            <SettingRow title="代码注册项" :required="registrationNeedsSelection"
               ><SelectControl
                 v-model="draft.registration_id"
                 :disabled="!creating"
@@ -899,9 +886,7 @@ onMounted(() => {
 
     <section v-else-if="type === 'interventions'" class="editor-panel">
       <div class="settings-group">
-        <SettingRow
-          title="Intervention 类型"
-          description="人工确认使用 Strands 原生 HumanInTheLoop。"
+        <SettingRow title="Intervention 类型"
           ><SelectControl
             v-model="draft.kind"
             :disabled="!creating"
@@ -924,9 +909,7 @@ onMounted(() => {
             ></label
           >
         </div>
-        <SettingRow
-          title="MCP 工具名称"
-          description="填入需要拦截的 MCP 工具名，多个名称使用逗号分隔。"
+        <SettingRow title="MCP 工具名称" description="多个工具名用逗号分隔。"
           ><input
             v-model="mcpToolNamesText"
             class="field control-wide"
@@ -938,20 +921,14 @@ onMounted(() => {
         <ConfigurationModes v-model="configurationMode" advanced-label="参数配置">
           <template #basic>
             <div class="settings-group">
-              <SettingRow
-                title="代码注册项"
-                description="选择 @register.intervention 或分组注册项。"
-                :required="registrationNeedsSelection"
+              <SettingRow title="代码注册项" :required="registrationNeedsSelection"
                 ><SelectControl
                   v-model="draft.registration_id"
                   :disabled="!creating"
                   :options="registrationOptions('intervention')"
                   required
               /></SettingRow>
-              <SettingRow
-                title="异常策略"
-                description="Intervention 自身异常时是抛错、继续还是拒绝。"
-              >
+              <SettingRow title="异常策略" description="Intervention 自身报错时采用此策略。">
                 <SelectControl
                   v-model="draft.on_error"
                   :options="[
@@ -979,7 +956,7 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="提供方配置">
         <template #basic>
           <div class="settings-group">
-            <SettingRow title="沙箱提供方" description="当前安装可用的原生 Strands 沙箱适配器。"
+            <SettingRow title="沙箱提供方"
               ><SelectControl
                 v-model="draft.provider"
                 :options="
@@ -990,14 +967,14 @@ onMounted(() => {
                 " /></SettingRow
             ><SettingRow title="允许联网" description="关闭时容器使用隔离网络。"
               ><ToggleSwitch v-model="draft.network_enabled" /></SettingRow
-            ><SettingRow title="CPU 限额" description="单容器可使用的 CPU 核数。"
+            ><SettingRow title="CPU 限额（核）"
               ><input
                 v-model.number="draft.cpu_limit"
                 class="field compact-control"
                 type="number"
                 min="0.1"
                 step="0.1" /></SettingRow
-            ><SettingRow title="内存限额 MB" description="单容器内存上限。"
+            ><SettingRow title="内存限额 MB"
               ><input
                 v-model.number="draft.memory_limit_mb"
                 class="field compact-control"
@@ -1016,14 +993,12 @@ onMounted(() => {
       <div class="settings-group">
         <SettingRow title="Langfuse 地址" description="自托管或云服务基础 URL。" required
           ><input v-model="draft.host" class="field control-wide" type="url" required /></SettingRow
-        ><SettingRow title="Public Key" description="项目公开标识。" required
+        ><SettingRow title="Public Key" required
           ><input v-model="draft.public_key" class="field control-wide" required /></SettingRow
         ><SettingRow
           title="Secret Key"
           :required="!draft.secret_key_ref"
-          :description="
-            draft.secret_key_ref ? '已配置凭据，留空沿用。' : '用于认证 Langfuse 服务。'
-          "
+          :description="draft.secret_key_ref ? '留空沿用已保存的凭据。' : undefined"
           ><input
             :value="secret"
             class="field control-wide"
