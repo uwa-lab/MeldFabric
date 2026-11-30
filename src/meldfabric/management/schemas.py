@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, model_validator
 
-from meldfabric.config.models import ModelProvider, ModelResource
+from meldfabric.config.models import ModelProvider, ModelResource, RemoteAgentAuth
 from meldfabric.config.structured import validate_database_options
 from meldfabric.errors import ConfigurationError
 
@@ -72,9 +72,10 @@ class ModelPreviewRequest(ProviderPreviewRequest):
 
 class RemoteDiscoveryRequest(BaseModel):
     base_url: str = Field(min_length=1)
-    access_key: SecretStr
+    credential: SecretStr | None = None
+    auth: RemoteAgentAuth = Field(default_factory=RemoteAgentAuth)
+    resource_id: str | None = None
     timeout_seconds: float = Field(default=60, gt=0)
-    protocol: Literal["auto", "meldfabric_remote", "a2a"] = "auto"
 
 
 class InvokeRequest(BaseModel):

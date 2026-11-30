@@ -198,7 +198,7 @@ async def test_inbound_key_is_only_returned_once_and_can_be_revoked(
     created = await repository.create_inbound_key(
         kind="remote_access",
         agent_id="agent_main",
-        scopes=["discover", "invoke", "topology:read"],
+        scopes=["discover", "invoke"],
     )
 
     verified = await repository.verify_key(created.value, required_scope="invoke")
@@ -309,6 +309,41 @@ async def test_remote_mapping_concurrent_insert_returns_one_winner(tmp_path: Pat
     stored = await repository.get_remote_mapping("shared-user-mapping")
     assert stored is not None
     assert stored.remote_thread_id == first.remote_thread_id
+    await database.close()
+
+
+@pytest.mark.asyncio
+async def test_stopping_worker_preserves_terminal_a2a_tasks(tmp_path: Path) -> None:
+    database = create_database(tmp_path)
+    repository = SystemRepository(database)
+    await repository.initialize()
+
+    async def save(task_id, state, owner=None):
+        return await repository.put_a2a_task(
+            task_id=task_id,
+            workspace_id="ws_test",
+            agent_id="endpoint",
+            access_key_id="key",
+            user_id="user",
+            context_id="context",
+            thread_id="thread",
+            run_id=task_id,
+            config_generation=1,
+            state=state,
+            task={"id": task_id, "contextId": "context", "status": {"state": state}},
+            owner_instance_id=owner,
+        )
+
+    await save("active", "working", "instance-one")
+    await save("paused", "input-required")
+    await save("other", "working", "instance-two")
+    await repository.stop_runtime_instance("instance-one")
+    late = await save("active", "completed")
+    assert late.state == "failed"
+    assert late.task["metadata"]["meldfabric"]["failureReason"] == "INSTANCE_STOPPED"
+    for task_id, state in [("paused", "input-required"), ("other", "working")]:
+        task = await repository.get_a2a_task(task_id, agent_id="endpoint", access_key_id="key")
+        assert task is not None and task.state == state
     await database.close()
 
 

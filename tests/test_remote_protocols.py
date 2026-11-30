@@ -1,58 +1,60 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import threading
+from contextlib import AsyncExitStack
 
 import httpx
 import pytest
 import uvicorn
+from a2a.types import DataPart, Part, TaskState
+from strands import Agent
+from strands.multiagent.a2a import A2AServer
 
-from meldfabric import AgentKit
+from meldfabric import AgentKit, register
 from meldfabric.config.models import (
     GraphEdge,
     GraphNode,
     GraphOrchestration,
+    HumanInTheLoopInterventionResource,
+    InterventionBinding,
     PublishedEndpoint,
     RemoteAgent,
+    RemoteToolBinding,
+    SessionManagerConfig,
+    ToolBinding,
 )
-from meldfabric.protocols.a2a import A2A_PROTOCOL
-from meldfabric.remote import A2ARemoteClient, MeldFabricRemoteClient, RemoteCallContext
-from meldfabric.remote.manager import RemoteAgentManager
-from tests.support.strands_model import ScriptedStrandsModel
+from meldfabric.domain import InteractionPolicy, SessionPolicy
+from meldfabric.errors import RemoteAgentUnreachableError, RemoteTaskFailedError
+from meldfabric.remote import A2ARemoteClient
+from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
 from tests.support.workspace import configure_strands_workspace
 
 
 @pytest.mark.asyncio
-async def test_meldfabric_remote_discovery_topology_and_invoke_are_end_to_end(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
-    await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
-    app = kit.create_app()
-    async with app.router.lifespan_context(app):
-        repository = await kit.storage.require_secrets(kit.runtime_config)
-        key = await repository.create_inbound_key(
-            kind="remote_access",
-            agent_id="endpoint_agent",
-            scopes=["discover", "invoke", "topology:read"],
+async def test_client_interoperates_with_unmodified_strands_a2a_server() -> None:
+    model = ScriptedStrandsModel()
+    agent = Agent(
+        model=model, name="test-peer", description="Native Strands peer", callback_handler=None
+    )
+    try:
+        app = A2AServer(
+            agent=agent, http_url="http://strands.test", enable_a2a_compliant_streaming=True
+        ).to_fastapi_app()
+        client = A2ARemoteClient("http://strands.test", transport=httpx.ASGITransport(app=app))
+        first = await client.invoke("first turn")
+        second = await client.invoke("second turn", context_id=first.context_id)
+        assert first.context_id and second.context_id == first.context_id
+        assert first.task_id != second.task_id
+        assert first.text == second.text == "scripted response"
+        assert any(
+            message["content"] == [{"text": "first turn"}]
+            for message in model.calls[-1]["messages"]
         )
-        transport = httpx.ASGITransport(app=app)
-        client = MeldFabricRemoteClient("http://testserver", key.value, transport=transport)
-        descriptor = await client.discover()
-        topology = await client.topology()
-        result = await client.invoke(
-            messages=[{"role": "user", "content": "hello"}],
-            user_id="user-one",
-            thread_id="thread-remote",
-            remote_context=RemoteCallContext.root(
-                service_id="parent-service", agent_id="parent-agent"
-            ),
-        )
-
-    assert descriptor.agent_id == "endpoint_agent"
-    assert "meldfabric_remote/2" in descriptor.protocols
-    assert topology.nodes[0].agent_id == "endpoint_agent"
-    assert result.status == "completed"
-    assert result.result["output"]
+    finally:
+        await agent.shutdown_async()
 
 
 @pytest.mark.asyncio
@@ -67,42 +69,318 @@ async def test_native_a2a_card_and_invocation_are_end_to_end(tmp_path) -> None:
             agent_id="endpoint_agent",
             scopes=["discover", "invoke"],
         )
+        transport = httpx.ASGITransport(app=app)
+        client = A2ARemoteClient(
+            "http://testserver/a2a/endpoint_agent/.well-known/agent-card.json",
+            key.value,
+            transport=transport,
+        )
+        descriptor = await client.discover()
+        first = await client.invoke("hello over A2A")
+        second = await client.invoke("continue", context_id=first.context_id)
+        assert descriptor.protocol_version == "0.3.0"
+        assert descriptor.auth_options[0].kind == "bearer"
+        assert first.context_id and second.context_id == first.context_id
+        assert first.task_id and second.task_id != first.task_id
+        assert first.text == second.text == "scripted response"
+        async with httpx.AsyncClient(transport=transport, base_url="https://public.test") as http:
+            response = await http.get(
+                "/a2a/endpoint_agent/.well-known/agent-card.json",
+                headers={"Authorization": f"Bearer {key.value}"},
+            )
+            assert response.json()["url"] == "https://public.test/a2a/endpoint_agent/"
+        await repository.set_key_status(key.id, "revoked")
+        with pytest.raises(RemoteAgentUnreachableError):
+            await client.invoke("revoked", context_id=first.context_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action", ["resume", "cancel", "parallel_resume", "cancel_running", "cancel_running_local"]
+)
+async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
+    calls = []
+    started, release = asyncio.Event(), asyncio.Event()
+    cancel_running = action.startswith("cancel_running")
+
+    @register.tool(id="tool_a2a_approval_echo", name="approval_echo")
+    def approval_echo(value: str) -> str:
+        """Echo an approved value."""
+        calls.append(value)
+        return value
+
+    def respond(messages, _tools, _index):
+        if {"text": "new message"} in messages[-1]["content"]:
+            return "continued on the original context"
+        if any("toolResult" in part for part in messages[-1]["content"]):
+            return "completed after approval"
+        return {"tool": {"name": "approval_echo", "input": {"value": "approved"}}}
+
+    class ApprovalModel(ScriptedStrandsModel):
+        async def stream(self, messages, *args, **kwargs):
+            if (action == "parallel_resume" or cancel_running) and any(
+                "toolResult" in part for part in messages[-1]["content"]
+            ):
+                started.set()
+                await release.wait()
+            async for event in super().stream(messages, *args, **kwargs):
+                yield event
+
+    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    workspace = await configure_strands_workspace(
+        kit, ApprovalModel(respond), include_orchestrations=False
+    )
+    intervention = HumanInTheLoopInterventionResource(name="approval")
+    agent = workspace["agents"][0]
+    agent.session_manager = SessionManagerConfig(database_ref=kit.config.resources.databases[0].id)
+    agent.tool_bindings = [ToolBinding(tool_ref="tool_a2a_approval_echo")]
+    agent.intervention_bindings = [InterventionBinding(intervention_ref=intervention.id)]
+    loaded = await kit.apatch_config(
+        {
+            "resources": {"interventions": [intervention.model_dump(mode="json")]},
+            "agents": [item.model_dump(mode="json") for item in workspace["agents"]],
+        }
+    )
+    await kit.aapply_latest_config(expected_generation=loaded.config.config_generation)
+    app = kit.create_app()
+    other = AgentKit(state_dir=tmp_path)
+    other.model_adapters.register(ScriptedModelAdapter(ApprovalModel(respond)))
+    other_app = other.create_app()
+    async with AsyncExitStack() as stack:
+        await stack.enter_async_context(app.router.lifespan_context(app))
+        await stack.enter_async_context(other_app.router.lifespan_context(other_app))
+        repository = await kit.storage.require_secrets(kit.runtime_config)
+        key = await repository.create_inbound_key(
+            kind="remote_access",
+            agent_id="endpoint_agent",
+            scopes=["discover", "invoke"],
+        )
         client = A2ARemoteClient(
             "http://testserver",
             key.value,
             transport=httpx.ASGITransport(app=app),
         )
-        descriptor = await client.discover()
-        result = await client.invoke(
-            messages=[{"role": "user", "content": "hello over A2A"}],
-            user_id="user-one",
-            thread_id="thread-a2a",
-            remote_context=RemoteCallContext.root(
-                service_id="parent-service", agent_id="parent-agent"
-            ),
+        other_client = A2ARemoteClient(
+            "http://testserver", key.value, transport=httpx.ASGITransport(app=other_app)
         )
+        pending = await client.invoke("run the approved tool")
+        assert pending.input_required and pending.task_id and pending.context_id
+        assert len(pending.interrupts) == 1
+        assert calls == []
 
-    assert descriptor.protocols == [A2A_PROTOCOL]
-    assert result.status == "completed"
-    assert result.result["messages"]
+        async def resume(selected):
+            return await selected.send(
+                task_id=pending.task_id,
+                context_id=None if action == "resume" else pending.context_id,
+                parts=[
+                    Part(
+                        root=DataPart(
+                            data={
+                                "interruptResponse": {
+                                    "interruptId": pending.interrupts[0]["id"],
+                                    "response": True,
+                                }
+                            }
+                        )
+                    )
+                ],
+            )
 
+        if action == "cancel":
+            await other_client.cancel(task_id=pending.task_id)
+            assert (await client.get_task(pending.task_id)).status.state == TaskState.canceled
+            assert not calls
+        else:
+            execution_client = client if action == "cancel_running_local" else other_client
+            attempt = asyncio.create_task(resume(execution_client))
+            observer = None
+            if action == "parallel_resume" or cancel_running:
+                try:
+                    async with asyncio.timeout(5):
+                        await started.wait()
+                        if action == "parallel_resume":
+                            with pytest.raises(RemoteAgentUnreachableError):
+                                await resume(client)
+                            state = (await client.get_task(pending.task_id)).status.state
+                            assert state == TaskState.working
+                            received = asyncio.Event()
 
-def test_remote_manager_prefers_meldfabric_semantics_when_peer_advertises_both() -> None:
-    resource = RemoteAgent(
-        name="peer",
-        base_url="https://peer.invalid",
-        protocols=["meldfabric_remote/2", A2A_PROTOCOL],
-    )
-    both = RemoteAgentManager._default_client_factory(resource, "key")
-    a2a_only = RemoteAgentManager._default_client_factory(
-        resource.model_copy(update={"protocols": [A2A_PROTOCOL]}), "key"
-    )
-    assert isinstance(both, MeldFabricRemoteClient)
-    assert isinstance(a2a_only, A2ARemoteClient)
+                            async def observe(scope, receive, send):
+                                async def observed_send(event):
+                                    if event.get("type") == "http.response.body" and event.get(
+                                        "body"
+                                    ):
+                                        received.set()
+                                    await send(event)
+
+                                await app(scope, receive, observed_send)
+
+                            async def follow():
+                                async with httpx.AsyncClient(
+                                    transport=httpx.ASGITransport(app=observe),
+                                    base_url="http://testserver",
+                                ) as http:
+                                    return await http.post(
+                                        "/a2a/endpoint_agent/",
+                                        headers={"Authorization": f"Bearer {key.value}"},
+                                        json={
+                                            "jsonrpc": "2.0",
+                                            "id": "observer",
+                                            "method": "tasks/resubscribe",
+                                            "params": {"id": pending.task_id},
+                                        },
+                                    )
+
+                            observer = asyncio.create_task(follow())
+                            await received.wait()
+                        else:
+                            await client.cancel(task_id=pending.task_id)
+                finally:
+                    release.set()
+            if cancel_running:
+                with pytest.raises(RemoteTaskFailedError, match="canceled"):
+                    await attempt
+                assert (await client.get_task(pending.task_id)).status.state == TaskState.canceled
+            else:
+                resumed = await attempt
+                assert (
+                    resumed.task_id == pending.task_id and resumed.context_id == pending.context_id
+                )
+                assert resumed.text == "completed after approval"
+                assert calls == ["approved"]
+                if observer is not None:
+                    observed = await asyncio.wait_for(observer, timeout=5)
+                    events = [
+                        json.loads(line.removeprefix("data: "))["result"]
+                        for line in observed.text.splitlines()
+                        if line.startswith("data: ")
+                    ]
+                    assert events[0]["status"]["state"] == "working"
+                    assert events[-1]["status"]["state"] == "completed"
+                    assert events[-1]["final"]
+
+        continued = await client.invoke("new message", context_id=pending.context_id)
+        assert continued.text == "continued on the original context"
 
 
 @pytest.mark.asyncio
-async def test_native_graph_executes_a_remote_a2a_node(tmp_path) -> None:
+@pytest.mark.parametrize("scenario", ["per_user", "abandon"])
+async def test_delegated_a2a_context_lifecycle(tmp_path, scenario) -> None:
+    address = "https://peer.test"
+    calls = []
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def peer(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "peer",
+                    "description": "Remote collaborator",
+                    "url": address,
+                    "version": "1",
+                    "protocolVersion": "0.3.0",
+                    "capabilities": {},
+                    "skills": [],
+                    "defaultInputModes": ["text/plain"],
+                    "defaultOutputModes": ["text/plain"],
+                },
+            )
+        rpc = json.loads(request.content)
+        context_id = rpc["params"].get("message", {}).get("contextId")
+        calls.append((rpc["method"], context_id))
+        if scenario == "per_user" and len(calls) == 1:
+            entered.set()
+            await release.wait()
+        state = "completed"
+        if rpc["method"] == "tasks/cancel":
+            state = "canceled"
+        elif scenario == "abandon" and len(calls) == 1:
+            state = "input-required"
+        result = {
+            "kind": "task",
+            "id": "peer-task",
+            "contextId": "peer-context",
+            "status": {"state": state},
+        }
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rpc["id"], "result": result})
+
+    def respond(messages, _tools, _index):
+        if any("toolResult" in part for part in messages[-1]["content"]):
+            return "delegation finished"
+        return {"tool": {"name": "remote_peer", "input": {"request": "delegate"}}}
+
+    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    workspace = await configure_strands_workspace(
+        kit, ScriptedStrandsModel(respond), include_orchestrations=False
+    )
+    remote = RemoteAgent(
+        id="remote_peer", name="remote_peer", base_url=address, auth={"kind": "none"}
+    )
+    agent = workspace["agents"][0]
+    agent.session_manager = SessionManagerConfig(database_ref=kit.config.resources.databases[0].id)
+    agent.remote_tool_bindings = [
+        RemoteToolBinding(
+            remote_agent_ref=remote.id,
+            session_policy=SessionPolicy.PER_USER,
+            interaction_policy=(
+                InteractionPolicy.FAIL
+                if scenario == "per_user"
+                else InteractionPolicy.BUBBLE_TO_PARENT
+            ),
+        )
+    ]
+    loaded = await kit.apatch_config(
+        {
+            "resources": {"remote_agents": [remote.model_dump(mode="json")]},
+            "agents": [item.model_dump(mode="json") for item in workspace["agents"]],
+        }
+    )
+    await kit.aapply_latest_config(expected_generation=loaded.config.config_generation)
+    kit.remote_agents._client_factory = lambda *_: A2ARemoteClient(
+        address, transport=httpx.MockTransport(peer)
+    )
+    runtime = kit.agent_runtime
+
+    async def invoke(thread_id: str):
+        return await runtime.invoke(
+            "endpoint_agent",
+            [{"role": "user", "content": "use remote tool"}],
+            user_id="same-user",
+            thread_id=thread_id,
+        )
+
+    app = kit.create_app()
+    async with app.router.lifespan_context(app), asyncio.timeout(10):
+        if scenario == "per_user":
+            running = asyncio.create_task(invoke("thread-one"))
+            try:
+                await entered.wait()
+                await invoke("thread-two")
+                assert calls == [("message/send", None)]
+            finally:
+                release.set()
+                await running
+            await invoke("thread-two")
+            assert calls == [("message/send", None), ("message/send", "peer-context")]
+        else:
+            result, _, run_id = await invoke("thread-one")
+            assert result["interrupts"]
+            await runtime.abandon_interrupted_run(
+                run_id, endpoint_id="endpoint_agent", user_id="same-user", thread_id="thread-one"
+            )
+            result, _, _ = await invoke("thread-one")
+            assert not result["interrupts"]
+            assert calls == [
+                ("message/send", None),
+                ("tasks/cancel", None),
+                ("message/send", "peer-context"),
+            ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["graph", "tool"])
+async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
     remote_model = ScriptedStrandsModel(lambda *_args: "remote graph response")
     remote = AgentKit(state_dir=tmp_path / "remote", admin_key="remote-admin-key")
     await configure_strands_workspace(remote, remote_model, include_orchestrations=False)
@@ -136,18 +414,24 @@ async def test_native_graph_executes_a_remote_a2a_node(tmp_path) -> None:
             assert key_response.status_code == 200, key_response.text
             remote_key = key_response.json()["value"]
 
+        def parent_response(messages, _tools, _index):
+            if mode == "graph":
+                return "local graph response"
+            if any("toolResult" in part for part in messages[-1]["content"]):
+                return "remote tool returned"
+            return {"tool": {"name": "graph_peer", "input": {"request": "run remotely"}}}
+
         parent = AgentKit(state_dir=tmp_path / "parent", admin_key="parent-admin-key")
         workspace = await configure_strands_workspace(
             parent,
-            ScriptedStrandsModel(lambda *_args: "local graph response"),
+            ScriptedStrandsModel(parent_response),
             include_orchestrations=False,
         )
         local_agent = workspace["agents"][0]
         remote_resource = RemoteAgent(
             id="remote_graph_peer",
             name="graph_peer",
-            base_url=base_url,
-            protocols=[A2A_PROTOCOL],
+            base_url=f"{base_url}/a2a/endpoint_agent/.well-known/agent-card.json",
         )
         graph = GraphOrchestration(
             id="orch_remote_graph",
@@ -166,14 +450,19 @@ async def test_native_graph_executes_a_remote_a2a_node(tmp_path) -> None:
         endpoint = PublishedEndpoint(
             id="endpoint_remote_graph",
             name="remote_graph_api",
-            target_type="orchestration",
-            target_ref=graph.id,
+            target_type="orchestration" if mode == "graph" else "agent",
+            target_ref=graph.id if mode == "graph" else local_agent.id,
             protocols=["rest"],
         )
+        if mode == "tool":
+            local_agent.remote_tool_bindings = [
+                RemoteToolBinding(remote_agent_ref=remote_resource.id)
+            ]
         loaded = await parent.apatch_config(
             {
                 "resources": {"remote_agents": [remote_resource.model_dump(mode="json")]},
-                "orchestrations": [graph.model_dump(mode="json")],
+                "agents": [item.model_dump(mode="json") for item in workspace["agents"]],
+                "orchestrations": [graph.model_dump(mode="json")] if mode == "graph" else [],
                 "endpoints": [
                     *[item.model_dump(mode="json") for item in parent.config.endpoints],
                     endpoint.model_dump(mode="json"),
@@ -226,7 +515,31 @@ async def test_native_graph_executes_a_remote_a2a_node(tmp_path) -> None:
                     },
                 )
                 assert invoked.status_code == 200, invoked.text
-                assert "remote graph response" in invoked.text
+                if mode == "graph":
+                    assert "remote graph response" in invoked.text
+                else:
+                    assert "remote tool returned" in invoked.text
+                    assert "remote graph response" in invoked.text
+                    topology = await parent_http.get(
+                        f"/admin/agents/{local_agent.id}/remote-topology", headers=admin
+                    )
+                    assert [item["name"] for item in topology.json()["bindings"]] == ["graph_peer"]
+                    again = await parent_http.post(
+                        "/api/invoke",
+                        headers={"Authorization": f"Bearer {created.json()['value']}"},
+                        json={
+                            "messages": [{"role": "user", "content": "continue the task"}],
+                            "user_id": "graph-user",
+                            "thread_id": "graph-thread",
+                        },
+                    )
+                    assert again.status_code == 200, again.text
+                    assert len(remote_model.calls) == 2
+                    states = [call["invocation_state"] for call in remote_model.calls]
+                    assert (
+                        states[0]["meldfabric_internal_thread_id"]
+                        == states[1]["meldfabric_internal_thread_id"]
+                    )
                 assert remote_model.calls
     finally:
         server.should_exit = True

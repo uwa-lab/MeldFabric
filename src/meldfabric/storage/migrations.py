@@ -124,11 +124,21 @@ async def _playground_history(connection: AsyncConnection) -> None:
     await create_mapped_table(connection, PlaygroundMessageRecord)
 
 
+async def _remove_private_delegation_metadata(connection: AsyncConnection) -> None:
+    from meldfabric.storage.schema import RemoteInteractionRecord
+
+    table = RemoteInteractionRecord.__tablename__
+    columns = await connection.run_sync(lambda sync: inspect(sync).get_columns(table))
+    if any(column["name"] == "remote_context" for column in columns):
+        await connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN remote_context")
+
+
 MIGRATIONS = (
     Migration(version=1, name="bootstrap", upgrade=_bootstrap),
     Migration(version=2, name="runtime-coordination", upgrade=_runtime_coordination),
     Migration(version=3, name="runtime-catalog-digest", upgrade=_runtime_catalog_digest),
     Migration(version=4, name="playground-history", upgrade=_playground_history),
+    Migration(version=5, name="a2a-interactions", upgrade=_remove_private_delegation_metadata),
 )
 SYSTEM_SCHEMA_VERSION = MIGRATIONS[-1].version
 

@@ -351,15 +351,26 @@ class ObservabilityProvider(BaseResource):
     environment: str | None = None
 
 
+class RemoteAgentAuth(StrictModel):
+    kind: Literal["auto", "none", "bearer", "api_key", "oauth2"] = "auto"
+    header_name: str | None = None
+    client_id: str | None = None
+    token_url: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+
+    @field_validator("header_name")
+    @classmethod
+    def valid_header_name(cls, value: str | None) -> str | None:
+        return http_header_name(value) if value else None
+
+
 class RemoteAgent(BaseResource):
     name: ResourceName
     description: str = ""
     managed_by: ManagedBy = ManagedBy.REMOTE
     base_url: str
+    auth: RemoteAgentAuth = Field(default_factory=RemoteAgentAuth)
     credential_secret_ref: Identifier | None = None
-    remote_service_id: str | None = None
-    remote_agent_id: str | None = None
-    protocols: list[str] = Field(default_factory=list)
     timeout_seconds: float = Field(default=60.0, gt=0)
 
 
@@ -666,7 +677,7 @@ OrchestrationDefinition = Annotated[
     Field(discriminator="kind"),
 ]
 
-EndpointProtocol = Literal["rest", "ag_ui", "meldfabric_remote", "a2a"]
+EndpointProtocol = Literal["rest", "ag_ui", "a2a"]
 
 
 def _default_endpoint_protocols() -> list[EndpointProtocol]:

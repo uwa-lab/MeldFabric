@@ -159,24 +159,12 @@ class RemoteAgentUnreachableError(RemoteAgentError):
     code = "REMOTE_AGENT_UNREACHABLE"
 
 
-class RemoteAgentCycleError(RemoteAgentError):
-    code = "REMOTE_AGENT_CYCLE_DETECTED"
-
-
-class RemoteDelegationDepthError(RemoteAgentError):
-    code = "REMOTE_DELEGATION_DEPTH_EXCEEDED"
-
-
-class RemoteDelegationLimitError(RemoteAgentError):
-    code = "REMOTE_DELEGATION_LIMIT_EXCEEDED"
-
-
 class RemoteInteractionNotSupportedError(RemoteAgentError):
     code = "REMOTE_INTERACTION_NOT_SUPPORTED"
 
 
-class InterruptPendingError(RemoteAgentError):
-    code = "INTERRUPT_PENDING"
+class RemoteTaskFailedError(RemoteAgentError):
+    code = "REMOTE_TASK_FAILED"
 
 
 class SandboxUnavailableError(AgentNotReadyError):

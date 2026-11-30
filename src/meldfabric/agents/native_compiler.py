@@ -18,10 +18,10 @@ import base64
 import hashlib
 import inspect
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Union
 
-import httpx
 from pydantic import BaseModel, Field, create_model
 from strands import Agent
 from strands.agent.conversation_manager import (
@@ -65,7 +65,6 @@ from meldfabric.errors import (
 from meldfabric.identity import UserIdentity
 from meldfabric.prompts.renderer import PromptRenderer
 from meldfabric.registrations import RegistrationRuntime, extension_close_callback
-from meldfabric.remote.models import RemoteCallContext
 from meldfabric.sandbox import SandboxContext
 from meldfabric.tools import (
     ToolDefinition,
@@ -161,18 +160,15 @@ class ExecutableInstance:
     root: Any
     primary: Agent
     agents: list[Agent] = field(default_factory=list)
-    close_callbacks: list[Callable[[], Awaitable[Any]]] = field(default_factory=list)
 
     async def close(self) -> None:
-        # Preserve lifecycle order: flush Agent-owned state, then close code extensions,
-        # finally release orchestration clients and other compiler-owned resources.
+        # Flush Agent-owned state before closing code extensions.
         await _close_group(agent.shutdown_async for agent in reversed(self.agents))
         await _close_group(
             callback
             for agent in reversed(self.agents)
             for callback in reversed(getattr(agent, "_meldfabric_extension_closers", ()))
         )
-        await _close_group(reversed(self.close_callbacks))
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,7 +392,6 @@ class StrandsCompiledExecutable:
         user_id: str,
         thread_id: str,
         identity: UserIdentity | None = None,
-        remote_context: RemoteCallContext | None = None,
     ) -> NativeExecutionResult:
         completed: NativeExecutionResult | None = None
         async for event in self.stream(
@@ -404,7 +399,6 @@ class StrandsCompiledExecutable:
             user_id=user_id,
             thread_id=thread_id,
             identity=identity,
-            remote_context=remote_context,
         ):
             if isinstance(event, NativeExecutionResult):
                 completed = event
@@ -418,12 +412,12 @@ class StrandsCompiledExecutable:
         *,
         user_id: str,
         thread_id: str,
-        remote_context: RemoteCallContext | None = None,
         metadata: dict[str, Any] | None = None,
         trace_attributes: dict[str, Any] | None = None,
         identity: UserIdentity | None = None,
         endpoint_id: str | None = None,
         run_id: str | None = None,
+        origin_run_id: str | None = None,
     ):
         instance = await self.blueprint.create(
             user_id=user_id,
@@ -439,9 +433,7 @@ class StrandsCompiledExecutable:
         invocation_state = {
             "meldfabric_internal_thread_id": thread_id,
             "meldfabric_user_id": user_id,
-            "meldfabric_remote_context": (
-                remote_context.model_dump(mode="json") if remote_context is not None else None
-            ),
+            "meldfabric_origin_run_id": origin_run_id or run_id or uuid.uuid4().hex,
             "metadata": dict(metadata or {}),
         }
         result = None
@@ -475,6 +467,54 @@ class StrandsCompiledExecutable:
                 structured_output=getattr(result, "structured_output", None),
                 metrics=getattr(result, "metrics", None),
             )
+        finally:
+            await instance.close()
+
+    async def abandon_interrupt(self, *, user_id: str, thread_id: str) -> None:
+        """Finish a suspended Agent turn without running any of its pending tools."""
+        if self.blueprint.kind != "agent":
+            return
+        instance = await self.blueprint.create(user_id=user_id, thread_id=thread_id)
+        agent = instance.primary
+        try:
+            manager = agent._session_manager
+            if not isinstance(manager, SnapshotSessionManager):
+                return
+            snapshot = agent.take_snapshot(preset="session")
+            interrupted = snapshot.data["interrupt_state"]
+            if not interrupted["activated"]:
+                return
+            messages = snapshot.data["messages"]
+            pending = interrupted.get("pending_tool_execution") or {}
+            assistant = pending.get("assistant_message")
+            if messages and messages[-1]["role"] == "assistant":
+                # Keep the transcript valid for model providers requiring a tool result.
+                completed = {
+                    result["toolUseId"]: result
+                    for result in pending.get("completed_tool_results", [])
+                }
+                last = messages[-1]
+                if assistant is not None and last != assistant:
+                    completed = {}
+                results = []
+                for block in last["content"]:
+                    if "toolUse" in block:
+                        tool_id = block["toolUse"]["toolUseId"]
+                        results.append(
+                            {
+                                "toolResult": completed.get(tool_id)
+                                or {
+                                    "toolUseId": tool_id,
+                                    "status": "error",
+                                    "content": [{"text": "The pending tool call was canceled."}],
+                                }
+                            }
+                        )
+                if results:
+                    messages.append({"role": "user", "content": results})
+            snapshot.data["interrupt_state"] = {"interrupts": {}, "context": {}, "activated": False}
+            agent.load_snapshot(snapshot)
+            await manager.save_snapshot(agent, is_latest=True)
         finally:
             await instance.close()
 
@@ -838,12 +878,11 @@ class NativeStrandsCompiler:
         storage = self._orchestration_storage(orchestration)
 
         async def create(**runtime: Any) -> ExecutableInstance:
-            from a2a.client import ClientConfig
-            from strands.agent.a2a_agent import A2AAgent
             from strands.multiagent import GraphBuilder
 
+            from meldfabric.remote.graph import RemoteGraphNode
+
             agents: list[Agent] = []
-            remote_clients: list[httpx.AsyncClient] = []
             graph_nodes: dict[str, Any] = {}
             builder = GraphBuilder()
             try:
@@ -855,31 +894,10 @@ class NativeStrandsCompiler:
                         agents.append(graph_agent)
                     else:
                         resource = remote_resources[node.id]
-                        if "a2a/0.3" not in resource.protocols:
-                            raise AgentNotReadyError(
-                                f"remote Agent {resource.id!r} does not advertise native A2A"
-                            )
-                        if resource.credential_secret_ref is None or self.secrets is None:
-                            raise AgentNotReadyError(
-                                f"remote Agent {resource.id!r} has no A2A credential configured"
-                            )
-                        credential = await self.secrets.get_secret(resource.credential_secret_ref)
-                        if credential is None:
-                            raise AgentNotReadyError(
-                                f"remote Agent credential for {resource.id!r} was not found"
-                            )
-                        client = httpx.AsyncClient(
-                            headers={"Authorization": f"Bearer {credential}"},
-                            timeout=resource.timeout_seconds,
+                        client = await self.remote_agent_manager.client_for(
+                            resource, revision=config.config_generation
                         )
-                        remote_clients.append(client)
-                        graph_agent = A2AAgent(
-                            resource.base_url,
-                            name=resource.name,
-                            description=resource.description,
-                            timeout=max(1, int(resource.timeout_seconds)),
-                            client_config=ClientConfig(httpx_client=client, streaming=True),
-                        )
+                        graph_agent = RemoteGraphNode(client, name=resource.name)
                     graph_nodes[node.id] = graph_agent
                     builder.add_node(graph_agent, node_id=node.id)
                 for edge in orchestration.edges:
@@ -919,15 +937,10 @@ class NativeStrandsCompiler:
                     root=root,
                     primary=primary,
                     agents=agents,
-                    close_callbacks=[client.aclose for client in remote_clients],
                 )
             except BaseException:
                 await asyncio.gather(
                     *(agent.shutdown_async() for agent in reversed(agents)),
-                    return_exceptions=True,
-                )
-                await asyncio.gather(
-                    *(client.aclose() for client in reversed(remote_clients)),
                     return_exceptions=True,
                 )
                 raise

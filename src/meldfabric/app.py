@@ -92,9 +92,11 @@ class AgentKit:
         self.config_store.feature_validator = self.features.validate_transition
         self.config_store.candidate_processor = self._reconcile_candidate
         self.mcp = MCPManager(secrets_getter=self.storage.secrets_for)
+        self.agent_runtime = AgentRuntimeManager(self, config_dir=self.repository.state_dir)
         self.remote_agents = RemoteAgentManager(
             secrets_getter=self.storage.secrets_for,
             mapping_repository_getter=self.storage.control_repository,
+            coordination_lease=self.agent_runtime.coordination_lease,
         )
         self.observability = ObservabilityManager(
             secrets_getter=self.storage.secrets_for,
@@ -102,7 +104,6 @@ class AgentKit:
         self.persistence = PersistenceManager(
             config_dir=self.repository.state_dir,
         )
-        self.agent_runtime = AgentRuntimeManager(self, config_dir=self.repository.state_dir)
         self._async_patch_lock = asyncio.Lock()
         self._last_reload_error: Exception | None = None
         self._runtime_suspended = False

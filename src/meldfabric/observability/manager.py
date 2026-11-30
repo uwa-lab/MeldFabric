@@ -167,7 +167,6 @@ class ObservabilityManager:
         run_id: str,
         user_id: str,
         thread_id: str,
-        remote_context: dict[str, Any] | None = None,
     ) -> RunObservation:
         metadata: dict[str, Any] = {
             "workspace_id": config.workspace.id,
@@ -177,14 +176,6 @@ class ObservabilityManager:
             "user_id": user_id,
             "thread_id": thread_id,
         }
-        if remote_context:
-            metadata.update(
-                {
-                    "remote_call_chain_id": remote_context.get("call_chain_id"),
-                    "remote_delegation_id": remote_context.get("delegation_id"),
-                    "remote_depth": remote_context.get("depth"),
-                }
-            )
         attributes: dict[str, Any] = {
             "meldfabric.workspace.id": config.workspace.id,
             "meldfabric.agent.id": agent.id,

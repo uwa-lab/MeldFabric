@@ -74,7 +74,7 @@ def create_minimal_agent_stack(client: TestClient) -> tuple[dict, dict, dict, di
             "resource": {
                 "name": "assistant_api",
                 "target_ref": agent["id"],
-                "protocols": ["rest", "meldfabric_remote"],
+                "protocols": ["rest", "a2a"],
             },
             "expected_generation": generation(client),
             "expected_catalog_digest": catalog_digest(client),
@@ -156,6 +156,46 @@ def test_endpoint_key_list_hides_inactive_keys_by_default(tmp_path) -> None:
         assert all_keys.status_code == 200
         assert all_keys.json()["items"][0]["id"] == key_id
         assert all_keys.json()["items"][0]["status"] == "revoked"
+
+
+def test_generated_endpoint_keys_return_connection_urls_under_service_prefix(tmp_path) -> None:
+    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
+    origin = "https://testserver"
+    with TestClient(kit.create_app(), base_url=origin, root_path="/gateway") as client:
+        _, _, _, endpoint = create_minimal_agent_stack(client)
+        endpoint_id = endpoint["id"]
+        keys_path = f"/admin/endpoints/{endpoint_id}/keys"
+
+        pending = client.post(keys_path, headers=auth(), json={"kind": "agent_api"})
+        assert pending.status_code == 200, pending.text
+        assert pending.json()["connections"] == [
+            {
+                "protocol": "rest",
+                "url": f"{origin}/gateway/api/endpoints/{endpoint_id}/runs",
+                "published": False,
+            }
+        ]
+
+        applied = client.post(
+            "/admin/runtime/apply",
+            headers=auth(),
+            json={
+                "expected_generation": generation(client),
+                "expected_catalog_digest": catalog_digest(client),
+            },
+        )
+        assert applied.status_code == 200, applied.text
+        remote = client.post(keys_path, headers=auth(), json={"kind": "remote_access"})
+        assert remote.status_code == 200, remote.text
+        assert remote.json()["connections"] == [
+            {
+                "protocol": "a2a",
+                "url": f"{origin}/gateway/a2a/{endpoint_id}/",
+                "agent_card_url": f"{origin}/gateway/a2a/{endpoint_id}/.well-known/agent-card.json",
+                "published": True,
+            }
+        ]
 
 
 def test_playground_lists_latest_endpoints_and_persists_continuable_history(tmp_path) -> None:

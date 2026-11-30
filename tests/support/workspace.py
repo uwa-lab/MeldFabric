@@ -62,7 +62,7 @@ async def configure_strands_workspace(
             id="endpoint_agent",
             name="agent_endpoint",
             target_ref=agents[0].id,
-            protocols=["rest", "ag_ui", "meldfabric_remote", "a2a"],
+            protocols=["rest", "ag_ui", "a2a"],
         )
     ]
     if include_orchestrations:

@@ -86,7 +86,6 @@ class RemoteInteractionRecord(Base):
     parent_thread_id: Mapped[str] = mapped_column(String(256), index=True)
     remote_thread_id: Mapped[str] = mapped_column(String(256), index=True)
     remote_run_id: Mapped[str] = mapped_column(String(256), index=True)
-    remote_context: Mapped[dict[str, Any]] = mapped_column(JSON)
     stages: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

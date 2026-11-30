@@ -39,7 +39,6 @@ class EmbeddedFastAPIDriver:
         {
             "a2a",
             "ag_ui",
-            "meldfabric_remote",
             "explicit_config_apply",
             "management_api",
             "multi_worker",

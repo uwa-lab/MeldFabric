@@ -10,15 +10,13 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from pydantic import ValidationError
 
 from meldfabric._version import __version__
-from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.models import (
-    AgentDefinition,
-    PublishedEndpoint,
     ToolResource,
     WorkspaceConfig,
 )
@@ -72,21 +70,15 @@ from meldfabric.management.schemas import (
 )
 from meldfabric.management.web import admin_asset, admin_html
 from meldfabric.models.probe import probe_model
-from meldfabric.protocols.a2a import A2A_PROTOCOL, NativeA2AGateway
+from meldfabric.protocols.a2a import NativeA2AGateway
+from meldfabric.protocols.access import authorize_published_endpoint
 from meldfabric.protocols.ag_ui import (
     AGUIRunInput,
     encode_sse,
     transcode_runtime_events,
     transcode_runtime_stream,
 )
-from meldfabric.remote import (
-    A2ARemoteClient,
-    MeldFabricRemoteClient,
-    RemoteCallContext,
-    RemoteCancelRequest,
-    RemoteInvokeRequest,
-    RemoteResumeRequest,
-)
+from meldfabric.remote import A2ARemoteClient
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -94,49 +86,6 @@ if TYPE_CHECKING:
     from meldfabric.app import AgentKit
 
 logger = logging.getLogger(__name__)
-
-
-def _primary_agent(config: WorkspaceConfig, endpoint: PublishedEndpoint) -> AgentDefinition:
-    if endpoint.target_type == "agent":
-        reference = endpoint.target_ref
-    else:
-        orchestration = next(
-            item for item in config.orchestrations if item.id == endpoint.target_ref
-        )
-        if orchestration.kind == "agent_as_tool":
-            reference = orchestration.coordinator_ref
-        elif orchestration.kind == "swarm":
-            reference = orchestration.entry_agent_ref or orchestration.agent_refs[0]
-        elif orchestration.kind == "graph":
-            entry = next(
-                node for node in orchestration.nodes if node.id == orchestration.primary_entry_point
-            )
-            if entry.target_type != "agent":
-                raise ConfigurationError("Graph primary entry is not a local Agent")
-            reference = entry.target_ref
-        else:
-            reference = next(
-                task.agent_ref
-                for task in orchestration.tasks
-                if task.id == orchestration.primary_task_ref
-            )
-    return next(item for item in config.agents if item.id == reference)
-
-
-async def _discover_remote(payload: RemoteDiscoveryRequest):
-    arguments = (
-        payload.base_url,
-        payload.access_key.get_secret_value(),
-    )
-    if payload.protocol in {"auto", "meldfabric_remote"}:
-        try:
-            return await MeldFabricRemoteClient(
-                *arguments, timeout_seconds=payload.timeout_seconds
-            ).discover()
-        except AgentKitError:
-            if payload.protocol == "meldfabric_remote":
-                raise
-    return await A2ARemoteClient(*arguments, timeout_seconds=payload.timeout_seconds).discover()
 
 
 def create_management_app(agent_kit: AgentKit) -> FastAPI:
@@ -166,7 +115,6 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
                 task.cancel()
             if background_tasks:
                 await asyncio.gather(*background_tasks, return_exceptions=True)
-            await a2a_gateway.aclose()
             await agent_kit.agent_runtime.close()
             await agent_kit.mcp.aclose()
             await agent_kit.observability.aclose()
@@ -513,10 +461,6 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
             identity=UserIdentity(
                 user_id=conversation.user_id,
                 attributes={"source": "management_playground"},
-            ),
-            remote_context=RemoteCallContext.root(
-                service_id=workspace_id,
-                agent_id=endpoint.id,
             ),
             revision=revision,
             resume_entries=resume_entries,
@@ -1168,28 +1112,55 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         dependencies=admin,
         tags=["agents"],
     )
-    async def agent_remote_topology(agent_id: str, max_depth: int = 10):
+    async def agent_remote_topology(agent_id: str):
         agent = next((item for item in agent_kit.config.agents if item.id == agent_id), None)
         if agent is None:
             raise HTTPException(status_code=404, detail={"code": "AGENT_NOT_FOUND"})
-        return jsonable(
-            await agent_kit.remote_agents.topology(
-                agent_kit.config,
-                agent,
-                max_depth=max(0, min(max_depth, 100)),
-            )
-        )
+        return agent_kit.remote_agents.topology(agent_kit.config, agent)
 
     @app.post("/admin/endpoints/{endpoint_id}/keys", dependencies=admin, tags=["endpoints"])
-    async def create_endpoint_key(endpoint_id: str, payload: CreateEndpointKeyRequest):
+    async def create_endpoint_key(
+        endpoint_id: str, payload: CreateEndpointKeyRequest, request: Request
+    ):
         endpoint = next(
             (item for item in agent_kit.config.endpoints if item.id == endpoint_id), None
         )
         if endpoint is None:
             raise HTTPException(status_code=404, detail={"code": "ENDPOINT_NOT_FOUND"})
+        if payload.kind == "remote_access" and "a2a" not in endpoint.protocols:
+            raise ConfigurationError("Enable A2A on this endpoint before creating an A2A Key")
+        active_protocols = next(
+            (
+                item.protocols
+                for item in agent_kit.runtime_config.endpoints
+                if item.id == endpoint_id and item.enabled
+            ),
+            [],
+        )
+        if payload.kind == "remote_access":
+            connections = [
+                {
+                    "protocol": "a2a",
+                    "url": str(request.url_for("a2a", path=f"{endpoint_id}/")),
+                    "agent_card_url": str(
+                        request.url_for("a2a", path=f"{endpoint_id}{AGENT_CARD_WELL_KNOWN_PATH}")
+                    ),
+                    "published": "a2a" in active_protocols,
+                }
+            ]
+        else:
+            connections = [
+                {
+                    "protocol": protocol,
+                    "url": str(request.url_for(route, endpoint_id=endpoint_id)),
+                    "published": protocol in active_protocols,
+                }
+                for protocol, route in (("rest", "invoke_named"), ("ag_ui", "agui_named"))
+                if protocol in endpoint.protocols
+            ]
         repository = await agent_kit.storage.require_secrets(agent_kit.config)
         scopes = payload.scopes or (
-            ["invoke"] if payload.kind == "agent_api" else ["discover", "invoke", "topology:read"]
+            ["invoke"] if payload.kind == "agent_api" else ["discover", "invoke"]
         )
         created = await repository.create_inbound_key(
             kind=payload.kind,
@@ -1204,6 +1175,7 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
             "endpoint_id": endpoint_id,
             "kind": payload.kind,
             "scopes": scopes,
+            "connections": connections,
         }
 
     @app.get("/admin/endpoints/{endpoint_id}/keys", dependencies=admin, tags=["endpoints"])
@@ -1293,7 +1265,10 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         if resource is None:
             raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
         field, kind = secret_fields[collection]
-        secret_ref = getattr(resource, field) or f"secret_{kind}_{uuid.uuid4().hex}"
+        stored_ref = getattr(resource, field)
+        if collection == "remote_agents":
+            stored_ref = None
+        secret_ref = stored_ref or f"secret_{kind}_{uuid.uuid4().hex}"
         repository = await agent_kit.storage.require_secrets(agent_kit.config)
         secret_write = repository.prepare_secret_write(
             secret_ref,
@@ -1401,7 +1376,24 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
 
     @app.post("/admin/resources/remote-agents/discover", dependencies=admin, tags=["extensions"])
     async def discover_remote(payload: RemoteDiscoveryRequest):
-        return (await _discover_remote(payload)).model_dump(mode="json")
+        credential = payload.credential.get_secret_value() if payload.credential else None
+        if payload.resource_id and credential is None and payload.auth.kind != "none":
+            resource = next(
+                (
+                    item
+                    for item in agent_kit.config.resources.remote_agents
+                    if item.id == payload.resource_id and item.base_url == payload.base_url
+                ),
+                None,
+            )
+            if resource is not None:
+                credential = await agent_kit.remote_agents.credential_for(
+                    resource, revision=agent_kit.config.config_generation
+                )
+        client = A2ARemoteClient(
+            payload.base_url, credential, auth=payload.auth, timeout_seconds=payload.timeout_seconds
+        )
+        return (await client.discover()).model_dump(mode="json")
 
     @app.post(
         "/admin/resources/remote-agents/{resource_id}/discover",
@@ -1501,60 +1493,23 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         )
         return jsonable(result)
 
-    async def verify_endpoint_key(
-        authorization: str | None,
-        *,
-        scope: str,
-        endpoint_id: str | None = None,
-        kind: str | None = None,
-        protocol: str | None = None,
-    ):
-        raw = (
-            authorization[7:].strip()
-            if authorization and authorization.lower().startswith("bearer ")
-            else None
-        )
-        repository = agent_kit.storage.secrets
-        record = (
-            await repository.verify_key(raw, required_scope=scope) if raw and repository else None
-        )
-        if record is None:
-            raise HTTPException(status_code=401, detail={"code": "ENDPOINT_KEY_INVALID"})
-        if endpoint_id is not None and record.agent_id != endpoint_id:
-            raise HTTPException(status_code=403, detail={"code": "ENDPOINT_KEY_SCOPE_MISMATCH"})
-        if kind is not None and record.kind != kind:
-            raise HTTPException(status_code=403, detail={"code": "REMOTE_KEY_REQUIRED"})
-        endpoint = next(
-            (item for item in agent_kit.runtime_config.endpoints if item.id == record.agent_id),
-            None,
-        )
-        if endpoint is None or not endpoint.enabled:
-            raise HTTPException(status_code=404, detail={"code": "ENDPOINT_NOT_FOUND"})
-        if protocol is not None and protocol not in endpoint.protocols:
-            raise HTTPException(status_code=403, detail={"code": "PROTOCOL_NOT_PUBLISHED"})
-        return record, endpoint
-
     async def invoke_endpoint(
         payload: InvokeRequest,
         request: Request,
         authorization: str | None,
         x_user_id: str | None,
         expected_endpoint_id: str | None = None,
-        remote_context: RemoteCallContext | None = None,
-        remote_only: bool = False,
     ):
-        _record, endpoint = await verify_endpoint_key(
+        access = await authorize_published_endpoint(
+            agent_kit,
             authorization,
             scope="invoke",
             endpoint_id=expected_endpoint_id,
-            kind="remote_access" if remote_only else None,
-            protocol="meldfabric_remote" if remote_only else "rest",
+            protocol="rest",
         )
+        endpoint = access.endpoint
         identity = await agent_kit.identity_resolver.resolve(
             request, claimed_user_id=x_user_id or payload.user_id
-        )
-        context = remote_context or RemoteCallContext.root(
-            service_id=agent_kit.runtime_config.workspace.id, agent_id=endpoint.id
         )
         result, revision, run_id = await agent_kit.agent_runtime.invoke(
             endpoint.id,
@@ -1562,7 +1517,6 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
             user_id=identity.user_id,
             thread_id=payload.thread_id,
             identity=identity,
-            remote_context=context,
         )
         return {
             "run_id": run_id,
@@ -1602,9 +1556,14 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         x_user_id: str | None,
         expected_endpoint_id: str | None = None,
     ):
-        _record, endpoint = await verify_endpoint_key(
-            authorization, scope="invoke", endpoint_id=expected_endpoint_id, protocol="ag_ui"
+        access = await authorize_published_endpoint(
+            agent_kit,
+            authorization,
+            scope="invoke",
+            endpoint_id=expected_endpoint_id,
+            protocol="ag_ui",
         )
+        endpoint = access.endpoint
         identity = await agent_kit.identity_resolver.resolve(
             request, claimed_user_id=payload.user_id(x_user_id)
         )
@@ -1622,9 +1581,6 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
             thread_id=payload.thread_id,
             run_id=payload.run_id,
             identity=identity,
-            remote_context=RemoteCallContext.root(
-                service_id=agent_kit.runtime_config.workspace.id, agent_id=endpoint.id
-            ),
             revision=revision,
             resume_entries=resume,
         )
@@ -1667,128 +1623,15 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         authorization: str | None = Header(default=None),
         x_user_id: str | None = Header(default=None),
     ):
-        _record, endpoint = await verify_endpoint_key(authorization, scope="invoke")
+        access = await authorize_published_endpoint(
+            agent_kit, authorization, scope="invoke", protocol="execution"
+        )
+        endpoint = access.endpoint
         identity = await agent_kit.identity_resolver.resolve(request, claimed_user_id=x_user_id)
         await agent_kit.agent_runtime.cancel_run(
             run_id, endpoint_id=endpoint.id, user_id=identity.user_id, thread_id=thread_id
         )
         return {"run_id": run_id, "status": "cancellation_requested"}
-
-    async def run_remote(
-        payload: RemoteInvokeRequest | RemoteResumeRequest, authorization: str | None
-    ):
-        _record, endpoint = await verify_endpoint_key(
-            authorization, scope="invoke", kind="remote_access", protocol="meldfabric_remote"
-        )
-        resume = (
-            [item.model_dump(mode="json") for item in payload.resume]
-            if isinstance(payload, RemoteResumeRequest)
-            else None
-        )
-        revision = await agent_kit.agent_runtime.revision_for_stream(
-            endpoint_id=endpoint.id,
-            user_id=payload.user_id,
-            thread_id=payload.thread_id,
-            resume=resume is not None,
-        )
-        run_id = f"run_{uuid.uuid4().hex}"
-        completed: NativeExecutionResult | None = None
-        async for event in agent_kit.agent_runtime.stream(
-            endpoint.id,
-            {"messages": payload.messages if isinstance(payload, RemoteInvokeRequest) else []},
-            user_id=payload.user_id,
-            thread_id=payload.thread_id,
-            run_id=run_id,
-            remote_context=payload.remote_context.enter(
-                f"{agent_kit.runtime_config.workspace.id}/{endpoint.id}"
-            ),
-            revision=revision,
-            resume_entries=resume,
-        ):
-            if isinstance(event, NativeExecutionResult):
-                completed = event
-        if completed is None:
-            raise ConfigurationError("remote execution finished without a result")
-        return {
-            "run_id": run_id,
-            "agent_id": endpoint.id,
-            "user_id": payload.user_id,
-            "thread_id": payload.thread_id,
-            "config_generation": revision,
-            "status": "interrupted" if completed.interrupts else "completed",
-            "result": completed.as_dict(),
-        }
-
-    @app.post("/api/remote/invoke", tags=["remote"])
-    async def remote_invoke(
-        payload: RemoteInvokeRequest, authorization: str | None = Header(default=None)
-    ):
-        return await run_remote(payload, authorization)
-
-    @app.post("/api/remote/resume", tags=["remote"])
-    async def remote_resume(
-        payload: RemoteResumeRequest, authorization: str | None = Header(default=None)
-    ):
-        return await run_remote(payload, authorization)
-
-    @app.post("/api/remote/cancel", tags=["remote"])
-    async def remote_cancel(
-        payload: RemoteCancelRequest, authorization: str | None = Header(default=None)
-    ):
-        _record, endpoint = await verify_endpoint_key(
-            authorization, scope="invoke", kind="remote_access", protocol="meldfabric_remote"
-        )
-        await agent_kit.agent_runtime.abandon_interrupted_run(
-            payload.run_id,
-            endpoint_id=endpoint.id,
-            user_id=payload.user_id,
-            thread_id=payload.thread_id,
-        )
-        return {"run_id": payload.run_id, "status": "cancelled"}
-
-    @app.get("/api/remote-topology", tags=["remote"])
-    async def remote_topology(
-        max_depth: int = 10,
-        authorization: str | None = Header(default=None),
-    ):
-        _record, endpoint = await verify_endpoint_key(
-            authorization,
-            scope="topology:read",
-            kind="remote_access",
-            protocol="meldfabric_remote",
-        )
-        agent = _primary_agent(agent_kit.runtime_config, endpoint)
-        return jsonable(
-            await agent_kit.remote_agents.topology(
-                agent_kit.runtime_config,
-                agent,
-                max_depth=max(0, min(max_depth, 100)),
-                root_agent_id=endpoint.id,
-                root_name=endpoint.name,
-            )
-        )
-
-    @app.get("/.well-known/meldfabric-agent.json", tags=["discovery"])
-    async def discover(authorization: str | None = Header(default=None)):
-        _record, endpoint = await verify_endpoint_key(
-            authorization, scope="discover", kind="remote_access", protocol="meldfabric_remote"
-        )
-        agent = _primary_agent(agent_kit.runtime_config, endpoint)
-        return {
-            "schema_version": "2",
-            "service_id": agent_kit.runtime_config.workspace.id,
-            "agent_id": endpoint.id,
-            "name": endpoint.name,
-            "display_name": endpoint.display_name,
-            "description": endpoint.description or agent.description,
-            "status": "active",
-            "config_generation": agent_kit.runtime_config.config_generation,
-            "protocols": [
-                "meldfabric_remote/2",
-                *([A2A_PROTOCOL] if "a2a" in endpoint.protocols else []),
-            ],
-            "capabilities": {"invoke": True, "topology": True},
-        }
 
     @app.get("/.well-known/agent-card.json", tags=["a2a"])
     async def a2a_card(
@@ -1796,12 +1639,12 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         authorization: str | None = Header(default=None),
         if_none_match: str | None = Header(default=None),
     ):
-        record, endpoint = await verify_endpoint_key(
-            authorization, scope="discover", kind="remote_access", protocol="a2a"
+        access = await authorize_published_endpoint(
+            agent_kit, authorization, scope="discover", protocol="a2a"
         )
-        card = await a2a_gateway.agent_card(
-            record, endpoint=f"{str(request.base_url).rstrip('/')}/a2a/{endpoint.id}"
-        )
+        card = a2a_gateway.agent_card(
+            access.endpoint, url=f"{str(request.base_url).rstrip('/')}/a2a/{access.endpoint.id}"
+        ).model_dump(mode="json", by_alias=True, exclude_none=True)
         canonical = json.dumps(card, sort_keys=True, separators=(",", ":"))
         etag = f'"{hashlib.sha256(canonical.encode()).hexdigest()}"'
         headers = {
