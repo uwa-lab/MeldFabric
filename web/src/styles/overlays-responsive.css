@@ -9,7 +9,13 @@ dialog {
   background: transparent;
 }
 dialog::backdrop {
+  background: transparent;
+}
+.dialog-shade {
+  position: absolute;
+  inset: 0;
   background: var(--overlay);
+  pointer-events: none;
 }
 .dialog-surface {
   width: min(720px, calc(100vw - 32px));
@@ -20,7 +26,7 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transform: translate(-50%, -50%);
+  translate: -50% -50%;
   border-radius: var(--radius-lg);
   background: var(--white);
   box-shadow: var(--shadow);
@@ -226,7 +232,7 @@ dialog::backdrop {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 120;
+  z-index: 200;
   width: min(420px, calc(100vw - 40px));
   display: flex;
   flex-direction: column;

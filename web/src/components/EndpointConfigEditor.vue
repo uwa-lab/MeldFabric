@@ -4,7 +4,8 @@ import { api, post } from "../api.js";
 import { collection, notify } from "../store.js";
 import SelectControl from "./SelectControl.vue";
 import SettingRow from "./SettingRow.vue";
-import ModalFrame from "./ModalFrame.vue";
+import EndpointKeyDialog from "./EndpointKeyDialog.vue";
+import RequiredValue from "./RequiredValue.vue";
 
 const props = defineProps({
   entityId: String,
@@ -22,10 +23,19 @@ const targetItems = computed(() =>
 );
 
 function changeTargetType(type) {
+  if (type === draft.value.target_type) return;
   draft.value.target_type = type;
-  draft.value.target_ref = targetItems.value[0]?.value || null;
+  changeTarget(targetItems.value[0]?.value || null);
   if (type === "orchestration")
     draft.value.protocols = draft.value.protocols.filter((item) => item !== "a2a");
+}
+
+function changeTarget(id) {
+  if (id === draft.value.target_ref) return;
+  draft.value.target_ref = id;
+  if (draft.value.target_type === "agent")
+    draft.value.description =
+      collection("agents").find((item) => item.id === id)?.description || "";
 }
 
 function toggleProtocol(protocol) {
@@ -62,11 +72,6 @@ async function setStatus(key, status) {
   await loadKeys();
 }
 
-async function copyKey() {
-  await navigator.clipboard.writeText(revealed.value.value);
-  notify("Key 已复制");
-}
-
 onMounted(loadKeys);
 </script>
 
@@ -75,10 +80,11 @@ onMounted(loadKeys);
     <section class="editor-panel">
       <div class="stacked-fields">
         <label
-          >名称<input v-model="draft.name" class="field" required placeholder="public_assistant"
+          ><span>名称<RequiredMark /></span
+          ><input v-model="draft.name" class="field" required placeholder="public_assistant"
         /></label>
         <label
-          >用途描述<textarea
+          >用途备注<textarea
             v-model="draft.description"
             class="field"
             placeholder="说明这个端点面向的调用方和用途。"
@@ -110,8 +116,12 @@ onMounted(loadKeys);
         </button>
       </div>
       <div class="settings-group">
-        <SettingRow title="目标" description="端点调用时实际执行的 Agent 或编排。" required
-          ><SelectControl v-model="draft.target_ref" :options="targetItems"
+        <SettingRow title="目标" description="端点调用时实际执行的 Agent 或编排。"
+          ><SelectControl
+            :model-value="draft.target_ref"
+            :options="targetItems"
+            required
+            @update:model-value="changeTarget"
         /></SettingRow>
       </div>
     </section>
@@ -123,9 +133,10 @@ onMounted(loadKeys);
           <UiDescription>A2A 只能直接发布 Agent，其他协议同时支持 Agent 与编排。</UiDescription>
         </div>
       </div>
+      <RequiredValue label="开放协议（至少一项）" :valid="draft.protocols.length > 0" />
       <div class="protocol-grid">
         <label
-          v-for="protocol in ['rest', 'ag_ui', 'meldfabric_remote', 'a2a']"
+          v-for="protocol in ['rest', 'ag_ui', 'a2a']"
           :key="protocol"
           :class="{
             selected: draft.protocols.includes(protocol),
@@ -141,7 +152,6 @@ onMounted(loadKeys);
               {
                 rest: "REST",
                 ag_ui: "AG-UI",
-                meldfabric_remote: "MeldFabric Remote",
                 a2a: "A2A",
               }[protocol]
             }}</strong
@@ -149,8 +159,7 @@ onMounted(loadKeys);
               {
                 rest: "同步调用与结果返回",
                 ag_ui: "标准化流式事件",
-                meldfabric_remote: "MeldFabric 远程委派",
-                a2a: "Strands 原生 Agent-to-Agent",
+                a2a: "A2A 0.3 远程协作",
               }[protocol]
             }}</small></span
           ></label
@@ -168,11 +177,9 @@ onMounted(loadKeys);
           <UiButton variant="secondary" @click="createKey('agent_api')">生成 API Key</UiButton
           ><UiButton
             variant="secondary"
-            :disabled="
-              !draft.protocols.includes('meldfabric_remote') && !draft.protocols.includes('a2a')
-            "
+            :disabled="!draft.protocols.includes('a2a')"
             @click="createKey('remote_access')"
-            >生成远程 Key</UiButton
+            >生成 A2A Key</UiButton
           >
         </div>
       </div>
@@ -201,19 +208,5 @@ onMounted(loadKeys);
     </section>
   </div>
 
-  <ModalFrame
-    v-if="revealed"
-    title="访问 Key 已生成"
-    description="完整内容只展示一次，关闭后无法再次查看。"
-    @dismiss="revealed = null"
-  >
-    <div class="generated-key-dialog">
-      <code>{{ revealed.value }}</code>
-      <p>请立即复制并保存到安全位置。</p>
-      <div class="dialog-actions">
-        <UiButton variant="secondary" @click="revealed = null">关闭</UiButton>
-        <UiButton variant="primary" @click="copyKey">复制 Key</UiButton>
-      </div>
-    </div>
-  </ModalFrame>
+  <EndpointKeyDialog v-if="revealed" :issued-key="revealed" @dismiss="revealed = null" />
 </template>

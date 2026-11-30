@@ -149,7 +149,7 @@ onUnmounted(() => {
         <h1>MeldFabric</h1>
         <UiDescription>使用管理员 Key 进入配置控制台</UiDescription>
       </div>
-      <label for="adminKey">管理员 Key</label>
+      <label for="adminKey">管理员 Key<RequiredMark /></label>
       <input
         id="adminKey"
         v-model="key"
@@ -157,6 +157,7 @@ onUnmounted(() => {
         type="password"
         autocomplete="current-password"
         placeholder="meldfabric_admin_…"
+        pattern=".*\S.*"
         required
       />
       <UiButton type="submit" variant="primary" class="wide" :busy="authenticating">

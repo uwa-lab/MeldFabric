@@ -14,6 +14,7 @@ import {
   state,
 } from "../store.js";
 import { confirmAction } from "../dialogs.js";
+import { validateFields } from "../formValidation.js";
 import { editorPath, listPath } from "../router.js";
 import { labels } from "../domain/metadata.js";
 import AgentConfigEditor from "../components/AgentConfigEditor.vue";
@@ -40,7 +41,7 @@ const form = ref();
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 function defaultEntity(type) {
-  const firstAgent = collection("agents").find((item) => item.enabled !== false)?.id || null;
+  const firstAgent = collection("agents").find((item) => item.enabled !== false);
   const firstProvider = route.query.provider || collection("model_providers")[0]?.id || null;
   const defaults = {
     agents: {
@@ -95,15 +96,15 @@ function defaultEntity(type) {
       name: "new_orchestration",
       description: "",
       enabled: true,
-      coordinator_ref: firstAgent,
+      coordinator_ref: firstAgent?.id || null,
       members: [],
     },
     endpoints: {
       name: "new_endpoint",
-      description: "",
+      description: firstAgent?.description || "",
       enabled: true,
       target_type: "agent",
-      target_ref: firstAgent,
+      target_ref: firstAgent?.id || null,
       protocols: ["rest", "ag_ui"],
     },
     model_providers: {
@@ -202,9 +203,7 @@ function defaultEntity(type) {
       enabled: true,
       base_url: "",
       credential_secret_ref: null,
-      remote_service_id: null,
-      remote_agent_id: null,
-      protocols: [],
+      auth: { kind: "auto", scopes: [] },
       timeout_seconds: 60,
     },
   };
@@ -272,18 +271,7 @@ const title = computed(() =>
 );
 
 async function save() {
-  if (!form.value?.checkValidity()) {
-    form.value?.reportValidity();
-    return;
-  }
-  if (
-    effectiveType.value === "plugins" &&
-    draft.value.kind === "agent_skills" &&
-    !draft.value.skill_source_refs?.length
-  ) {
-    notify("AgentSkills 至少需要选择一个已启用的 Skill 目录", true);
-    return;
-  }
+  if (state.saving || !(await validateFields(form.value))) return;
   try {
     let result;
     if (effectiveType.value === "tools") {
@@ -298,6 +286,7 @@ async function save() {
       result = await saveEntity(effectiveType.value, draft.value, creating.value ? null : props.id);
       if (
         secret.value &&
+        (effectiveType.value !== "remote_agents" || draft.value.auth.kind !== "none") &&
         ["model_providers", "mcp_servers", "remote_agents", "observability_providers"].includes(
           effectiveType.value,
         )
@@ -390,7 +379,7 @@ onBeforeUnmount(() => setEditorDirty(false));
           </div>
         </div>
       </header>
-      <form ref="form" @submit.prevent="save">
+      <form ref="form" novalidate @submit.prevent="save">
         <AgentConfigEditor v-if="effectiveType === 'agents'" v-model:draft="draft" />
         <OrchestrationConfigEditor
           v-else-if="effectiveType === 'orchestrations'"
@@ -444,46 +433,18 @@ onBeforeUnmount(() => setEditorDirty(false));
     <ModalFrame
       v-if="topologyData"
       title="远程 Agent 调用拓扑"
-      description="从当前 Agent 出发，递归检查已挂载的 MeldFabric Remote 调用链。"
+      description="展示配置中当前 Agent 直接挂载的远程 Agent。"
       @dismiss="topologyData = null"
     >
-      <div class="topology-summary">
-        <span
-          ><strong>{{ topologyData.nodes.length }}</strong
-          >节点</span
-        >
-        <span
-          ><strong>{{ topologyData.edges.length }}</strong
-          >连接</span
-        >
-        <span
-          ><strong>{{ topologyData.cycles.length }}</strong
-          >回环</span
-        >
-        <span
-          ><strong>{{ topologyData.unreachable.length }}</strong
-          >不可达</span
-        >
-      </div>
-      <div v-if="topologyData.edges.length" class="topology-list">
-        <article v-for="edge in topologyData.edges" :key="`${edge.source}:${edge.target}`">
-          <code>{{ edge.source }}</code
-          ><span>→</span><code>{{ edge.target }}</code>
+      <div v-if="topologyData.bindings.length" class="topology-list">
+        <article v-for="binding in topologyData.bindings" :key="binding.id">
+          <span>{{ topologyData.agent.name }}</span>
+          <span aria-hidden="true">→</span>
+          <span>{{ binding.name }}</span>
+          <small v-if="!binding.enabled">已禁用</small>
         </article>
       </div>
       <p v-else class="empty-copy">当前 Agent 没有远程挂载。</p>
-      <div v-if="topologyData.cycles.length" class="topology-warning">
-        <strong>发现调用回环</strong>
-        <p v-for="cycle in topologyData.cycles" :key="cycle.join(':')">
-          {{ cycle.join(" → ") }}
-        </p>
-      </div>
-      <div v-if="topologyData.unreachable.length" class="topology-warning">
-        <strong>无法完成检查</strong>
-        <p v-for="item in topologyData.unreachable" :key="item.remote_agent_ref">
-          {{ item.remote_agent_ref }}：{{ item.message }}
-        </p>
-      </div>
     </ModalFrame>
   </div>
 </template>

@@ -1,4 +1,18 @@
 import { shallowRef } from "vue";
+export const activeDialog = shallowRef(null);
+const openDialogs = [];
+
+export function registerDialog(element) {
+  openDialogs.push(element);
+  activeDialog.value = element;
+  document.documentElement.classList.add("modal-open");
+  return () => {
+    openDialogs.splice(openDialogs.indexOf(element), 1);
+    activeDialog.value = openDialogs.at(-1) || null;
+    document.documentElement.classList.toggle("modal-open", !!activeDialog.value);
+  };
+}
+
 export const confirmation = shallowRef(null);
 let sequence = 0;
 export function confirmAction(message, options = {}) {

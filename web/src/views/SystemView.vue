@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { api, post } from "../api.js";
 import { load, logout, notify, state } from "../store.js";
 import { confirmAction } from "../dialogs.js";
+import { validateFields } from "../formValidation.js";
 import StructuredSettings from "../components/StructuredSettings.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import SelectControl from "../components/SelectControl.vue";
@@ -20,6 +21,7 @@ const keyBusy = ref(false);
 const newAdminKey = ref("");
 const confirmAdminKey = ref("");
 const savingSystem = ref(false);
+const systemForm = ref();
 const suspendBusy = ref(false);
 const runtimeAccessEnabled = ref(true);
 const backupOpen = ref(false);
@@ -52,6 +54,7 @@ async function loadSnapshots() {
 }
 
 async function saveSystem() {
+  if (savingSystem.value || !(await validateFields(systemForm.value))) return;
   savingSystem.value = true;
   try {
     await api("/admin/config", {
@@ -141,7 +144,8 @@ function openBackup() {
   backupOpen.value = true;
 }
 
-async function runBackup() {
+async function runBackup(event) {
+  if (backupBusy.value || !(await validateFields(event.currentTarget))) return;
   backupBusy.value = true;
   try {
     backupResult.value = await post("/admin/system/backups", backup);
@@ -160,7 +164,8 @@ function openKeyEditor() {
   keyOpen.value = true;
 }
 
-async function updateAdminKey() {
+async function updateAdminKey(event) {
+  if (keyBusy.value || !(await validateFields(event.currentTarget))) return;
   if (newAdminKey.value.length < 16) {
     notify("管理员 Key 至少需要 16 个字符", true);
     return;
@@ -231,7 +236,7 @@ onMounted(loadSnapshots);
         <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存设置</UiButton>
       </section>
 
-      <div class="system-config-grid">
+      <form ref="systemForm" class="system-config-grid" novalidate @submit.prevent="saveSystem">
         <section class="workspace-card">
           <header>
             <div>
@@ -242,7 +247,8 @@ onMounted(loadSnapshots);
           <div class="workspace-fields">
             <TechnicalId label="Workspace ID" :value="systemDraft.workspace.id" />
             <label
-              >工作空间名称<input v-model="systemDraft.workspace.name" class="field" required
+              ><span>工作空间名称<RequiredMark /></span
+              ><input v-model="systemDraft.workspace.name" class="field" required
             /></label>
             <label
               >时区<input v-model="systemDraft.workspace.timezone" class="field" required
@@ -268,6 +274,7 @@ onMounted(loadSnapshots);
                 v-model.number="systemDraft.runtime.port"
                 class="console-input"
                 type="number"
+                required
                 min="1"
                 max="65535"
             /></label>
@@ -277,6 +284,7 @@ onMounted(loadSnapshots);
                 v-model.number="systemDraft.runtime.workers"
                 class="console-input"
                 type="number"
+                required
                 min="1"
             /></label>
             <label
@@ -299,7 +307,7 @@ onMounted(loadSnapshots);
           </footer>
           <p>监听地址、端口与 Worker 数量在进程重启后生效。</p>
         </section>
-      </div>
+      </form>
 
       <section class="snapshot-workbench">
         <header>
@@ -359,7 +367,7 @@ onMounted(loadSnapshots);
       description="连接仅用于本次操作，不写入配置、日志或运行内存池。"
       @dismiss="backupOpen = false"
     >
-      <form class="backup-form" @submit.prevent="runBackup">
+      <form class="backup-form" novalidate @submit.prevent="runBackup">
         <ConfigurationModes v-model="backupConfigurationMode" advanced-label="连接选项">
           <template #basic>
             <SettingRow title="数据库类型" description="目标数据库必须与当前控制库不同。"
@@ -371,7 +379,10 @@ onMounted(loadSnapshots);
                   { value: 'mysql', label: 'MySQL' },
                 ]"
             /></SettingRow>
-            <SettingRow title="连接 URL" description="可包含用户名与密码，提交后不会持久化。"
+            <SettingRow
+              title="连接 URL"
+              description="可包含用户名与密码，提交后不会持久化。"
+              required
               ><input
                 v-model="backup.url"
                 class="field control-wide"
@@ -389,7 +400,7 @@ onMounted(loadSnapshots);
             />
           </template>
         </ConfigurationModes>
-        <SettingRow title="管理员 Key" description="备份属于高风险操作，需要现场二次验证。"
+        <SettingRow title="管理员 Key" description="备份属于高风险操作，需要现场二次验证。" required
           ><input
             v-model="backup.admin_key"
             class="field control-wide"
@@ -420,9 +431,9 @@ onMounted(loadSnapshots);
       description="保存后旧 Key 立即失效，当前工作台会退出登录。"
       @dismiss="keyOpen = false"
     >
-      <form class="admin-key-form" @submit.prevent="updateAdminKey">
+      <form class="admin-key-form" novalidate @submit.prevent="updateAdminKey">
         <label
-          >新的管理员 Key
+          ><span>新的管理员 Key<RequiredMark /></span>
           <input
             v-model="newAdminKey"
             class="field"
@@ -434,7 +445,7 @@ onMounted(loadSnapshots);
           <small>至少 16 个字符。建议使用密码管理器生成并保存。</small>
         </label>
         <label
-          >再次输入
+          ><span>再次输入<RequiredMark /></span>
           <input
             v-model="confirmAdminKey"
             class="field"

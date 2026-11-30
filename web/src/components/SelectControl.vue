@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useAttrs, useId } from "vue";
+import RequiredValue from "./RequiredValue.vue";
 
 defineOptions({ inheritAttrs: false });
 const props = defineProps({
@@ -96,10 +97,6 @@ function choose(index) {
   emit("change", value);
   hide({ restore: true });
 }
-function invalid(event) {
-  event.preventDefault();
-  trigger.value?.focus({ preventScroll: true });
-}
 function keydown(event) {
   if (["ArrowDown", "ArrowUp"].includes(event.key)) {
     event.preventDefault();
@@ -184,16 +181,10 @@ onBeforeUnmount(() => {
         <path d="m4 6 4 4 4-4" />
       </svg>
     </button>
-    <input
-      v-if="required"
-      class="select-validation"
-      type="text"
-      tabindex="-1"
-      aria-hidden="true"
-      :disabled="disabled"
-      :value="selected ? String(modelValue ?? '') : ''"
-      required
-      @invalid="invalid"
+    <RequiredValue
+      v-if="required && !disabled"
+      :valid="!!selected && !selected.disabled && modelValue != null && modelValue !== ''"
+      :focus-id="controlId"
     />
     <Teleport :to="teleportTarget">
       <div

@@ -374,8 +374,8 @@ def test_structured_configuration_uses_one_responsive_editor(
 
     class PluginConfig(BaseModel):
         tenant: str = Field(description="Tenant identifier")
-        audit_enabled: bool = Field(default=True, description="Record audit events")
-        retries: int = Field(default=2, description="Retry count")
+        audit_enabled: bool = Field(default=False, description="Record audit events")
+        retries: int = Field(default=0, description="Retry count")
         tags: list[str] = Field(default_factory=list, description="Routing tags")
         channels: list[Channel] = Field(default_factory=list, description="Routes")
         metadata: dict[str, str] = Field(default_factory=dict, description="Metadata")
@@ -404,12 +404,21 @@ def test_structured_configuration_uses_one_responsive_editor(
         page.get_by_role("button", name="进入工作台").click()
 
         expect(page.get_by_role("tab", name="基本配置")).to_have_attribute("aria-selected", "true")
-        page.get_by_role("tab", name="参数配置").click()
+        expect(
+            page.locator(".setting-row").filter(has_text="代码注册项").locator(".required-mark")
+        ).to_have_count(0)
+        page.get_by_role("button", name="保存", exact=True).click()
+        expect(page.get_by_role("tab", name="参数配置")).to_have_attribute("aria-selected", "true")
         editor = page.locator(".schema-config-workspace .structured-settings")
         expect(editor).to_be_visible()
         expect(editor.locator(".structured-field-row")).to_have_count(3)
         expect(editor.locator(".structured-array")).to_have_count(2)
         expect(editor.locator(".structured-collection")).to_have_count(1)
+        expect(editor.get_by_label("Tenant")).to_be_focused()
+        expect(editor.locator(".required-mark")).to_have_count(1)
+        expect(editor.get_by_label("Retries")).to_have_value("0")
+        expect(editor.get_by_role("switch", name="Audit Enabled")).not_to_be_checked()
+        editor.get_by_label("Tenant").fill("demo")
         assert page.evaluate(
             "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
         )
@@ -421,6 +430,8 @@ def test_structured_configuration_uses_one_responsive_editor(
         expect(dialog.get_by_text("Route weight", exact=True)).to_be_visible()
         expect(dialog.get_by_text("Whether this route participates", exact=True)).to_be_visible()
         expect(dialog.get_by_role("button", name="重置")).to_have_count(0)
+        dialog.get_by_role("button", name="确认").click()
+        expect(dialog.get_by_label("Name")).to_be_focused()
         dialog.get_by_label("Name").fill("primary")
         dialog.get_by_role("button", name="确认").click()
         expect(channels.locator(".structured-entry-list")).to_contain_text("primary")

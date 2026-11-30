@@ -66,6 +66,8 @@
   --motion-enter: 160ms;
   --motion-exit: 110ms;
   --motion-layout: 180ms;
+  --motion-dialog-enter: 240ms;
+  --motion-dialog-exit: 170ms;
   --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -404,7 +406,14 @@ label > .field {
 .select-control.open .select-trigger svg {
   transform: rotate(180deg);
 }
-.select-validation {
+.required-mark {
+  margin-inline-start: 4px;
+  color: var(--danger);
+}
+.required-mark::after {
+  content: "*";
+}
+.validation-proxy {
   position: absolute;
   width: 1px;
   height: 1px;

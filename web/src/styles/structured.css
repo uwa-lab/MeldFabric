@@ -9,6 +9,34 @@
 .structured-settings + .structured-settings {
   margin-top: 26px;
 }
+.disclosure-trigger {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  text-align: left;
+}
+.disclosure-chevron {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    stroke var(--motion-fast) var(--ease-standard);
+}
+.disclosure.expanded .disclosure-chevron {
+  transform: rotate(90deg);
+}
+.disclosure-body {
+  overflow: hidden;
+}
 .structured-settings-header,
 .structured-settings .disclosure-trigger {
   width: 100%;
@@ -23,10 +51,7 @@
 .structured-settings .disclosure-trigger {
   min-height: 56px;
   padding: 10px 0;
-  border: 0;
-  background: transparent;
   color: var(--ink);
-  text-align: left;
 }
 .structured-settings .disclosure-trigger:hover {
   background: transparent;
@@ -37,19 +62,8 @@
   stroke: var(--ink);
 }
 .structured-settings .disclosure-chevron {
-  width: 15px;
-  height: 15px;
-  flex: none;
   order: 3;
-  fill: none;
   stroke: var(--muted);
-  stroke-width: 1.6;
-  transition:
-    transform var(--motion-fast) var(--ease-standard),
-    stroke var(--motion-fast) var(--ease-standard);
-}
-.structured-settings.expanded .disclosure-chevron {
-  transform: rotate(90deg);
 }
 .structured-settings-copy {
   min-width: 0;
@@ -76,9 +90,6 @@
   font-size: var(--font-11);
   font-weight: 400;
   white-space: nowrap;
-}
-.structured-settings .disclosure-body {
-  overflow: hidden;
 }
 .structured-settings .disclosure-content {
   padding: 14px 0 6px;

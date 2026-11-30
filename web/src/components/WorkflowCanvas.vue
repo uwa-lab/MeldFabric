@@ -1,11 +1,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId } from "vue";
 import { notify } from "../store.js";
+import { hasText } from "../formValidation.js";
 import { useInfiniteCanvas } from "../composables/useInfiniteCanvas.js";
 import ContextMenu from "./ContextMenu.vue";
 import ModalFrame from "./ModalFrame.vue";
 import SelectControl from "./SelectControl.vue";
 import TechnicalId from "./TechnicalId.vue";
+import RequiredValue from "./RequiredValue.vue";
 
 const props = defineProps({
   agents: { type: Array, default: () => [] },
@@ -17,6 +19,9 @@ const cardHeight = 108;
 const gapX = 96;
 const gapY = 54;
 const markerId = `workflow-arrow-${useId().replaceAll(":", "")}`;
+const taskAgentInput = useId();
+const taskInstructionInput = useId();
+const addTaskButton = useId();
 const editingAgent = ref(null);
 const editingTask = ref(null);
 const connectionSource = ref(null);
@@ -341,7 +346,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
   <div class="blueprint-builder workflow-builder">
     <div class="blueprint-toolbar">
       <div class="button-row">
-        <UiButton variant="secondary" @click="addTask">添加任务</UiButton>
+        <UiButton :id="addTaskButton" variant="secondary" @click="addTask">添加任务</UiButton>
         <UiButton variant="ghost" @click="resetLayout">复位</UiButton>
       </div>
       <span v-if="connectionSource" class="connection-hint">选择后续任务 · Esc 取消</span
@@ -447,6 +452,26 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
       </g>
     </svg>
 
+    <RequiredValue
+      :valid="draft.tasks.length > 0"
+      label="至少一个工作流任务"
+      :focus-id="addTaskButton"
+    />
+    <template v-for="(task, index) in draft.tasks" :key="task.id">
+      <RequiredValue
+        :label="`任务 ${index + 1} 的执行 Agent`"
+        :valid="agentOptions.some((option) => option.value === task.agent_ref)"
+        :focus-id="taskAgentInput"
+        @reveal-invalid-field="editingTask = task"
+      />
+      <RequiredValue
+        :label="`任务 ${index + 1} 的任务指令`"
+        :valid="hasText(task.instruction)"
+        :focus-id="taskInstructionInput"
+        @reveal-invalid-field="editingTask = task"
+      />
+    </template>
+
     <ContextMenu
       :open="menu.open"
       :x="menu.x"
@@ -465,9 +490,22 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
       <div class="workflow-task-editor">
         <TechnicalId label="Task ID" :value="editingTask.id" />
         <label
-          >执行 Agent<SelectControl v-model="editingTask.agent_ref" :options="agentOptions"
+          >执行 Agent<SelectControl
+            v-model="editingTask.agent_ref"
+            :input-id="taskAgentInput"
+            :options="agentOptions"
+            required
         /></label>
-        <label>任务指令<textarea v-model="editingTask.instruction" class="field" rows="8" /></label>
+        <label>
+          <span>任务指令</span>
+          <textarea
+            :id="taskInstructionInput"
+            v-model="editingTask.instruction"
+            class="field"
+            rows="8"
+            required
+          />
+        </label>
         <div v-if="editingTask.dependency_refs.length" class="dependency-chips">
           <span>前置任务</span>
           <button

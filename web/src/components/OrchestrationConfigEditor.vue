@@ -6,6 +6,7 @@ import SelectControl from "./SelectControl.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import GraphCanvas from "./GraphCanvas.vue";
 import WorkflowCanvas from "./WorkflowCanvas.vue";
+import RequiredValue from "./RequiredValue.vue";
 
 defineProps({ creating: Boolean });
 const draft = defineModel("draft", { type: Object, required: true });
@@ -133,7 +134,8 @@ function enableSession(value) {
     <section class="editor-panel identity-panel">
       <div class="stacked-fields">
         <label
-          >名称<input v-model="draft.name" class="field" required placeholder="research_team"
+          ><span>名称<RequiredMark /></span
+          ><input v-model="draft.name" class="field" required placeholder="research_team"
         /></label>
         <label
           >用途描述<textarea
@@ -183,7 +185,12 @@ function enableSession(value) {
       <div class="coordinator-card">
         <span class="stage-label">COORDINATOR</span>
         <div><strong>协调 Agent</strong><small>接收请求并决定调用哪个成员。</small></div>
-        <SelectControl v-model="draft.coordinator_ref" :options="agentOptions" />
+        <SelectControl
+          v-model="draft.coordinator_ref"
+          :options="agentOptions"
+          aria-label="协调 Agent"
+          required
+        />
       </div>
       <div class="member-bench">
         <header>
@@ -262,6 +269,10 @@ function enableSession(value) {
           </div>
           <strong>{{ draft.agent_refs.length }}</strong>
         </header>
+        <RequiredValue
+          label="Swarm 成员（至少两个）"
+          :valid="agents.filter((agent) => draft.agent_refs.includes(agent.id)).length >= 2"
+        />
         <div class="swarm-grid">
           <button
             v-for="agent in agents"
@@ -296,6 +307,7 @@ function enableSession(value) {
             v-model.number="draft.max_handoffs"
             class="field"
             type="number"
+            required
             min="1"
         /></label>
         <label
@@ -303,6 +315,7 @@ function enableSession(value) {
             v-model.number="draft.max_iterations"
             class="field"
             type="number"
+            required
             min="1"
         /></label>
       </div>
@@ -347,6 +360,8 @@ function enableSession(value) {
           v-if="draft.session_manager"
           v-model="draft.session_manager.database_ref"
           :options="databaseOptions"
+          aria-label="编排会话快照数据库"
+          required
         />
         <ToggleSwitch
           :model-value="!!draft.session_manager"

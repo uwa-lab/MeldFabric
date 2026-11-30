@@ -1,17 +1,12 @@
 <script setup>
-import { ref, useId, nextTick } from "vue";
+import { ref, useId } from "vue";
 import MotionPresence from "./MotionPresence.vue";
 const props = defineProps({ open: Boolean });
 const expanded = ref(props.open),
   id = useId();
-function revealInvalid(event) {
-  event.preventDefault();
-  expanded.value = true;
-  nextTick(() => event.target.focus());
-}
 </script>
 <template>
-  <section class="disclosure" :class="{ expanded }" @invalid.capture="revealInvalid">
+  <section class="disclosure" :class="{ expanded }" @reveal-invalid-field="expanded = true">
     <button
       type="button"
       class="disclosure-trigger"

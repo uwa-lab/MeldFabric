@@ -2,11 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId } from "vue";
 import { notify, state } from "../store.js";
 import { useInfiniteCanvas } from "../composables/useInfiniteCanvas.js";
+import { missingRequiredField } from "../domain/structuredData.js";
 import ContextMenu from "./ContextMenu.vue";
 import ConfigSchemaForm from "./ConfigSchemaForm.vue";
 import ModalFrame from "./ModalFrame.vue";
 import SelectControl from "./SelectControl.vue";
 import TechnicalId from "./TechnicalId.vue";
+import RequiredValue from "./RequiredValue.vue";
 
 const props = defineProps({
   agents: { type: Array, default: () => [] },
@@ -21,11 +23,17 @@ const cardHeight = 98;
 const gapX = 92;
 const gapY = 54;
 const markerId = `graph-arrow-${useId().replaceAll(":", "")}`;
+const nodeTargetId = useId();
 const editingNode = ref(null);
 const connectionSource = ref(null);
 const cursor = reactive({ x: 0, y: 0 });
 const menu = reactive({ open: false, x: 0, y: 0, node: null });
 const configuringEdge = ref(null);
+const missingEdgeFields = computed(() =>
+  draft.value.edges.map((edge) =>
+    missingRequiredField(edge.condition_config, conditionDefinition(edge)?.config_schema || {}),
+  ),
+);
 
 const graphOptionSources = computed(() => ({
   graph_nodes: draft.value.nodes.map((node) => ({
@@ -368,6 +376,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
           ><input
             v-model.number="draft.max_node_executions"
             type="number"
+            required
             min="1"
             aria-label="Graph 最大节点执行次数"
         /></label>
@@ -448,6 +457,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
               <SelectControl
                 v-if="editingNode === node.id"
                 v-model="node.target_ref"
+                :input-id="nodeTargetId"
                 :options="nodeOptions(node)"
                 aria-label="选择节点 Agent"
                 @pointerdown.stop
@@ -478,9 +488,30 @@ onBeforeUnmount(() => window.removeEventListener("keydown", escape));
       </g>
     </svg>
 
+    <RequiredValue
+      label="Graph 主入口"
+      :valid="
+        draft.nodes.some(
+          (node) => node.id === draft.primary_entry_point && node.target_type === 'agent',
+        )
+      "
+    />
+    <RequiredValue
+      v-for="node in draft.nodes"
+      :key="node.id"
+      label="Graph 节点的执行目标"
+      :valid="nodePool(node).some((item) => item.id === node.target_ref)"
+      :focus-id="nodeTargetId"
+      @reveal-invalid-field="editingNode = node.id"
+    />
     <div v-if="draft.edges.length" class="connection-ledger">
       <span>路径</span>
       <article v-for="(edge, index) in draft.edges" :key="edge.id">
+        <RequiredValue
+          v-if="missingEdgeFields[index]"
+          :label="`路径条件的 ${missingEdgeFields[index]}`"
+          @reveal-invalid-field="configuringEdge = edge"
+        />
         <strong>{{ edgeNodeName(edge.source) }}</strong
         ><span>→</span><strong>{{ edgeNodeName(edge.target) }}</strong>
         <SelectControl

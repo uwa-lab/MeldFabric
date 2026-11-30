@@ -54,7 +54,6 @@ const interactionPolicyOptions = [
   { value: "fail", label: "需要交互时失败" },
   { value: "bubble_to_parent", label: "交给父调用方处理" },
   { value: "parent_auto_answer", label: "父 Agent 自动回答" },
-  { value: "direct_interaction", label: "远程直接交互" },
 ];
 
 function setRemoteSession(binding, value) {
@@ -85,7 +84,10 @@ function enableMemory(value) {
 </script>
 
 <template>
-  <div class="entity-workspace">
+  <div
+    class="entity-workspace"
+    @reveal-invalid-field="tab = $event.target.closest('[data-agent-tab]')?.dataset.agentTab || tab"
+  >
     <nav class="editor-tabs" aria-label="Agent 配置区域">
       <button
         v-for="[id, label] in tabs"
@@ -98,31 +100,38 @@ function enableMemory(value) {
       </button>
     </nav>
 
-    <section v-if="tab === 'basic'" class="editor-panel">
+    <section v-show="tab === 'basic'" data-agent-tab="basic" class="editor-panel">
       <div class="stacked-fields">
         <label
-          >名称<input v-model="draft.name" class="field" required placeholder="research_agent"
+          ><span>名称<RequiredMark /></span
+          ><input v-model="draft.name" class="field" required placeholder="research_agent"
         /></label>
         <label
-          >用途描述<textarea
+          ><span>用途描述<RequiredMark /></span
+          ><textarea
             v-model="draft.description"
             class="field"
+            required
             placeholder="描述职责和适用场景，编排和模型会使用这段说明。"
           />
         </label>
       </div>
       <div class="settings-group">
-        <SettingRow title="推理模型" description="未启用的模型不会出现在候选列表中。" required
-          ><SelectControl v-model="draft.model_ref" :options="modelOptions"
+        <SettingRow title="推理模型" description="未启用的模型不会出现在候选列表中。"
+          ><SelectControl v-model="draft.model_ref" :options="modelOptions" required
         /></SettingRow>
       </div>
     </section>
 
-    <section v-else-if="tab === 'prompt'" class="editor-panel flush">
+    <section v-show="tab === 'prompt'" data-agent-tab="prompt" class="editor-panel flush">
       <PromptEditor v-model="draft.prompt" />
     </section>
 
-    <section v-else-if="tab === 'capabilities'" class="editor-panel flush">
+    <section
+      v-show="tab === 'capabilities'"
+      data-agent-tab="capabilities"
+      class="editor-panel flush"
+    >
       <div class="split-editor capability-editor">
         <aside class="split-index">
           <button
@@ -195,7 +204,7 @@ function enableMemory(value) {
       </div>
     </section>
 
-    <section v-else-if="tab === 'context'" class="editor-panel">
+    <section v-show="tab === 'context'" data-agent-tab="context" class="editor-panel">
       <div class="settings-group">
         <SettingRow
           title="上下文管理"
@@ -233,6 +242,7 @@ function enableMemory(value) {
               v-model.number="draft.conversation_manager.window_size"
               class="field compact-control"
               type="number"
+              required
               min="2"
           /></SettingRow>
           <SettingRow
@@ -251,7 +261,7 @@ function enableMemory(value) {
       </template>
     </section>
 
-    <section v-else-if="tab === 'persistence'" class="editor-panel">
+    <section v-show="tab === 'persistence'" data-agent-tab="persistence" class="editor-panel">
       <div class="subsection-heading">
         <div>
           <h3>会话快照</h3>
@@ -260,8 +270,11 @@ function enableMemory(value) {
         <ToggleSwitch :model-value="!!draft.session_manager" @update:model-value="enableSession" />
       </div>
       <div v-if="draft.session_manager" class="settings-group">
-        <SettingRow title="存储数据库" description="需要支持 session_storage 能力。" required
-          ><SelectControl v-model="draft.session_manager.database_ref" :options="databaseOptions"
+        <SettingRow title="存储数据库" description="需要支持 session_storage 能力。"
+          ><SelectControl
+            v-model="draft.session_manager.database_ref"
+            :options="databaseOptions"
+            required
         /></SettingRow>
         <SettingRow title="保存时机" description="一次调用结束或每条消息后写入快照。"
           ><SelectControl
@@ -284,8 +297,11 @@ function enableMemory(value) {
         <ToggleSwitch :model-value="!!draft.memory_manager" @update:model-value="enableMemory" />
       </div>
       <div v-if="draft.memory_manager" class="settings-group">
-        <SettingRow title="存储数据库" description="需要支持 memory_storage 能力。" required
-          ><SelectControl v-model="draft.memory_manager.database_ref" :options="databaseOptions"
+        <SettingRow title="存储数据库" description="需要支持 memory_storage 能力。"
+          ><SelectControl
+            v-model="draft.memory_manager.database_ref"
+            :options="databaseOptions"
+            required
         /></SettingRow>
         <SettingRow title="命名空间" description="在默认隔离键上增加业务分区。"
           ><input
@@ -305,7 +321,7 @@ function enableMemory(value) {
       </div>
     </section>
 
-    <section v-else-if="tab === 'extensions'" class="editor-panel">
+    <section v-show="tab === 'extensions'" data-agent-tab="extensions" class="editor-panel">
       <div class="extension-stack">
         <div>
           <h3>插件</h3>
@@ -343,7 +359,7 @@ function enableMemory(value) {
       </div>
     </section>
 
-    <section v-else class="editor-panel">
+    <section v-show="tab === 'runtime'" data-agent-tab="runtime" class="editor-panel">
       <div class="settings-group">
         <SettingRow
           title="失败重试"
@@ -358,6 +374,7 @@ function enableMemory(value) {
             v-model.number="draft.retry_strategy.max_attempts"
             class="field compact-control"
             type="number"
+            required
             min="1"
             max="20"
         /></SettingRow>
@@ -381,7 +398,8 @@ function enableMemory(value) {
       </div>
       <div v-if="draft.structured_output.enabled" class="stacked-fields">
         <label
-          >输出类型名称<input v-model="draft.structured_output.name" class="field" required
+          ><span>输出类型名称</span
+          ><input v-model="draft.structured_output.name" class="field" required
         /></label>
         <StructuredSettings
           v-model="draft.structured_output.json_schema"

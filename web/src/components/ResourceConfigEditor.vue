@@ -12,6 +12,7 @@ import ConfigSchemaForm from "./ConfigSchemaForm.vue";
 import StructuredSettings from "./StructuredSettings.vue";
 import ToolDescriptionEditor from "./ToolDescriptionEditor.vue";
 import ConfigurationModes from "./ConfigurationModes.vue";
+import RequiredValue from "./RequiredValue.vue";
 
 const props = defineProps({
   type: String,
@@ -28,6 +29,20 @@ const discoveryOpen = ref(false);
 const discoverySearch = ref("");
 const registering = ref("");
 const configurationMode = ref("basic");
+const initialRegistration = draft.value.registration_id;
+const remoteAuthOptions = [
+  { value: "auto", label: "从 Agent Card 识别" },
+  { value: "none", label: "无鉴权" },
+  { value: "bearer", label: "Bearer Token" },
+  { value: "api_key", label: "Header API Key" },
+  { value: "oauth2", label: "OAuth 2.0 Client Credentials" },
+];
+
+function setRemoteAuth(kind) {
+  const advertised = result.value?.auth_options?.find((option) => option.kind === kind);
+  draft.value.auth = advertised ? { ...advertised } : { kind, scopes: [] };
+  emit("update:secret", "");
+}
 
 const options = (items) =>
   items
@@ -37,6 +52,11 @@ const providerOptions = computed(() => options(collection("model_providers")));
 const databaseOptions = computed(() => options(collection("databases")));
 const availableSkillSources = computed(() =>
   collection("skill_sources").filter((item) => item.enabled !== false),
+);
+const remoteCredentialRequired = computed(
+  () =>
+    ["bearer", "api_key", "oauth2"].includes(draft.value.auth?.kind) &&
+    !draft.value.credential_secret_ref,
 );
 const structuredSchemas = computed(() => state.features?.structured_schemas || {});
 const databaseOptionSchema = computed(
@@ -119,6 +139,11 @@ const registrationKind = computed(() => {
   if (props.type === "interventions" && draft.value.kind === "registered") return "intervention";
   return null;
 });
+const registrationNeedsSelection = computed(
+  () =>
+    props.creating &&
+    !registeredDefinitions(registrationKind.value).some((item) => item.id === initialRegistration),
+);
 const selectedRegistration = computed(() =>
   registrationKind.value
     ? registeredDefinitions(registrationKind.value).find(
@@ -268,20 +293,19 @@ async function testCurrent(silent = false) {
 async function discoverRemote() {
   busy.value = "discover";
   try {
-    const discovered = props.secret
-      ? await post("/admin/resources/remote-agents/discover", {
-          base_url: draft.value.base_url,
-          access_key: props.secret,
-          protocol: "auto",
-          timeout_seconds: draft.value.timeout_seconds,
-        })
-      : await post(`/admin/resources/remote-agents/${props.entityId}/discover`);
-    draft.value.remote_service_id = discovered.service_id;
-    draft.value.remote_agent_id = discovered.agent_id;
-    draft.value.protocols = discovered.protocols;
+    const discovered = await post("/admin/resources/remote-agents/discover", {
+      base_url: draft.value.base_url,
+      credential: props.secret || null,
+      auth: draft.value.auth,
+      resource_id: props.creating ? null : props.entityId,
+      timeout_seconds: draft.value.timeout_seconds,
+    });
+    if (draft.value.auth.kind === "auto" && discovered.auth_options.length === 1) {
+      draft.value.auth = { ...discovered.auth_options[0] };
+    }
     if (!draft.value.description) draft.value.description = discovered.description;
     result.value = discovered;
-    notify(`远程 Agent 发现成功 · ${discovered.agent_id || discovered.service_id}`);
+    notify(`发现 A2A Agent · ${discovered.name}`);
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -329,12 +353,15 @@ onMounted(() => {
     <section class="editor-panel">
       <div class="stacked-fields">
         <label
-          >名称<input v-model="draft.name" class="field" :readonly="type === 'tools'" required
+          ><span>名称<RequiredMark v-if="type !== 'tools'" /></span
+          ><input v-model="draft.name" class="field" :readonly="type === 'tools'" required
         /></label>
         <label v-if="type === 'remote_agents'"
-          >模型可见描述<textarea
+          ><span>模型可见描述<RequiredMark /></span
+          ><textarea
             v-model="draft.description"
             class="field"
+            required
             placeholder="说明该能力何时应该被使用。"
           />
         </label>
@@ -349,7 +376,7 @@ onMounted(() => {
               title="服务地址"
               description="兼容 OpenAI API 的基础 URL，例如 https://example.com/v1。"
               required
-              ><input v-model="draft.base_url" class="field control-wide" type="url"
+              ><input v-model="draft.base_url" class="field control-wide" type="url" required
             /></SettingRow>
             <SettingRow title="协议适配器" description="决定模型发现和请求的协议实现。"
               ><SelectControl
@@ -361,6 +388,7 @@ onMounted(() => {
                 v-model.number="draft.timeout_seconds"
                 class="field compact-control"
                 type="number"
+                required
                 min="1"
             /></SettingRow>
             <SettingRow title="API Key" description="留空不会清除已经保存的凭据。"
@@ -392,11 +420,11 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="推理设置">
         <template #basic>
           <div class="settings-group">
-            <SettingRow title="模型服务商" description="凭据和基础 URL 由服务商统一管理。" required
-              ><SelectControl v-model="draft.provider_ref" :options="providerOptions"
+            <SettingRow title="模型服务商" description="凭据和基础 URL 由服务商统一管理。"
+              ><SelectControl v-model="draft.provider_ref" :options="providerOptions" required
             /></SettingRow>
             <SettingRow title="服务商模型 ID" description="请求中实际发送的模型名。" required
-              ><input v-model="draft.model_name" class="field control-wide"
+              ><input v-model="draft.model_name" class="field control-wide" required
             /></SettingRow>
             <SettingRow title="请求协议" description="某些推理模型只支持 Responses API。"
               ><SelectControl
@@ -504,8 +532,8 @@ onMounted(() => {
             ><SettingRow
               title="连接 URL"
               description="SQLite 可使用相对于 state_dir 的路径。"
-              required
-              ><input v-model="draft.url" class="field control-wide"
+              :required="draft.engine !== 'sqlite'"
+              ><input v-model="draft.url" class="field control-wide" required
             /></SettingRow>
           </div>
         </template>
@@ -535,7 +563,10 @@ onMounted(() => {
       <ConfigurationModes v-model="configurationMode" advanced-label="自定义 Header">
         <template #basic>
           <div class="settings-group">
-            <SettingRow title="Streamable HTTP URL" description="当前版本只开放 streamable_http。"
+            <SettingRow
+              title="Streamable HTTP URL"
+              description="当前版本只开放 streamable_http。"
+              required
               ><input
                 v-model="draft.url"
                 class="field control-wide"
@@ -552,6 +583,7 @@ onMounted(() => {
                 v-model.number="draft.timeout_seconds"
                 class="field compact-control"
                 type="number"
+                required
                 min="1"
             /></SettingRow>
           </div>
@@ -569,23 +601,58 @@ onMounted(() => {
 
     <section v-else-if="type === 'remote_agents'" class="editor-panel">
       <div class="settings-group">
-        <SettingRow title="服务地址" description="MeldFabric Remote 或 A2A 服务基础 URL。"
+        <SettingRow title="A2A 地址" description="填写服务根地址或完整的 Agent Card URL。" required
           ><input
             v-model="draft.base_url"
             class="field control-wide"
             type="url"
             required /></SettingRow
-        ><SettingRow title="访问 Key" description="用于发现与调用远程 Agent。"
+        ><SettingRow title="鉴权方式" description="按对方 Agent Card 声明选择。"
+          ><SelectControl
+            :model-value="draft.auth.kind"
+            :options="remoteAuthOptions"
+            @update:model-value="setRemoteAuth"
+        /></SettingRow>
+        <SettingRow v-if="draft.auth.kind === 'api_key'" title="鉴权 Header" required
+          ><input v-model="draft.auth.header_name" class="field control-wide" required
+        /></SettingRow>
+        <template v-if="draft.auth.kind === 'oauth2'">
+          <SettingRow title="Client ID" required
+            ><input v-model="draft.auth.client_id" class="field control-wide" required
+          /></SettingRow>
+          <SettingRow title="Token URL" required
+            ><input v-model="draft.auth.token_url" class="field control-wide" type="url" required
+          /></SettingRow>
+          <SettingRow title="Scopes" description="多个 scope 用空格分隔。"
+            ><input
+              :value="draft.auth.scopes.join(' ')"
+              class="field control-wide"
+              @change="draft.auth.scopes = $event.target.value.trim().split(/\s+/).filter(Boolean)"
+          /></SettingRow>
+        </template>
+        <SettingRow
+          v-if="draft.auth.kind !== 'none'"
+          :title="draft.auth.kind === 'oauth2' ? 'Client Secret' : '访问凭证'"
+          :required="remoteCredentialRequired"
+          :description="
+            draft.credential_secret_ref
+              ? '已配置凭证，留空沿用。'
+              : remoteCredentialRequired
+                ? '输入所选鉴权方式的凭证。'
+                : '可先发现公开 Card。'
+          "
           ><input
             :value="secret"
             class="field control-wide"
             type="password"
+            :required="remoteCredentialRequired"
             @input="emit('update:secret', $event.target.value)" /></SettingRow
         ><SettingRow title="调用超时" description="远程调用最长等待时间。"
           ><input
             v-model.number="draft.timeout_seconds"
             class="field compact-control"
             type="number"
+            required
             min="1"
         /></SettingRow>
       </div>
@@ -593,11 +660,24 @@ onMounted(() => {
         <UiButton
           variant="secondary"
           :busy="busy === 'discover'"
-          :disabled="creating && !secret"
+          :disabled="!draft.base_url"
           @click="discoverRemote"
           >发现远程 Agent</UiButton
-        ><span v-if="draft.protocols?.length">协议：{{ draft.protocols.join("、") }}</span>
+        ><span v-if="result?.protocol_version"
+          >{{ result.name }} · A2A {{ result.protocol_version }}</span
+        >
       </div>
+      <UiDescription v-if="result?.auth_options?.length > 1">
+        Agent Card 支持
+        {{
+          result.auth_options
+            .map((option) => remoteAuthOptions.find((item) => item.value === option.kind)?.label)
+            .join("、")
+        }}。
+      </UiDescription>
+      <UiDescription v-else-if="result?.auth_options?.length === 0">
+        Agent Card 要求的鉴权方式目前无法使用。
+      </UiDescription>
     </section>
 
     <section v-else-if="type === 'skill_sources'" class="editor-panel">
@@ -607,7 +687,7 @@ onMounted(() => {
           description="相对路径以 state_dir 为根；每个 Skill 子目录应包含 SKILL.md。"
           ><input v-model="draft.path" class="field control-wide" required /></SettingRow
         ><SettingRow title="加载顺序" description="数字较大的目录后加载。"
-          ><input v-model.number="draft.order" class="field compact-control" type="number"
+          ><input v-model.number="draft.order" class="field compact-control" type="number" required
         /></SettingRow>
       </div>
       <div v-if="!creating" class="action-strip">
@@ -656,7 +736,7 @@ onMounted(() => {
         ><div class="plugin-skill-config">
           <div class="subsection-heading">
             <div>
-              <h3>Skill 目录</h3>
+              <h3>Skill 目录<RequiredMark /></h3>
               <UiDescription
                 >至少选择一个已启用的目录。Agent 只会读取这里明确选中的 Skill。</UiDescription
               >
@@ -665,6 +745,12 @@ onMounted(() => {
               >已选择 {{ draft.skill_source_refs?.length || 0 }} 项</span
             >
           </div>
+          <RequiredValue
+            label="Skill 目录（至少一项）"
+            :valid="
+              availableSkillSources.some((source) => draft.skill_source_refs?.includes(source.id))
+            "
+          />
           <div v-if="availableSkillSources.length" class="choice-grid">
             <label
               v-for="source in availableSkillSources"
@@ -704,18 +790,23 @@ onMounted(() => {
       <template v-else-if="draft.kind === 'context_offloader'"
         ><div class="settings-group">
           <SettingRow title="存储数据库" description="保存被卸载的上下文内容。"
-            ><SelectControl v-model="draft.database_ref" :options="databaseOptions" /></SettingRow
+            ><SelectControl
+              v-model="draft.database_ref"
+              :options="databaseOptions"
+              required /></SettingRow
           ><SettingRow title="最大结果 Token" description="超过阈值的工具结果会被卸载。"
             ><input
               v-model.number="draft.max_result_tokens"
               class="field compact-control"
               type="number"
+              required
               min="100" /></SettingRow
           ><SettingRow title="预览 Token" description="卸载后留在上下文中的结果预览长度。"
             ><input
               v-model.number="draft.preview_tokens"
               class="field compact-control"
               type="number"
+              required
               min="50" /></SettingRow
           ><SettingRow title="提供检索工具" description="允许模型取回卸载内容。"
             ><ToggleSwitch v-model="draft.include_retrieval_tool"
@@ -723,7 +814,10 @@ onMounted(() => {
       ></template>
       <template v-else-if="draft.kind === 'goal_loop'"
         ><div class="stacked-fields">
-          <label>固定目标<textarea v-model="draft.goal" class="field" required /></label>
+          <label
+            ><span>固定目标<RequiredMark /></span
+            ><textarea v-model="draft.goal" class="field" required />
+          </label>
         </div>
         <div class="settings-group">
           <SettingRow title="最大尝试次数" description="GoalLoop 的改进轮次。"
@@ -731,6 +825,7 @@ onMounted(() => {
               v-model.number="draft.max_attempts"
               class="field compact-control"
               type="number"
+              required
               min="1"
               max="20"
           /></SettingRow>
@@ -739,6 +834,7 @@ onMounted(() => {
               v-model.number="draft.timeout_seconds"
               class="field compact-control"
               type="number"
+              required
               min="0.1"
               step="0.1"
           /></SettingRow>
@@ -750,11 +846,15 @@ onMounted(() => {
         <ConfigurationModes v-model="configurationMode" advanced-label="参数配置">
           <template #basic>
             <div class="settings-group">
-              <SettingRow title="代码注册项" description="由 @register.plugin 登记的插件实现。"
+              <SettingRow
+                title="代码注册项"
+                description="由 @register.plugin 登记的插件实现。"
+                :required="registrationNeedsSelection"
                 ><SelectControl
                   v-model="draft.registration_id"
                   :disabled="!creating"
                   :options="registrationOptions('plugin')"
+                  required
               /></SettingRow>
             </div>
           </template>
@@ -777,6 +877,7 @@ onMounted(() => {
             <SettingRow
               title="代码注册项"
               description="选择 @register.hook 或 @register.hook_group 登记的实现。"
+              :required="registrationNeedsSelection"
               ><SelectControl
                 v-model="draft.registration_id"
                 :disabled="!creating"
@@ -840,6 +941,7 @@ onMounted(() => {
               <SettingRow
                 title="代码注册项"
                 description="选择 @register.intervention 或分组注册项。"
+                :required="registrationNeedsSelection"
                 ><SelectControl
                   v-model="draft.registration_id"
                   :disabled="!creating"
@@ -912,21 +1014,28 @@ onMounted(() => {
 
     <section v-else-if="type === 'observability_providers'" class="editor-panel">
       <div class="settings-group">
-        <SettingRow title="Langfuse 地址" description="自托管或云服务基础 URL。"
+        <SettingRow title="Langfuse 地址" description="自托管或云服务基础 URL。" required
           ><input v-model="draft.host" class="field control-wide" type="url" required /></SettingRow
-        ><SettingRow title="Public Key" description="项目公开标识。"
+        ><SettingRow title="Public Key" description="项目公开标识。" required
           ><input v-model="draft.public_key" class="field control-wide" required /></SettingRow
-        ><SettingRow title="Secret Key" description="加密保存；留空不改变已有凭据。"
+        ><SettingRow
+          title="Secret Key"
+          :required="!draft.secret_key_ref"
+          :description="
+            draft.secret_key_ref ? '已配置凭据，留空沿用。' : '用于认证 Langfuse 服务。'
+          "
           ><input
             :value="secret"
             class="field control-wide"
             type="password"
+            :required="!draft.secret_key_ref"
             @input="emit('update:secret', $event.target.value)" /></SettingRow
         ><SettingRow title="采样比例" description="0 到 1 之间。"
           ><input
             v-model.number="draft.sample_rate"
             class="field compact-control"
             type="number"
+            required
             min="0"
             max="1"
             step="0.1" /></SettingRow
