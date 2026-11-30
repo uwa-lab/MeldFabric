@@ -105,9 +105,14 @@ function unauthorized() {
   loginError.value = "管理员 Key 已失效，请重新登录。";
 }
 
+function managementDisabled() {
+  state.managementDisabled = true;
+}
+
 onMounted(async () => {
   window.addEventListener("beforeunload", beforeUnload);
   window.addEventListener("meldfabric:unauthorized", unauthorized);
+  window.addEventListener("meldfabric:management-disabled", managementDisabled);
   try {
     if (credentials.get()) await load();
   } catch (error) {
@@ -121,6 +126,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("beforeunload", beforeUnload);
   window.removeEventListener("meldfabric:unauthorized", unauthorized);
+  window.removeEventListener("meldfabric:management-disabled", managementDisabled);
 });
 </script>
 
@@ -131,14 +137,14 @@ onUnmounted(() => {
   </section>
 
   <section
-    v-else-if="state.runtimeSuspended"
+    v-else-if="state.managementDisabled"
     class="session-loading runtime-suspended-screen"
     role="status"
   >
     <div class="brand-mark large">MF</div>
     <div>
-      <h1>服务已临时关闭</h1>
-      <UiDescription>管理后台与业务接口将在服务进程重启后恢复访问。</UiDescription>
+      <h1>管理后台已关闭</h1>
+      <UiDescription>下次启动时按 management_enabled 参数重新设置。</UiDescription>
     </div>
   </section>
 

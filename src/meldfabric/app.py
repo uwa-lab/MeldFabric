@@ -593,5 +593,20 @@ class AgentKit:
                     bindings.append({"agent_id": agent.id, "binding_id": binding.id})
         return bindings
 
-    def run(self, *, host: str | None = None, port: int | None = None) -> None:
-        self.runtime_driver().run(host=host, port=port)
+    def run(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        workers: int | None = None,
+        management_path: str | None = None,
+        management_enabled: bool = True,
+    ) -> None:
+        """Serve Agent endpoints with optional per-launch HTTP settings and management access."""
+        self.runtime_driver().run(
+            host=host,
+            port=port,
+            workers=workers,
+            management_path=management_path,
+            management_enabled=management_enabled,
+        )

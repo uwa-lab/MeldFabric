@@ -34,6 +34,14 @@ class CodeCatalogConflictError(ConfigurationConflictError):
     code = "CODE_CATALOG_CONFLICT"
 
 
+class HTTPStartupSettingsConflictError(ConfigurationConflictError):
+    code = "STARTUP_SETTINGS_CONFLICT"
+
+
+class HTTPStartupFieldsLockedError(ConfigurationConflictError):
+    code = "STARTUP_FIELDS_LOCKED"
+
+
 class ControlDatabaseError(AgentKitError):
     code = "CONTROL_DATABASE_ERROR"
 

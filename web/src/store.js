@@ -12,7 +12,7 @@ export const state = reactive({
   loading: false,
   saving: false,
   applying: false,
-  runtimeSuspended: false,
+  managementDisabled: false,
   editorDirty: false,
   notifications: [],
 });
@@ -90,7 +90,7 @@ export function logout() {
     reconciliation: null,
     overview: null,
     toolCatalog: [],
-    runtimeSuspended: false,
+    managementDisabled: false,
     editorDirty: false,
   });
 }

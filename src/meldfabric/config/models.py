@@ -31,7 +31,6 @@ from meldfabric.domain.enums import (
 from meldfabric.domain.names import (
     http_header_name,
     http_headers,
-    management_path,
     model_name,
     version_name,
 )
@@ -723,26 +722,13 @@ class ResourcesConfig(StrictModel):
             yield from getattr(self, field_name)
 
 
-class ManagementConfig(StrictModel):
-    path: str = "/admin"
-
-    @field_validator("path", mode="before")
-    @classmethod
-    def validate_path(cls, value: str) -> str:
-        return management_path(value)
-
-
 class RuntimeConfig(StrictModel):
     driver: Literal["embedded_fastapi"] = "embedded_fastapi"
-    host: str = "127.0.0.1"
-    port: int = Field(default=8000, ge=1, le=65535)
-    workers: int = Field(default=1, ge=1)
     maintenance_interval_seconds: int = Field(default=60, ge=5, le=3600)
-    management: ManagementConfig = Field(default_factory=ManagementConfig)
 
 
 class WorkspaceConfig(StrictModel):
-    schema_version: Literal["4"] = "4"
+    schema_version: Literal["5"] = "5"
     config_generation: int = Field(default=1, ge=1)
     workspace: WorkspaceInfo
     resources: ResourcesConfig = Field(default_factory=ResourcesConfig)

@@ -43,6 +43,8 @@ export async function api(path, options = {}) {
     error.status = response.status;
     error.body = body;
     if (response.status === 401) window.dispatchEvent(new Event("meldfabric:unauthorized"));
+    if (body?.error?.code === "MANAGEMENT_DISABLED")
+      window.dispatchEvent(new Event("meldfabric:management-disabled"));
     throw error;
   }
   return body;

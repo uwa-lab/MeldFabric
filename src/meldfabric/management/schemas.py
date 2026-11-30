@@ -25,6 +25,11 @@ class ConfigApplyRequest(BaseModel):
     expected_catalog_digest: CatalogDigest
 
 
+class HTTPStartupPatchRequest(BaseModel):
+    patch: dict[str, Any]
+    expected_revision: int = Field(ge=1)
+
+
 class RuntimeSuspendRequest(BaseModel):
     confirm: bool = False
 

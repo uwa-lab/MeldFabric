@@ -34,6 +34,9 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
     source = AgentKit(state_dir=source_dir, admin_key="known-admin")
     await source.apatch_config({"workspace": {"name": "Backed up"}})
     source.repository.create_snapshot(label="release")
+    source.repository.save_http_startup_settings(
+        source.config.workspace.id, {"port": 9002}, expected_revision=1
+    )
     with TestClient(source.create_app()) as client:
         assert client.get("/health/live").status_code == 200
     target_url = f"sqlite:///{target_dir / 'control.db'}"
@@ -46,6 +49,7 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
     assert result.latest_generation == source.config.config_generation
     assert result.last_snapshot_version == 1
     assert result.table_counts["meldfabric_control_config_generations"] == 2
+    assert result.table_counts["meldfabric_control_http_startup_settings"] == 1
     assert result.table_counts["meldfabric_runtime_instances"] == 0
     assert result.table_counts["meldfabric_thread_leases"] == 0
     assert len(result.content_hash) == 64
@@ -55,6 +59,8 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
     assert restored.runtime_config.workspace.name == "MeldFabric"
     assert await restored.verify_admin_key("known-admin")
     assert restored.repository.list_snapshots()[0].label == "release"
+    startup = restored.repository.load_http_startup_settings(restored.config.workspace.id)
+    assert startup.values.port == 9002
     with Session(restored.repository.engine) as session:
         manifest = session.scalar(select(ControlBackupManifest))
     assert manifest is not None

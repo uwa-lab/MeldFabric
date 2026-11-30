@@ -53,6 +53,17 @@ class ControlWorkspace(ControlBase):
     )
 
 
+class ControlHTTPStartupSettings(ControlBase):
+    __tablename__ = "meldfabric_control_http_startup_settings"
+
+    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer)
+    workers: Mapped[int] = mapped_column(Integer)
+    management_path: Mapped[str] = mapped_column(String(255))
+    revision: Mapped[int] = mapped_column(BigInteger, default=1)
+
+
 class ControlConfigGeneration(ControlBase):
     __tablename__ = "meldfabric_control_config_generations"
 

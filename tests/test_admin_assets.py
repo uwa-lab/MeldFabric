@@ -9,11 +9,11 @@ from meldfabric import AgentKit
 
 
 @pytest.mark.parametrize("prefix", ["/admin", "/control"])
-@pytest.mark.asyncio
-async def test_admin_spa_routes_and_assets_preserve_api_boundaries(tmp_path, prefix):
+def test_admin_spa_routes_and_assets_preserve_api_boundaries(tmp_path, prefix):
     kit = AgentKit(state_dir=tmp_path)
-    loaded = await kit.apatch_config({"runtime": {"management": {"path": prefix}}})
-    await kit.aapply_latest_config(expected_generation=loaded.config.config_generation)
+    kit.repository.save_http_startup_settings(
+        kit.config.workspace.id, {"management_path": prefix}, expected_revision=1
+    )
     with TestClient(kit.create_app()) as client:
         for suffix in ("", "/ui/", "/ui/agents/missing/prompt", "/ui/resources/databases"):
             page = client.get(prefix + suffix)

@@ -321,7 +321,7 @@
   background: var(--ink-control-muted);
 }
 .runtime-console header small,
-.runtime-console > p,
+.console-grid label > small,
 .runtime-console footer small {
   color: var(--ink-muted);
 }
@@ -334,6 +334,7 @@
 .console-grid label {
   min-width: 0;
   display: grid;
+  align-content: start;
   gap: 5px;
 }
 .console-grid label > span {
@@ -350,6 +351,9 @@
   background: var(--ink-control-bg);
   color: var(--white);
 }
+.console-input[readonly] {
+  color: var(--ink-control-muted);
+}
 .runtime-console > footer {
   display: flex;
   align-items: center;
@@ -362,19 +366,6 @@
 .runtime-console > footer > div {
   display: flex;
   flex-direction: column;
-}
-.runtime-console > footer .toggle-label {
-  color: var(--ink-muted);
-}
-.runtime-console > footer .toggle-switch input:checked + .toggle-track {
-  background: var(--white);
-}
-.runtime-console > footer .toggle-switch input:checked + .toggle-track span {
-  background: var(--ink);
-}
-.runtime-console > p {
-  padding: 0 20px 18px;
-  font-size: var(--font-11);
 }
 .snapshot-workbench {
   padding: 22px;

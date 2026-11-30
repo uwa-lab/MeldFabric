@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from meldfabric._version import __version__
 from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.database import ControlDatabaseSpec
+from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.config.models import (
     ToolResource,
     WorkspaceConfig,
@@ -24,7 +25,12 @@ from meldfabric.config.structured import (
     structured_schema_catalog,
 )
 from meldfabric.domain.serialization import jsonable
-from meldfabric.errors import AgentKitError, ConfigurationError, OptionalDependencyError
+from meldfabric.errors import (
+    AgentKitError,
+    ConfigurationError,
+    HTTPStartupFieldsLockedError,
+    OptionalDependencyError,
+)
 from meldfabric.identity import UserIdentity
 from meldfabric.management.entities import (
     AGENT_ADAPTER,
@@ -54,6 +60,7 @@ from meldfabric.management.schemas import (
     ConfigPatchRequest,
     CreateEndpointKeyRequest,
     EntityMutationRequest,
+    HTTPStartupPatchRequest,
     InvokeRequest,
     KeyStatusRequest,
     ModelPreviewRequest,
@@ -79,6 +86,7 @@ from meldfabric.protocols.ag_ui import (
     transcode_runtime_stream,
 )
 from meldfabric.remote import A2ARemoteClient
+from meldfabric.runtime.management_access import ManagementAccess
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -88,7 +96,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def create_management_app(agent_kit: AgentKit) -> FastAPI:
+def create_management_app(
+    agent_kit: AgentKit,
+    *,
+    startup: ResolvedHTTPStartupSettings | None = None,
+    management_access: ManagementAccess | None = None,
+) -> FastAPI:
     """Build the combined Strands control and publication service."""
     try:
         from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -98,29 +111,37 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
     # FastAPI resolves postponed route annotations from module globals.
     globals()["Request"] = Request
 
-    management_path = agent_kit.runtime_config.runtime.management.path
+    workspace_id = agent_kit.runtime_config.workspace.id
+    if startup is None:
+        saved = agent_kit.repository.load_http_startup_settings(workspace_id)
+        startup = ResolvedHTTPStartupSettings.resolve(saved.values)
+    http_startup = startup
+    access = management_access if management_access is not None else ManagementAccess()
+    management_path = http_startup.values.management_path
     background_tasks: set[asyncio.Task[Any]] = set()
     a2a_gateway = NativeA2AGateway(agent_kit)
 
     @asynccontextmanager
     async def lifespan(_app):
-        agent_kit.tool_registry.capture(agent_kit.runtime_config.config_generation)
-        await agent_kit.storage.initialize(agent_kit.runtime_config)
-        await agent_kit.persistence.initialize(agent_kit.runtime_config)
-        await agent_kit.agent_runtime.start()
-        try:
-            yield
-        finally:
-            for task in tuple(background_tasks):
-                task.cancel()
-            if background_tasks:
-                await asyncio.gather(*background_tasks, return_exceptions=True)
-            await agent_kit.agent_runtime.close()
-            await agent_kit.mcp.aclose()
-            await agent_kit.observability.aclose()
-            await agent_kit.sandboxes.close()
-            await agent_kit.persistence.close()
-            await agent_kit.storage.close()
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(access.close)
+            agent_kit.tool_registry.capture(agent_kit.runtime_config.config_generation)
+            await agent_kit.storage.initialize(agent_kit.runtime_config)
+            await agent_kit.persistence.initialize(agent_kit.runtime_config)
+            await agent_kit.agent_runtime.start()
+            try:
+                yield
+            finally:
+                for task in tuple(background_tasks):
+                    task.cancel()
+                if background_tasks:
+                    await asyncio.gather(*background_tasks, return_exceptions=True)
+                await agent_kit.agent_runtime.close()
+                await agent_kit.mcp.aclose()
+                await agent_kit.observability.aclose()
+                await agent_kit.sandboxes.close()
+                await agent_kit.persistence.close()
+                await agent_kit.storage.close()
 
     app = FastAPI(
         title="MeldFabric",
@@ -132,6 +153,9 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
     @app.middleware("http")
     async def route_management_prefix(request: Request, call_next):
         path = request.scope.get("path", "")
+        root_path = request.scope.get("root_path", "")
+        if root_path and path.startswith(root_path + "/"):
+            path = path[len(root_path) :]
         if agent_kit.runtime_suspended and path not in {"/health", "/health/live"}:
             return JSONResponse(
                 status_code=503,
@@ -145,6 +169,25 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
             )
         canonical = path == "/admin" or path.startswith("/admin/")
         configured = path == management_path or path.startswith(management_path + "/")
+        if not access.enabled:
+            if canonical or configured or path == "/health/management":
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "error": {
+                            "code": "MANAGEMENT_DISABLED",
+                            "message": "Management is disabled",
+                        }
+                    },
+                )
+            if path == "/openapi.json" and request.method == "GET":
+                schema = app.openapi()
+                paths = {
+                    url: spec
+                    for url, spec in schema["paths"].items()
+                    if not url.startswith("/admin/") and url != "/health/management"
+                }
+                return JSONResponse({**schema, "paths": paths})
         if management_path != "/admin" and configured:
             suffix = path[len(management_path) :]
             request.scope["path"] = "/admin" + suffix
@@ -173,6 +216,8 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
             "AGENT_NOT_READY": 503,
             "SERVICE_SUSPENDED": 503,
             "CONFIG_GENERATION_CONFLICT": 409,
+            "STARTUP_SETTINGS_CONFLICT": 409,
+            "STARTUP_FIELDS_LOCKED": 409,
             "CODE_CATALOG_CONFLICT": 409,
             "RUN_CONFLICT": 409,
             "THREAD_BUSY": 409,
@@ -272,6 +317,33 @@ def create_management_app(agent_kit: AgentKit) -> FastAPI:
         )
 
     admin = [Depends(require_admin_key)]
+
+    @app.get("/admin/system/startup-settings", dependencies=admin, tags=["system"])
+    async def get_http_startup_settings():
+        saved = await asyncio.to_thread(
+            agent_kit.repository.load_http_startup_settings, workspace_id
+        )
+        return http_startup.for_management(saved)
+
+    @app.patch("/admin/system/startup-settings", dependencies=admin, tags=["system"])
+    async def update_http_startup_settings(payload: HTTPStartupPatchRequest):
+        locked = sorted(http_startup.locked_fields.intersection(payload.patch))
+        if locked:
+            raise HTTPStartupFieldsLockedError(
+                "These HTTP startup settings are specified in code", details={"fields": locked}
+            )
+        saved = await asyncio.to_thread(
+            agent_kit.repository.save_http_startup_settings,
+            workspace_id,
+            payload.patch,
+            expected_revision=payload.expected_revision,
+        )
+        return http_startup.for_management(saved)
+
+    @app.post("/admin/runtime/management/disable", dependencies=admin, tags=["runtime"])
+    async def disable_management():
+        access.enabled = False
+        return {"enabled": False}
 
     @app.get("/admin/config", dependencies=admin, tags=["configuration"])
     def get_config():

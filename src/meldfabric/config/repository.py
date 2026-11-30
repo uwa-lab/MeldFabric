@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.defaults import create_default_config
+from meldfabric.config.http_startup import HTTPStartupSettings, StoredHTTPStartupSettings
 from meldfabric.config.models import WorkspaceConfig
 from meldfabric.config.schema import (
     ControlAdminCredential,
@@ -31,6 +32,7 @@ from meldfabric.config.schema import (
     ControlConfigGeneration,
     ControlConfigSnapshot,
     ControlGenerationSecretRef,
+    ControlHTTPStartupSettings,
     ControlSchemaMigration,
     ControlSecretVersion,
     ControlWorkspace,
@@ -46,6 +48,7 @@ from meldfabric.errors import (
     ConfigurationError,
     ControlDatabaseCorruptError,
     ControlDatabaseUnavailableError,
+    HTTPStartupSettingsConflictError,
 )
 from meldfabric.security import hash_inbound_key, verify_inbound_key
 from meldfabric.storage.schema import SecretRecord
@@ -263,6 +266,11 @@ class ConfigRepository:
             )
         )
         session.add(
+            ControlHTTPStartupSettings(
+                workspace_id=config.workspace.id, **HTTPStartupSettings().model_dump()
+            )
+        )
+        session.add(
             ControlAdminCredential(
                 workspace_id=config.workspace.id,
                 key_hash=hash_inbound_key(admin_key),
@@ -284,6 +292,51 @@ class ConfigRepository:
             revealed_admin_key=admin_key,
             admin_key_prefix=_prefix(admin_key),
         )
+
+    @staticmethod
+    def _http_startup_row(session: Session, workspace_id: str) -> ControlHTTPStartupSettings:
+        row = session.get(ControlHTTPStartupSettings, workspace_id)
+        if row is None:
+            raise ControlDatabaseCorruptError(
+                "workspace HTTP startup settings are missing",
+                details={"workspace_id": workspace_id},
+            )
+        return row
+
+    def load_http_startup_settings(self, workspace_id: str) -> StoredHTTPStartupSettings:
+        with Session(self.engine) as session:
+            row = self._http_startup_row(session, workspace_id)
+            return StoredHTTPStartupSettings(
+                HTTPStartupSettings.model_validate(row, from_attributes=True), row.revision
+            )
+
+    def save_http_startup_settings(
+        self, workspace_id: str, patch: dict[str, Any], *, expected_revision: int
+    ) -> StoredHTTPStartupSettings:
+        with self._write_connection() as connection, Session(bind=connection) as session:
+            row = self._http_startup_row(session, workspace_id)
+            if row.revision != expected_revision:
+                raise HTTPStartupSettingsConflictError(
+                    "HTTP startup settings changed before this update was saved",
+                    details={
+                        "expected_revision": expected_revision,
+                        "current_revision": row.revision,
+                    },
+                )
+            current = HTTPStartupSettings.model_validate(row, from_attributes=True)
+            try:
+                updated = HTTPStartupSettings.model_validate(current.model_dump() | patch)
+            except ValidationError as exc:
+                raise ConfigurationError(
+                    "HTTP startup settings are invalid",
+                    details={"errors": exc.errors(include_url=False)},
+                ) from exc
+            if updated != current:
+                for key in patch:
+                    setattr(row, key, getattr(updated, key))
+                row.revision += 1
+                session.flush()
+            return StoredHTTPStartupSettings(updated, row.revision)
 
     def load(self) -> LoadedWorkspace:
         """Load the latest saved configuration used by the management plane."""

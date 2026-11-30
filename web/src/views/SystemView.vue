@@ -9,7 +9,6 @@ import StructuredSettings from "../components/StructuredSettings.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import SelectControl from "../components/SelectControl.vue";
 import SettingRow from "../components/SettingRow.vue";
-import ToggleSwitch from "../components/ToggleSwitch.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 import ConfigurationModes from "../components/ConfigurationModes.vue";
 
@@ -22,8 +21,12 @@ const newAdminKey = ref("");
 const confirmAdminKey = ref("");
 const savingSystem = ref(false);
 const systemForm = ref();
-const suspendBusy = ref(false);
-const runtimeAccessEnabled = ref(true);
+const closingManagement = ref(false);
+const startupForm = ref();
+const startupSettings = ref(null);
+const startupDraft = ref({});
+const startupBusy = ref(false);
+const startupNeedsReload = ref(false);
 const backupOpen = ref(false);
 const backupBusy = ref(false);
 const backupResult = ref(null);
@@ -33,8 +36,23 @@ const router = useRouter();
 
 const systemDraft = reactive({
   workspace: clone(state.config.workspace),
-  runtime: clone(state.config.runtime),
 });
+const startupPath = "/admin/system/startup-settings";
+const startupFields = [
+  { key: "host", label: "HOST", type: "text" },
+  { key: "port", label: "PORT", type: "number", max: 65535 },
+  { key: "workers", label: "WORKERS", type: "number" },
+  { key: "management_path", label: "ADMIN PATH", type: "text" },
+];
+const lockedFields = computed(() => new Set(startupSettings.value?.locked_fields));
+const startupPatch = computed(() =>
+  Object.fromEntries(
+    Object.entries(startupDraft.value).filter(
+      ([key, value]) =>
+        !lockedFields.value.has(key) && value !== startupSettings.value?.values[key],
+    ),
+  ),
+);
 const backup = reactive({
   engine: "sqlite",
   url: "",
@@ -62,7 +80,6 @@ async function saveSystem() {
       body: JSON.stringify({
         patch: {
           workspace: clone(systemDraft.workspace),
-          runtime: clone(systemDraft.runtime),
         },
         expected_generation: state.config.config_generation,
         expected_catalog_digest: state.features.code_catalog_digest,
@@ -74,6 +91,52 @@ async function saveSystem() {
     notify(error.message, true);
   } finally {
     savingSystem.value = false;
+  }
+}
+
+function showStartupSettings(settings) {
+  startupSettings.value = settings;
+  startupDraft.value = { ...settings.values };
+  startupNeedsReload.value = false;
+}
+
+async function loadStartupSettings() {
+  startupBusy.value = true;
+  try {
+    showStartupSettings(await api(startupPath));
+  } catch (error) {
+    startupNeedsReload.value = true;
+    notify(error.message, true);
+  } finally {
+    startupBusy.value = false;
+  }
+}
+
+async function saveStartupSettings() {
+  if (
+    startupBusy.value ||
+    startupNeedsReload.value ||
+    !Object.keys(startupPatch.value).length ||
+    !(await validateFields(startupForm.value))
+  )
+    return;
+  startupBusy.value = true;
+  try {
+    showStartupSettings(
+      await api(startupPath, {
+        method: "PATCH",
+        body: JSON.stringify({
+          patch: startupPatch.value,
+          expected_revision: startupSettings.value.revision,
+        }),
+      }),
+    );
+    notify("HTTP 启动设置已保存");
+  } catch (error) {
+    startupNeedsReload.value = error.status === 409;
+    notify(startupNeedsReload.value ? "请重新读取 HTTP 启动设置后再保存" : error.message, true);
+  } finally {
+    startupBusy.value = false;
   }
 }
 
@@ -193,33 +256,29 @@ async function updateAdminKey(event) {
   }
 }
 
-async function suspendRuntime(enabled) {
-  if (enabled || suspendBusy.value) return;
+async function disableManagement() {
+  if (closingManagement.value) return;
   const confirmed = await confirmAction(
-    "关闭后，本次运行期间将无法继续访问管理后台和业务接口。只有重启服务进程才能恢复访问。健康探针不会被关闭。",
+    "本次运行的管理入口将关闭。下次启动时按 management_enabled 参数重新设置。",
     {
-      title: "临时关闭服务？",
-      confirmText: "关闭服务",
+      title: "关闭管理后台？",
+      confirmText: "关闭后台",
       danger: true,
     },
   );
-  if (!confirmed) {
-    runtimeAccessEnabled.value = true;
-    return;
-  }
-  suspendBusy.value = true;
+  if (!confirmed) return;
+  closingManagement.value = true;
   try {
-    await post("/admin/runtime/suspend", { confirm: true });
-    state.runtimeSuspended = true;
+    await post("/admin/runtime/management/disable");
+    state.managementDisabled = true;
   } catch (error) {
-    runtimeAccessEnabled.value = true;
     notify(error.message, true);
   } finally {
-    suspendBusy.value = false;
+    closingManagement.value = false;
   }
 }
 
-onMounted(loadSnapshots);
+onMounted(() => Promise.all([loadSnapshots(), loadStartupSettings()]));
 </script>
 
 <template>
@@ -232,11 +291,11 @@ onMounted(loadSnapshots);
             {{ systemDraft.workspace.name }}
           </h1>
         </div>
-        <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存设置</UiButton>
+        <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
       </section>
 
-      <form ref="systemForm" class="system-config-grid" novalidate @submit.prevent="saveSystem">
-        <section class="workspace-card">
+      <div class="system-config-grid">
+        <form ref="systemForm" class="workspace-card" novalidate @submit.prevent="saveSystem">
           <header>
             <div>
               <h2>工作空间</h2>
@@ -252,60 +311,67 @@ onMounted(loadSnapshots);
               >时区<input v-model="systemDraft.workspace.timezone" class="field" required
             /></label>
           </div>
-        </section>
+        </form>
 
-        <section class="runtime-console">
+        <form
+          ref="startupForm"
+          class="runtime-console"
+          novalidate
+          @submit.prevent="saveStartupSettings"
+        >
           <header>
             <div>
               <span class="console-dot" /><span class="console-dot" /><span class="console-dot" />
             </div>
-            <small>service.runtime</small>
+            <small>HTTP 启动设置</small>
           </header>
-          <div class="console-grid">
-            <label
-              ><span>HOST</span
-              ><input v-model="systemDraft.runtime.host" class="console-input" required
-            /></label>
-            <label
-              ><span>PORT</span
-              ><input
-                v-model.number="systemDraft.runtime.port"
+          <div v-if="startupSettings" class="console-grid">
+            <label v-for="field in startupFields" :key="field.key">
+              <span>{{ field.label }}</span>
+              <input
+                v-model="startupDraft[field.key]"
                 class="console-input"
-                type="number"
+                :aria-label="field.label"
+                :type="field.type"
+                :min="field.type === 'number' ? 1 : undefined"
+                :max="field.max"
+                :readonly="lockedFields.has(field.key)"
+                :disabled="startupBusy"
                 required
-                min="1"
-                max="65535"
-            /></label>
-            <label
-              ><span>WORKERS</span
-              ><input
-                v-model.number="systemDraft.runtime.workers"
-                class="console-input"
-                type="number"
-                required
-                min="1"
-            /></label>
-            <label
-              ><span>ADMIN PATH</span
-              ><input v-model="systemDraft.runtime.management.path" class="console-input" required
-            /></label>
+              />
+              <small v-if="lockedFields.has(field.key)">由代码配置</small>
+            </label>
           </div>
           <footer>
-            <div>
-              <strong>运行时访问</strong>
-              <small>临时关闭管理后台与业务接口，重启服务后自动恢复</small>
-            </div>
-            <ToggleSwitch
-              v-model="runtimeAccessEnabled"
-              label="正在运行"
-              :disabled="suspendBusy"
-              aria-label="运行时访问"
-              @update:model-value="suspendRuntime"
-            />
+            <small v-if="startupSettings" role="status">{{
+              startupSettings.restart_required ? "有启动设置待重启" : "保存后，重启服务生效"
+            }}</small>
+            <small v-else>{{
+              startupNeedsReload ? "暂时无法读取启动设置" : "正在读取启动设置…"
+            }}</small>
+            <UiButton v-if="startupNeedsReload" :busy="startupBusy" @click="loadStartupSettings">
+              重新读取
+            </UiButton>
+            <UiButton
+              v-else-if="startupSettings"
+              type="submit"
+              :busy="startupBusy"
+              :disabled="!Object.keys(startupPatch).length"
+            >
+              保存启动设置
+            </UiButton>
           </footer>
-          <p>监听地址、端口、Worker 数量和后台路径在重启后生效。</p>
-        </section>
-      </form>
+          <footer>
+            <div>
+              <strong>管理后台</strong>
+              <small>关闭本次运行的管理入口</small>
+            </div>
+            <UiButton variant="danger" :busy="closingManagement" @click="disableManagement">
+              关闭后台
+            </UiButton>
+          </footer>
+        </form>
+      </div>
 
       <section class="snapshot-workbench">
         <header>

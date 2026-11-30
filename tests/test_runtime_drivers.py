@@ -9,10 +9,12 @@ from fastapi.testclient import TestClient
 
 from meldfabric import AgentKit, register
 from meldfabric.runtime import EmbeddedFastAPIDriver
-from meldfabric.runtime.bootstrap import agent_kit_from_environment
+from meldfabric.runtime.bootstrap import agent_kit_from_environment, create_embedded_app
 from meldfabric.runtime.drivers import (
     BOOTSTRAP_ADMIN_KEY_ENV_ENV,
     BOOTSTRAP_CONTROL_DATABASE_ENV,
+    BOOTSTRAP_HTTP_STARTUP_ENV,
+    BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
     BOOTSTRAP_REGISTRATION_MODULES_ENV,
     BOOTSTRAP_STATE_DIR_ENV,
 )
@@ -23,28 +25,56 @@ def always_condition(state) -> bool:
     return state is not None
 
 
-@pytest.mark.asyncio
-async def test_embedded_driver_uses_import_factory_for_multiple_workers(
+def test_embedded_driver_uses_import_factory_for_multiple_workers(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
-    loaded = await kit.apatch_config({"runtime": {"workers": 3, "host": "0.0.0.0", "port": 8123}})
-    await kit.aapply_latest_config(expected_generation=loaded.config.config_generation)
+    kit.repository.save_http_startup_settings(
+        kit.config.workspace.id,
+        {"workers": 3, "host": "0.0.0.0", "port": 8123},
+        expected_revision=1,
+    )
     calls: list[tuple[object, dict[str, object]]] = []
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: calls.append((app, kwargs)))
+
+    def run(app, **kwargs):
+        calls.append((app, kwargs))
+        assert os.environ[BOOTSTRAP_CONTROL_DATABASE_ENV] == kit.repository.database.sync_url
+        assert os.environ[BOOTSTRAP_STATE_DIR_ENV] == str(kit.repository.state_dir)
+        assert json.loads(os.environ[BOOTSTRAP_HTTP_STARTUP_ENV])["locked_fields"] == ["port"]
+        assert os.environ[BOOTSTRAP_MANAGEMENT_ACCESS_ENV]
+
+    monkeypatch.delenv(BOOTSTRAP_MANAGEMENT_ACCESS_ENV, raising=False)
+    monkeypatch.setattr("uvicorn.run", run)
 
     driver = kit.runtime_driver()
     assert isinstance(driver, EmbeddedFastAPIDriver)
-    driver.run()
+    driver.run(port=9000)
 
     assert calls == [
         (
             "meldfabric.runtime.bootstrap:create_embedded_app",
-            {"factory": True, "host": "0.0.0.0", "port": 8123, "workers": 3},
+            {"factory": True, "host": "0.0.0.0", "port": 9000, "workers": 3},
         )
     ]
-    assert os.environ[BOOTSTRAP_CONTROL_DATABASE_ENV] == kit.repository.database.sync_url
-    assert os.environ[BOOTSTRAP_STATE_DIR_ENV] == str(kit.repository.state_dir)
+    assert BOOTSTRAP_MANAGEMENT_ACCESS_ENV not in os.environ
+
+
+def test_replacement_worker_inherits_closed_management_state(tmp_path, monkeypatch) -> None:
+    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    headers = {"Authorization": "Bearer test-admin-key"}
+
+    def run(_app, **_kwargs):
+        with TestClient(create_embedded_app()) as first:
+            assert first.get("/admin/system/startup-settings", headers=headers).status_code == 200
+            assert first.post("/admin/runtime/management/disable", headers=headers).json() == {
+                "enabled": False
+            }
+        with TestClient(create_embedded_app()) as replacement:
+            assert replacement.get("/admin", headers=headers).status_code == 404
+            assert replacement.get("/health").status_code == 200
+
+    monkeypatch.setattr("uvicorn.run", run)
+    kit.run(workers=2)
 
 
 def test_bootstrap_reconstructs_workspace_and_decorated_registrations(

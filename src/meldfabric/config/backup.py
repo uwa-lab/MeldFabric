@@ -24,6 +24,7 @@ _REQUIRED_TABLES = {
     "meldfabric_control_workspaces",
     "meldfabric_control_admin_credentials",
     "meldfabric_control_config_generations",
+    "meldfabric_control_http_startup_settings",
     "meldfabric_control_schema_migrations",
 }
 _EPHEMERAL_TABLES = {

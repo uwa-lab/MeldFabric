@@ -7,14 +7,19 @@ import json
 import os
 
 from meldfabric.app import AgentKit
+from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.errors import ConfigurationError
+from meldfabric.management import create_management_app
 from meldfabric.runtime.drivers import (
     BOOTSTRAP_ADMIN_KEY_ENV_ENV,
     BOOTSTRAP_CONTROL_DATABASE_ENV,
+    BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_IDENTITY_RESOLVER_ENV,
+    BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
     BOOTSTRAP_REGISTRATION_MODULES_ENV,
     BOOTSTRAP_STATE_DIR_ENV,
 )
+from meldfabric.runtime.management_access import ManagementAccess
 
 
 def agent_kit_from_environment() -> AgentKit:
@@ -44,4 +49,17 @@ def agent_kit_from_environment() -> AgentKit:
 
 
 def create_embedded_app():
-    return agent_kit_from_environment().create_app()
+    kit = agent_kit_from_environment()
+    startup_payload = os.getenv(BOOTSTRAP_HTTP_STARTUP_ENV)
+    access_name = os.getenv(BOOTSTRAP_MANAGEMENT_ACCESS_ENV)
+    if startup_payload is None and access_name is None:
+        return kit.create_app()
+    if not startup_payload or not access_name:
+        raise ConfigurationError("worker HTTP startup settings or management access are missing")
+    startup = ResolvedHTTPStartupSettings.model_validate_json(startup_payload)
+    access = ManagementAccess.attach(access_name)
+    try:
+        return create_management_app(kit, startup=startup, management_access=access)
+    except BaseException:
+        access.close()
+        raise

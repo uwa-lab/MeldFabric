@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.errors import ConfigurationError, OptionalDependencyError
 from meldfabric.identity import ClaimedIdentityResolver
+from meldfabric.runtime.management_access import ManagementAccess, shared_management_access
 
 if TYPE_CHECKING:
     from meldfabric.app import AgentKit
@@ -19,6 +22,8 @@ BOOTSTRAP_STATE_DIR_ENV = "MELDFABRIC_BOOTSTRAP_STATE_DIR"
 BOOTSTRAP_ADMIN_KEY_ENV_ENV = "MELDFABRIC_BOOTSTRAP_ADMIN_KEY_ENV"
 BOOTSTRAP_IDENTITY_RESOLVER_ENV = "MELDFABRIC_BOOTSTRAP_IDENTITY_RESOLVER"
 BOOTSTRAP_REGISTRATION_MODULES_ENV = "MELDFABRIC_BOOTSTRAP_REGISTRATION_MODULES"
+BOOTSTRAP_HTTP_STARTUP_ENV = "MELDFABRIC_BOOTSTRAP_HTTP_STARTUP"
+BOOTSTRAP_MANAGEMENT_ACCESS_ENV = "MELDFABRIC_BOOTSTRAP_MANAGEMENT_ACCESS"
 
 
 @runtime_checkable
@@ -28,7 +33,15 @@ class RuntimeDriver(Protocol):
 
     def create_app(self) -> Any: ...
 
-    def run(self, *, host: str | None = None, port: int | None = None) -> None: ...
+    def run(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        workers: int | None = None,
+        management_path: str | None = None,
+        management_enabled: bool = True,
+    ) -> None: ...
 
 
 class EmbeddedFastAPIDriver:
@@ -53,7 +66,17 @@ class EmbeddedFastAPIDriver:
     def create_app(self) -> Any:
         return self.agent_kit.create_app()
 
-    def run(self, *, host: str | None = None, port: int | None = None) -> None:
+    def run(
+        self,
+        *,
+        host: str | None = None,
+        port: int | None = None,
+        workers: int | None = None,
+        management_path: str | None = None,
+        management_enabled: bool = True,
+    ) -> None:
+        if not isinstance(management_enabled, bool):
+            raise TypeError("management_enabled must be a bool")
         try:
             import uvicorn
         except ImportError as exc:
@@ -61,21 +84,50 @@ class EmbeddedFastAPIDriver:
                 "Core dependencies are missing; reinstall meldfabric with dependencies"
             ) from exc
 
-        runtime = self.agent_kit.runtime_config.runtime
-        selected_host = host or runtime.host
-        selected_port = port or runtime.port
-        if runtime.workers == 1:
-            uvicorn.run(self.create_app(), host=selected_host, port=selected_port)
+        from meldfabric.management import create_management_app
+
+        saved = self.agent_kit.repository.load_http_startup_settings(
+            self.agent_kit.config.workspace.id
+        )
+        startup = ResolvedHTTPStartupSettings.resolve(
+            saved.values, host=host, port=port, workers=workers, management_path=management_path
+        )
+        settings = startup.values
+        if settings.workers == 1:
+            app = create_management_app(
+                self.agent_kit,
+                startup=startup,
+                management_access=ManagementAccess(management_enabled),
+            )
+            uvicorn.run(app, host=settings.host, port=settings.port)
             return
 
-        os.environ.update(bootstrap_environment(self.agent_kit))
-        uvicorn.run(
-            "meldfabric.runtime.bootstrap:create_embedded_app",
-            factory=True,
-            host=selected_host,
-            port=selected_port,
-            workers=runtime.workers,
-        )
+        environment = bootstrap_environment(self.agent_kit)
+        environment[BOOTSTRAP_HTTP_STARTUP_ENV] = startup.model_dump_json()
+        with shared_management_access(management_enabled) as name:
+            environment[BOOTSTRAP_MANAGEMENT_ACCESS_ENV] = name
+            with _temporary_environment(environment):
+                uvicorn.run(
+                    "meldfabric.runtime.bootstrap:create_embedded_app",
+                    factory=True,
+                    host=settings.host,
+                    port=settings.port,
+                    workers=settings.workers,
+                )
+
+
+@contextmanager
+def _temporary_environment(values: dict[str, str]) -> Iterator[None]:
+    previous = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def bootstrap_environment(agent_kit: AgentKit) -> dict[str, str]:
