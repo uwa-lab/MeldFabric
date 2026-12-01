@@ -113,7 +113,7 @@ def deletion_patch(
 
 
 def _detach_agent_resources(agents: list[dict[str, Any]], removed: set[str]) -> None:
-    scalar_refs = ("model_ref", "sandbox_ref", "observability_ref")
+    scalar_refs = ("model_ref",)
     binding_refs = {
         "tool_bindings": "tool_ref",
         "mcp_bindings": "mcp_ref",

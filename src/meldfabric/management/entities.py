@@ -16,14 +16,12 @@ from meldfabric.config.models import (
     MCPServer,
     ModelProvider,
     ModelResource,
-    ObservabilityProvider,
     OrchestrationDefinition,
     PluginResource,
     PublishedEndpoint,
     RegisteredInterventionResource,
     RegisteredPluginResource,
     RemoteAgent,
-    SandboxProfile,
     SkillSource,
     ToolResource,
 )
@@ -45,8 +43,6 @@ RESOURCE_ADAPTERS: dict[str, TypeAdapter[Any]] = {
     "plugins": TypeAdapter(cast(Any, PluginResource)),
     "hooks": TypeAdapter(HookResource),
     "interventions": TypeAdapter(cast(Any, InterventionResource)),
-    "sandbox_profiles": TypeAdapter(SandboxProfile),
-    "observability_providers": TypeAdapter(ObservabilityProvider),
     "remote_agents": TypeAdapter(RemoteAgent),
 }
 AGENT_ADAPTER = TypeAdapter(AgentDefinition)
@@ -65,8 +61,6 @@ ENTITY_ID_PREFIXES = {
     "plugins": "plugin",
     "hooks": "hook",
     "interventions": "intervention",
-    "sandbox_profiles": "sandbox",
-    "observability_providers": "observability",
     "remote_agents": "remote",
 }
 

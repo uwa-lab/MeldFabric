@@ -10,14 +10,6 @@ MeldFabric 是一个基于 Strands Agents 的配置驱动 Agent 服务库。它�
 pip install meldfabric
 ```
 
-可选能力：
-
-```bash
-pip install "meldfabric[langfuse]"
-pip install "meldfabric[sandbox-docker]"
-pip install "meldfabric[all]"
-```
-
 ## 五分钟启动
 
 创建 `app.py`：

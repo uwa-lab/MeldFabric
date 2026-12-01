@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Acceptance script runnable from the base wheel without optional integrations."""
 
 from __future__ import annotations
@@ -6,24 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-
-class NoOptionalIntegrations:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in {
-            "docker",
-            "langfuse",
-        }:
-            raise ModuleNotFoundError(f"optional adapter intentionally absent: {fullname}")
-        return None
-
-
-sys.meta_path.insert(0, NoOptionalIntegrations())
 
 from fastapi.testclient import TestClient
 
@@ -184,8 +169,6 @@ def run() -> None:
                 assert client.get("/docs").status_code == 200
                 assert client.get("/admin").status_code == 200
                 catalog = client.get("/admin/runtime/capabilities", headers=admin).json()
-                assert not catalog["features"]["sandbox"]["available"]
-                assert not catalog["features"]["langfuse"]["available"]
                 saved = client.put(
                     f"/admin/resources/model-providers/{provider.id}/secret",
                     headers=admin,

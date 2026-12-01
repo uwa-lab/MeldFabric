@@ -98,7 +98,6 @@ class RegistrationDefinition:
                 "description": self.payload.description,
                 "input_schema": self.payload.input_schema,
                 "return_schema": self.payload.return_schema,
-                "requires_sandbox": self.payload.requires_sandbox,
             }
         members = []
         for member in self.members:

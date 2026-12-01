@@ -74,6 +74,63 @@ def _fingerprint(document: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical(document)).hexdigest()
 
 
+def _without_retired_integrations(document: dict[str, Any], *, source: str) -> dict[str, Any]:
+    """Read earlier workspace documents without changing their stored history."""
+    resources = document.get("resources", {})
+    agents = document.get("agents", [])
+    tools = resources.get("tools", []) if isinstance(resources, dict) else []
+    sandbox_agents = (
+        [
+            agent.get("id")
+            for agent in agents
+            if isinstance(agent, dict) and agent.get("sandbox_ref")
+        ]
+        if isinstance(agents, list)
+        else []
+    )
+    sandbox_tools = (
+        [
+            tool.get("id")
+            for tool in tools
+            if isinstance(tool, dict) and tool.get("requires_sandbox")
+        ]
+        if isinstance(tools, list)
+        else []
+    )
+    if sandbox_agents or sandbox_tools:
+        raise ConfigurationError(
+            f"stored configuration {source} requires a retired execution integration",
+            details={"agents": sandbox_agents, "tools": sandbox_tools},
+        )
+
+    result = dict(document)
+    if isinstance(resources, dict):
+        result["resources"] = {
+            key: value
+            for key, value in resources.items()
+            if key not in {"sandbox_profiles", "observability_providers"}
+        }
+        if "tools" in resources and isinstance(tools, list):
+            result["resources"]["tools"] = [
+                {key: value for key, value in tool.items() if key != "requires_sandbox"}
+                if isinstance(tool, dict)
+                else tool
+                for tool in tools
+            ]
+    if "agents" in document and isinstance(agents, list):
+        result["agents"] = [
+            {
+                key: value
+                for key, value in agent.items()
+                if key not in {"sandbox_ref", "observability_ref"}
+            }
+            if isinstance(agent, dict)
+            else agent
+            for agent in agents
+        ]
+    return result
+
+
 def _prefix(value: str) -> str:
     return value[:24]
 
@@ -708,7 +765,9 @@ class ConfigRepository:
     @staticmethod
     def _validate(document: dict[str, Any], *, source: str) -> WorkspaceConfig:
         try:
-            return WorkspaceConfig.model_validate(document)
+            return WorkspaceConfig.model_validate(
+                _without_retired_integrations(document, source=source)
+            )
         except ValidationError as exc:
             raise ControlDatabaseCorruptError(
                 f"stored configuration {source} is invalid",

@@ -29,7 +29,6 @@ const toolParameters = [
   ["id", "否", "稳定注册 ID；省略后由类型、模块与 qualname 生成", "不可覆盖"],
   ["name", "否", "模型看到的工具名，默认使用规范化的函数名", "不可覆盖"],
   ["description", "否", "说明何时使用；默认读取 docstring", "可覆盖"],
-  ["requires_sandbox", "否", "要求挂载该工具的 Agent 配置沙箱", "可覆盖"],
 ];
 const registrationParameters = [
   ["id", "否", "全局唯一注册 ID；默认由类型、模块与 qualname 生成", "不可覆盖"],
@@ -305,10 +304,6 @@ const interventionActions = [
                   <div>
                     <dt><code>@plugin_tool(id, name, description)</code></dt>
                     <dd>沿用普通工具的签名规则。</dd>
-                  </div>
-                  <div>
-                    <dt><code>requires_sandbox</code></dt>
-                    <dd>插件工具不支持；危险操作应注册为独立工具。</dd>
                   </div>
                 </dl>
               </article>

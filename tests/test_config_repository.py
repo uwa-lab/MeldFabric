@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from meldfabric import AgentKit
 from meldfabric.config import ConfigRepository
 from meldfabric.config.models import ModelProvider
+from meldfabric.config.repository import _fingerprint
 from meldfabric.config.schema import (
     ControlAdminCredential,
     ControlConfigGeneration,
@@ -21,6 +22,38 @@ from meldfabric.errors import (
     ControlDatabaseCorruptError,
 )
 from meldfabric.storage.schema import SecretRecord
+
+
+@pytest.mark.parametrize("sandbox_ref", [None, "sandbox_old"])
+def test_read_workspace_saved_before_integrations_were_removed(tmp_path, sandbox_ref):
+    repository = ConfigRepository(state_dir=tmp_path)
+    repository.initialize()
+    with Session(repository.engine) as session, session.begin():
+        generation = session.scalar(select(ControlConfigGeneration))
+        document = dict(generation.document)
+        document["agents"] = [
+            {
+                "id": "agent_old",
+                "name": "old",
+                "sandbox_ref": sandbox_ref,
+                "observability_ref": "obs_old",
+            }
+        ]
+        document["resources"] = {
+            **document["resources"],
+            "sandbox_profiles": [{"id": "sandbox_old"}],
+            "observability_providers": [{"id": "obs_old"}],
+        }
+        generation.document = document
+        generation.fingerprint = _fingerprint(document)
+    try:
+        if sandbox_ref:
+            with pytest.raises(ConfigurationError, match="retired execution integration"):
+                repository.load_active()
+        else:
+            assert repository.load_active().config.agents[0].id == "agent_old"
+    finally:
+        repository.dispose()
 
 
 @pytest.mark.asyncio

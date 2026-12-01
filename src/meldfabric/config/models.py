@@ -210,7 +210,6 @@ class ToolResource(BaseResource):
     description: str = ""
     managed_by: ManagedBy = ManagedBy.CODE
     python_path: str | None = None
-    requires_sandbox: bool = False
     parameter_descriptions: dict[str, str] = Field(default_factory=dict)
 
 
@@ -328,26 +327,6 @@ InterventionResource = Annotated[
     RegisteredInterventionResource | HumanInTheLoopInterventionResource,
     Field(discriminator="kind"),
 ]
-
-
-class SandboxProfile(BaseResource):
-    provider: str = "docker"
-    network_enabled: bool = False
-    cpu_limit: float | None = Field(default=None, gt=0)
-    memory_limit_mb: int | None = Field(default=None, gt=0)
-    timeout_seconds: int = Field(default=300, gt=0)
-    ttl_seconds: int = Field(default=900, gt=0)
-    config: JsonObject = Field(default_factory=dict)
-
-
-class ObservabilityProvider(BaseResource):
-    adapter: Literal["langfuse"] = "langfuse"
-    host: str
-    public_key: str
-    secret_key_ref: Identifier | None = None
-    sample_rate: float = Field(default=1.0, ge=0, le=1)
-    fail_closed: bool = False
-    environment: str | None = None
 
 
 class RemoteAgentAuth(StrictModel):
@@ -508,8 +487,6 @@ class AgentDefinition(BaseResource):
     retry_strategy: RetryStrategyConfig = Field(default_factory=RetryStrategyConfig)
     structured_output: StructuredOutputConfig = Field(default_factory=StructuredOutputConfig)
     background_tasks: BackgroundTasksConfig = Field(default_factory=BackgroundTasksConfig)
-    sandbox_ref: Identifier | None = None
-    observability_ref: Identifier | None = None
 
 
 class OrchestrationSessionConfig(StrictModel):
@@ -713,8 +690,6 @@ class ResourcesConfig(StrictModel):
     plugins: list[PluginResource] = Field(default_factory=list)
     hooks: list[HookResource] = Field(default_factory=list)
     interventions: list[InterventionResource] = Field(default_factory=list)
-    sandbox_profiles: list[SandboxProfile] = Field(default_factory=list)
-    observability_providers: list[ObservabilityProvider] = Field(default_factory=list)
     remote_agents: list[RemoteAgent] = Field(default_factory=list)
 
     def iter_resources(self):
@@ -821,12 +796,7 @@ class WorkspaceConfig(StrictModel):
                 raise ValueError(f"{path} references disabled resource {reference!r}")
 
         def validate_agent(agent: AgentDefinition) -> None:
-            for name, pool in (
-                ("model_ref", "models"),
-                ("sandbox_ref", "sandbox_profiles"),
-                ("observability_ref", "observability_providers"),
-            ):
-                active_ref(getattr(agent, name), pool, f"agent {agent.id}.{name}")
+            active_ref(agent.model_ref, "models", f"agent {agent.id}.model_ref")
             for name in ("session_manager", "memory_manager"):
                 storage = getattr(agent, name)
                 if storage is not None:
@@ -853,15 +823,6 @@ class WorkspaceConfig(StrictModel):
                         continue
                     if pool != "tools" or reference in pools[pool]:
                         active_ref(reference, pool, f"binding {binding.id}")
-                    if (
-                        pool == "tools"
-                        and reference in by_id
-                        and by_id[reference].requires_sandbox
-                        and agent.sandbox_ref is None
-                    ):
-                        raise ValueError(
-                            f"tool binding {binding.id} requires agent {agent.id} to bind a sandbox"
-                        )
             resumable_intervention = any(
                 binding.enabled
                 and isinstance(

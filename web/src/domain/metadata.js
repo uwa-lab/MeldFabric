@@ -21,11 +21,6 @@ export const resourceSections = {
   },
   mcp_servers: { label: "MCP 服务", description: "连接并挂载远程工具" },
   remote_agents: { label: "远程 Agent", description: "发现并委派到其他服务" },
-  sandbox_profiles: { label: "沙箱", description: "隔离命令、代码与文件操作" },
-  observability_providers: {
-    label: "观测",
-    description: "将调用链路发送到 Langfuse",
-  },
 };
 
 export const extensionSections = {
@@ -51,8 +46,6 @@ export const labels = {
   tools: "工具",
   mcp_servers: "MCP 服务",
   remote_agents: "远程 Agent",
-  sandbox_profiles: "沙箱",
-  observability_providers: "观测服务",
   skill_sources: "Skill 目录",
   plugins: "插件",
   hooks: "Hook",

@@ -175,14 +175,6 @@ class RemoteTaskFailedError(RemoteAgentError):
     code = "REMOTE_TASK_FAILED"
 
 
-class SandboxUnavailableError(AgentNotReadyError):
-    code = "SANDBOX_UNAVAILABLE"
-
-
-class SandboxExecutionError(AgentKitError):
-    code = "SANDBOX_EXECUTION_FAILED"
-
-
 class RunConflictError(AgentKitError):
     code = "RUN_CONFLICT"
 

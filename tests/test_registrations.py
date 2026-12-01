@@ -311,12 +311,6 @@ def test_member_decorators_are_scoped_to_their_container_type() -> None:
             def callback(self, event: BeforeToolCallEvent) -> None:
                 return None
 
-    with pytest.raises(CodeRegistrationError, match="cannot use requires_sandbox"):
-
-        @plugin_tool(requires_sandbox=True)
-        def unsafe_plugin_method(self, value: str) -> str:
-            return value
-
 
 def test_display_names_are_not_registration_identity() -> None:
     @register.hook(name="registration_shared_hook_name")

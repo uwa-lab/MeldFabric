@@ -6,14 +6,13 @@ import inspect
 import json
 import re
 import types
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, Literal, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
-from strands.types.tools import ToolContext
 
 from meldfabric.config.structured import validate_json_schema
 from meldfabric.domain.names import model_name
@@ -49,7 +48,6 @@ class ToolDefinition:
     return_schema: dict[str, Any]
     input_model: type[BaseModel] = field(repr=False, compare=False)
     return_adapter: TypeAdapter[Any] = field(repr=False, compare=False)
-    requires_sandbox: bool
     function: Callable[..., Any] = field(repr=False, compare=False)
 
 
@@ -105,7 +103,6 @@ def build_tool_definition(
     tool_id: str | None,
     name: str | None,
     description: str | None,
-    requires_sandbox: bool,
     skip_first_parameter: bool = False,
 ) -> ToolDefinition:
     signature = inspect.signature(function)
@@ -183,7 +180,6 @@ def build_tool_definition(
         return_schema=return_schema,
         input_model=input_model,
         return_adapter=return_adapter,
-        requires_sandbox=requires_sandbox,
         function=function,
     )
 
@@ -194,7 +190,6 @@ def tool(
     id: str | None = None,
     name: str | None = None,
     description: str | None = None,
-    requires_sandbox: bool = False,
 ) -> F | Callable[[F], F]:
     """Register a function as a code-owned MeldFabric tool."""
 
@@ -204,7 +199,6 @@ def tool(
             tool_id=id,
             name=name,
             description=description,
-            requires_sandbox=requires_sandbox,
         )
         try:
             code_catalog.register(
@@ -322,12 +316,8 @@ def _apply_strands_signature(
 def _validated_tool_kwargs(
     definition: ToolDefinition,
     values: dict[str, Any],
-    *,
-    json_mode: bool = False,
 ) -> dict[str, Any]:
     validated = definition.input_model.model_validate(values)
-    if json_mode:
-        return validated.model_dump(mode="json")
     return {name: getattr(validated, name) for name in definition.input_model.model_fields}
 
 
@@ -376,57 +366,3 @@ def build_strands_tool(
         description=description,
         inputSchema=schema,
     )(function)
-
-
-def build_sandboxed_strands_tool(
-    definition: ToolDefinition,
-    *,
-    name: str,
-    description: str,
-    executor: Callable[[dict[str, Any], dict[str, Any]], Awaitable[Any]],
-    parameter_descriptions: dict[str, str] | None = None,
-):
-    """Build a Strands tool that always delegates execution to a MeldFabric sandbox."""
-
-    from strands import tool as strands_tool
-
-    schema = _tool_input_schema(definition, parameter_descriptions)
-
-    async def invoke_sandboxed(tool_context: ToolContext, **tool_kwargs: Any) -> Any:
-        invocation_state = dict(tool_context.invocation_state)
-        run_context = {
-            "configurable": invocation_state,
-            "metadata": dict(invocation_state.get("metadata") or {}),
-        }
-        return _validate_tool_result(
-            definition,
-            await executor(
-                _validated_tool_kwargs(definition, tool_kwargs, json_mode=True),
-                run_context,
-            ),
-        )
-
-    # Strands validates tool input from the decorated callable's signature even
-    # when an explicit JSON schema is supplied.  The runtime wrapper accepts
-    # ``**tool_kwargs`` so it can serve every registered function, but its public
-    # signature must remain the original typed function plus the injected context.
-    original_signature = _apply_strands_signature(invoke_sandboxed, definition.function)
-    context_parameter = inspect.Parameter(
-        "tool_context",
-        kind=inspect.Parameter.KEYWORD_ONLY,
-        annotation=ToolContext,
-    )
-    vars(invoke_sandboxed)["__signature__"] = original_signature.replace(
-        parameters=[*original_signature.parameters.values(), context_parameter]
-    )
-    invoke_sandboxed.__annotations__ = {
-        **get_type_hints(definition.function, include_extras=True),
-        "tool_context": ToolContext,
-    }
-
-    return strands_tool(
-        name=name,
-        description=description,
-        inputSchema=schema,
-        context="tool_context",
-    )(invoke_sandboxed)

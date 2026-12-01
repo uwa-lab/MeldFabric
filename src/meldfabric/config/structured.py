@@ -272,7 +272,6 @@ def validate_database_options(options: Mapping[str, Any], *, engine: str) -> dic
 
 def structured_schema_catalog(
     *,
-    sandbox_schemas: Mapping[str, Mapping[str, Any]],
     model_parameter_schemas: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
     return {
@@ -280,10 +279,6 @@ def structured_schema_catalog(
         "database_options": {
             engine: database_options_schema(engine)
             for engine in ("sqlite", "postgresql", "mysql", "custom")
-        },
-        "sandbox_config": {
-            name: validate_json_schema(schema, source=f"sandbox provider {name!r} config")
-            for name, schema in sandbox_schemas.items()
         },
         "model_parameters": {
             name: validate_json_schema(schema, source=f"model adapter {name!r} parameters")
@@ -297,7 +292,6 @@ def validate_workspace_structured_data(
     config: Any,
     *,
     registration_get: Any,
-    sandbox_schemas: Mapping[str, Mapping[str, Any]],
     model_parameter_schemas: Mapping[str, Mapping[str, Any]],
 ) -> None:
     """Validate every schema-backed value before startup or persistence."""
@@ -313,15 +307,6 @@ def validate_workspace_structured_data(
                 schema,
                 source=f"model {model.name!r} parameters",
             )
-    for profile in resources.sandbox_profiles:
-        schema = sandbox_schemas.get(profile.provider)
-        if schema is not None:
-            validate_value_against_schema(
-                profile.config,
-                schema,
-                source=f"sandbox profile {profile.name!r} config",
-            )
-
     registered = [
         ("plugin", item.registration_id, item.name, item.config)
         for item in resources.plugins

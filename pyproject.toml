@@ -38,27 +38,15 @@ Repository = "https://github.com/uwa-lab/MeldFabric.git"
 Issues = "https://github.com/uwa-lab/MeldFabric/issues"
 Changelog = "https://github.com/uwa-lab/MeldFabric/blob/main/CHANGELOG.md"
 
-[project.optional-dependencies]
-langfuse = [
-  "langfuse>=4.15.6,<4.16",
-  "opentelemetry-exporter-otlp-proto-http>=1.38,<2",
-]
-sandbox-docker = ["docker>=7,<8"]
-all = ["meldfabric[langfuse,sandbox-docker]"]
-
 [dependency-groups]
 dev = [
-  "docker>=7,<8",
-  "langfuse>=4.15.6,<4.16",
   "mypy>=1.14,<2",
-  "opentelemetry-exporter-otlp-proto-http>=1.38,<2",
   "pre-commit>=4,<5",
   "pytest>=8,<10",
   "pytest-asyncio>=0.24,<2",
   "ruff>=0.8,<1",
   "playwright>=1.51,<1.52",
   "types-Authlib>=1.6,<2",
-  "types-docker>=7,<8",
   "types-jsonschema>=4.23,<5",
   "types-PyYAML>=6.0.12,<7",
 ]

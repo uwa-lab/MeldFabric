@@ -11,9 +11,6 @@ const sections = computed(() => {
   const result = { ...source };
   if (props.group === "resources") {
     if (!state.features?.resource_pools?.mcp_servers) delete result.mcp_servers;
-    if (!state.features?.resource_pools?.sandbox_profiles) delete result.sandbox_profiles;
-    if (!state.features?.resource_pools?.observability_providers)
-      delete result.observability_providers;
   }
   return result;
 });

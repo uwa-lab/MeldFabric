@@ -27,13 +27,11 @@ from meldfabric.identity import (
 )
 from meldfabric.mcp import MCPManager
 from meldfabric.models import ModelAdapterRegistry
-from meldfabric.observability import ObservabilityManager
 from meldfabric.registrations import RegistrationRuntime
 from meldfabric.remote import RemoteAgentManager
 from meldfabric.resources import CapabilityRegistry
 from meldfabric.resources.features import FeatureRegistry
 from meldfabric.runtime import RuntimeDriver, RuntimeSnapshot, SnapshotRegistry, driver_for
-from meldfabric.sandbox import SandboxManager
 from meldfabric.skills import SkillManager
 from meldfabric.storage import PersistenceManager, StorageManager
 from meldfabric.tools import WorkspaceToolRegistry
@@ -83,10 +81,8 @@ class AgentKit:
         self.snapshots = SnapshotRegistry()
         self.storage = StorageManager(self.repository.database)
         self.skills = SkillManager(config_dir=self.repository.state_dir)
-        self.sandboxes = SandboxManager()
         self.features = FeatureRegistry(
             self.capabilities,
-            sandbox_providers=self.sandboxes.provider_names,
             registrations=self.registrations.names,
         )
         self.config_store.feature_validator = self.features.validate_transition
@@ -97,9 +93,6 @@ class AgentKit:
             secrets_getter=self.storage.secrets_for,
             mapping_repository_getter=self.storage.control_repository,
             coordination_lease=self.agent_runtime.coordination_lease,
-        )
-        self.observability = ObservabilityManager(
-            secrets_getter=self.storage.secrets_for,
         )
         self.persistence = PersistenceManager(
             config_dir=self.repository.state_dir,
@@ -125,7 +118,6 @@ class AgentKit:
         validate_workspace_structured_data(
             config,
             registration_get=self.registrations.get,
-            sandbox_schemas=self.sandboxes.provider_schemas(),
             model_parameter_schemas=self.model_adapters.parameter_schemas(),
         )
 
@@ -487,8 +479,6 @@ class AgentKit:
         await self.mcp.prune(set(self.snapshots.active_revisions()))
         self.remote_agents.prune(set(self.snapshots.active_revisions()))
         self.tool_registry.prune(set(self.snapshots.active_revisions()))
-        self.observability.prune(set(self.snapshots.active_revisions()))
-        self.sandboxes.prune(set(self.snapshots.active_revisions()))
         self.storage.activate(revision)
         self.persistence.activate(revision)
         active = set(self.snapshots.active_revisions())
@@ -571,10 +561,6 @@ class AgentKit:
                     "python_path": definition.python_path if definition else python_path,
                     "enabled": override.enabled if override else True,
                     "available": definition is not None,
-                    "requires_sandbox": (
-                        (override.requires_sandbox if override else False)
-                        or (definition.requires_sandbox if definition else False)
-                    ),
                     "parameter_descriptions": parameter_overrides,
                     "parameters": parameters,
                     "input_schema": input_schema,

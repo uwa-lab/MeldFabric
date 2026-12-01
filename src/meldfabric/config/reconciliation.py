@@ -400,7 +400,6 @@ def reconcile_workspace(
                     display_name=payload.display_name,
                     description="",
                     python_path=payload.python_path,
-                    requires_sandbox=False,
                     registration_digest=definition.digest,
                 )
             )

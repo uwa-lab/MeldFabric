@@ -65,12 +65,6 @@ const databaseOptionSchema = computed(
     structuredSchemas.value.json_object ||
     {},
 );
-const sandboxConfigSchema = computed(
-  () =>
-    structuredSchemas.value.sandbox_config?.[draft.value.provider] ||
-    structuredSchemas.value.json_object ||
-    {},
-);
 const selectedProvider = computed(() =>
   collection("model_providers").find((item) => item.id === draft.value.provider_ref),
 );
@@ -119,8 +113,6 @@ const configOptionSources = computed(() => {
     "plugins",
     "hooks",
     "interventions",
-    "sandbox_profiles",
-    "observability_providers",
     "remote_agents",
   ]) {
     result[type] = collection(type)
@@ -553,9 +545,7 @@ onMounted(() => {
       <div class="settings-group">
         <SettingRow title="Python 位置"
           ><code>{{ draft.python_path }}</code></SettingRow
-        ><SettingRow title="需要沙箱" description="启用后，挂载此工具的 Agent 必须选择沙箱。"
-          ><ToggleSwitch v-model="draft.requires_sandbox"
-        /></SettingRow>
+        >
       </div>
       <ToolDescriptionEditor v-model:draft="draft" />
     </section>
@@ -950,74 +940,6 @@ onMounted(() => {
           </template>
         </ConfigurationModes>
       </template>
-    </section>
-
-    <section v-else-if="type === 'sandbox_profiles'" class="editor-panel">
-      <ConfigurationModes v-model="configurationMode" advanced-label="提供方配置">
-        <template #basic>
-          <div class="settings-group">
-            <SettingRow title="沙箱提供方"
-              ><SelectControl
-                v-model="draft.provider"
-                :options="
-                  state.features.sandbox_providers.map((value) => ({
-                    value,
-                    label: value,
-                  }))
-                " /></SettingRow
-            ><SettingRow title="允许联网" description="关闭时容器使用隔离网络。"
-              ><ToggleSwitch v-model="draft.network_enabled" /></SettingRow
-            ><SettingRow title="CPU 限额（核）"
-              ><input
-                v-model.number="draft.cpu_limit"
-                class="field compact-control"
-                type="number"
-                min="0.1"
-                step="0.1" /></SettingRow
-            ><SettingRow title="内存限额 MB"
-              ><input
-                v-model.number="draft.memory_limit_mb"
-                class="field compact-control"
-                type="number"
-                min="16"
-            /></SettingRow>
-          </div>
-        </template>
-        <template #advanced>
-          <StructuredSettings v-model="draft.config" :schema="sandboxConfigSchema" headerless />
-        </template>
-      </ConfigurationModes>
-    </section>
-
-    <section v-else-if="type === 'observability_providers'" class="editor-panel">
-      <div class="settings-group">
-        <SettingRow title="Langfuse 地址" description="自托管或云服务基础 URL。" required
-          ><input v-model="draft.host" class="field control-wide" type="url" required /></SettingRow
-        ><SettingRow title="Public Key" required
-          ><input v-model="draft.public_key" class="field control-wide" required /></SettingRow
-        ><SettingRow
-          title="Secret Key"
-          :required="!draft.secret_key_ref"
-          :description="draft.secret_key_ref ? '留空沿用已保存的凭据。' : undefined"
-          ><input
-            :value="secret"
-            class="field control-wide"
-            type="password"
-            :required="!draft.secret_key_ref"
-            @input="emit('update:secret', $event.target.value)" /></SettingRow
-        ><SettingRow title="采样比例" description="0 到 1 之间。"
-          ><input
-            v-model.number="draft.sample_rate"
-            class="field compact-control"
-            type="number"
-            required
-            min="0"
-            max="1"
-            step="0.1" /></SettingRow
-        ><SettingRow title="失败关闭" description="观测服务不可用时停止 Agent 推理。"
-          ><ToggleSwitch v-model="draft.fail_closed"
-        /></SettingRow>
-      </div>
     </section>
 
     <section

@@ -19,8 +19,6 @@ MODULES = {
     "hooks": "Hooks",
     "interventions": "Interventions",
     "remote_agents": "远程 Agent",
-    "sandbox_profiles": "沙箱",
-    "observability_providers": "观测服务",
 }
 
 USAGES = {
@@ -33,8 +31,6 @@ USAGES = {
     "hook_ref": ("Hook 绑定", "extensions"),
     "intervention_ref": ("Intervention 绑定", "extensions"),
     "skill_source_refs": ("Skill 来源", "extensions"),
-    "sandbox_ref": ("执行沙箱", "runtime"),
-    "observability_ref": ("运行观测", "runtime"),
     "database_ref": ("持久化数据库", "persistence"),
     "agent_ref": ("编排成员", "members"),
     "agent_refs": ("Swarm 成员", "members"),

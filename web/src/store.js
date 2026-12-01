@@ -165,7 +165,6 @@ export async function setEntityEnabled(type, item, enabled) {
       enabled,
       display_name: item.display_name,
       description: item.description_overridden ? item.description : "",
-      requires_sandbox: item.requires_sandbox,
       parameter_descriptions: item.parameter_descriptions,
     });
   return saveEntity(type, draft, item.id);

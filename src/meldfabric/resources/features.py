@@ -36,11 +36,9 @@ class FeatureRegistry:
         self,
         capabilities: CapabilityRegistry,
         *,
-        sandbox_providers: Callable[[], tuple[str, ...]],
         registrations: Callable[[], dict[str, list[str]]],
     ) -> None:
         self.capabilities = capabilities
-        self.sandbox_providers = sandbox_providers
         self.registrations = registrations
 
     def catalog(self) -> dict[str, Any]:
@@ -58,9 +56,7 @@ class FeatureRegistry:
             }
 
         add("mcp", "MCP", available("strands.tools.mcp"))
-        add("langfuse", "Langfuse", available("langfuse"), "langfuse")
         add("jwt", "JWT", available("jwt"))
-        add("sandbox", "沙箱", bool(self.sandbox_providers()), "sandbox-docker")
         registrations = self.registrations()
         add("plugins", "Strands 插件", True)
         add("hooks", "Strands Hooks", True)
@@ -91,8 +87,6 @@ class FeatureRegistry:
                 bool(drivers.get(engine)) or engine in registered_engines,
                 extra,
             )
-        for provider in self.sandbox_providers():
-            add("sandbox:" + provider, provider, True)
         for kind in (
             "plugin",
             "hook",
@@ -107,12 +101,9 @@ class FeatureRegistry:
                 {key for key, values in drivers.items() if values} | set(registered_engines)
             ),
             "database_drivers": drivers,
-            "sandbox_providers": list(self.sandbox_providers()),
             "runtime_drivers": ["embedded_fastapi"],
             "resource_pools": {
                 "mcp_servers": features["mcp"]["available"],
-                "sandbox_profiles": features["sandbox"]["available"],
-                "observability_providers": features["langfuse"]["available"],
                 "plugins": True,
                 "hooks": True,
                 "interventions": True,
@@ -124,34 +115,27 @@ class FeatureRegistry:
         status = catalog["features"].get(feature)
         if status is not None:
             return status
-        extra = "sandbox-docker" if feature == "sandbox:docker" else None
         return {
             "available": False,
             "label": feature,
-            "extra": extra,
+            "extra": None,
             "reason": f"Adapter {feature!r} is not registered",
         }
 
     def _uses(self, config: WorkspaceConfig) -> list[FeatureUse]:
         uses: list[FeatureUse] = []
         resources = config.resources
-        sandbox = {item.id: item for item in resources.sandbox_profiles}
-        for pool, feature_for in (
-            ("mcp_servers", lambda _: "mcp"),
-            ("observability_providers", lambda _: "langfuse"),
-            ("sandbox_profiles", lambda item: "sandbox:" + item.provider),
-        ):
-            for item in getattr(resources, pool):
-                uses.append(
-                    FeatureUse(
-                        f"{pool}:{item.id}",
-                        feature_for(item),
-                        item.model_dump(mode="json"),
-                        pool,
-                        item.id,
-                        item.name,
-                    )
+        for server in resources.mcp_servers:
+            uses.append(
+                FeatureUse(
+                    f"mcp_servers:{server.id}",
+                    "mcp",
+                    server.model_dump(mode="json"),
+                    "mcp_servers",
+                    server.id,
+                    server.name,
                 )
+            )
         for db in resources.databases:
             if not self.capabilities.database_capabilities(db):
                 uses.append(
@@ -164,27 +148,27 @@ class FeatureRegistry:
                         db.name,
                     )
                 )
-        for item in resources.plugins:
-            if isinstance(item, RegisteredPluginResource):
+        for plugin in resources.plugins:
+            if isinstance(plugin, RegisteredPluginResource):
                 uses.append(
                     FeatureUse(
-                        f"plugins:{item.id}",
-                        "plugin:" + item.registration_id,
-                        item.model_dump(mode="json"),
+                        f"plugins:{plugin.id}",
+                        "plugin:" + plugin.registration_id,
+                        plugin.model_dump(mode="json"),
                         "plugins",
-                        item.id,
-                        item.name,
+                        plugin.id,
+                        plugin.name,
                     )
                 )
-        for item in resources.hooks:
+        for hook in resources.hooks:
             uses.append(
                 FeatureUse(
-                    f"hooks:{item.id}",
-                    "hook:" + item.registration_id,
-                    item.model_dump(mode="json"),
+                    f"hooks:{hook.id}",
+                    "hook:" + hook.registration_id,
+                    hook.model_dump(mode="json"),
                     "hooks",
-                    item.id,
-                    item.name,
+                    hook.id,
+                    hook.name,
                 )
             )
         for item in resources.interventions:
@@ -229,22 +213,6 @@ class FeatureRegistry:
                         "mcp",
                         binding.model_dump(mode="json"),
                     )
-            if agent.sandbox_ref in sandbox:
-                add_agent(
-                    agent,
-                    owner,
-                    "sandbox_ref",
-                    "sandbox:" + sandbox[agent.sandbox_ref].provider,
-                    agent.sandbox_ref,
-                )
-            if agent.observability_ref:
-                add_agent(
-                    agent,
-                    owner,
-                    "observability_ref",
-                    "langfuse",
-                    agent.observability_ref,
-                )
 
         for agent in config.agents:
             if not agent.enabled:

@@ -65,12 +65,7 @@ from meldfabric.errors import (
 from meldfabric.identity import UserIdentity
 from meldfabric.prompts.renderer import PromptRenderer
 from meldfabric.registrations import RegistrationRuntime, extension_close_callback
-from meldfabric.sandbox import SandboxContext
-from meldfabric.tools import (
-    ToolDefinition,
-    build_sandboxed_strands_tool,
-    build_strands_tool,
-)
+from meldfabric.tools import ToolDefinition, build_strands_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -80,7 +75,6 @@ if TYPE_CHECKING:
     from meldfabric.mcp import MCPManager
     from meldfabric.models import ModelAdapterRegistry
     from meldfabric.remote import RemoteAgentManager
-    from meldfabric.sandbox import SandboxManager
     from meldfabric.skills import SkillManager
     from meldfabric.storage import SecretReader
     from meldfabric.storage.database import AsyncDatabase
@@ -187,8 +181,6 @@ class AgentBlueprint:
     session_storage: Storage | None
     memory_database: AsyncDatabase | None
     context_offloader_storages: dict[str, Storage]
-    sandbox_manager: SandboxManager | None
-    sandbox_profile: Any | None
     structured_output_model: type[BaseModel] | None
 
     async def create(
@@ -245,21 +237,6 @@ class AgentBlueprint:
             else None
         )
         retry_strategy = self._retry_strategy()
-        sandbox = None
-        if self.sandbox_profile is not None:
-            if self.sandbox_manager is None:
-                raise AgentNotReadyError("the configured Strands sandbox adapter is unavailable")
-            sandbox = await self.sandbox_manager.create_strands_sandbox(
-                self.sandbox_profile,
-                context=SandboxContext(
-                    workspace_id=self.workspace_id,
-                    agent_id=definition.id,
-                    user_id=user_id,
-                    thread_id=thread_id,
-                    config_generation=self.config_generation,
-                ),
-            )
-
         _validate_runtime_tool_names(
             [*self.tools, *(extra_tools or [])],
             plugins,
@@ -296,7 +273,6 @@ class AgentBlueprint:
                     if definition.session_manager is not None
                     else False
                 ),
-                sandbox=sandbox,
                 storage=None if as_orchestration_node else self.session_storage,
                 background_tasks=definition.background_tasks.enabled,
                 trace_attributes=trace_attributes,
@@ -677,7 +653,6 @@ class NativeStrandsCompiler:
         mcp_manager: MCPManager,
         remote_agent_manager: RemoteAgentManager,
         skill_manager: SkillManager,
-        sandbox_manager: SandboxManager,
         tool_definitions: dict[str, ToolDefinition] | None = None,
     ) -> None:
         self.model_adapters = model_adapters
@@ -688,7 +663,6 @@ class NativeStrandsCompiler:
         self.mcp_manager = mcp_manager
         self.remote_agent_manager = remote_agent_manager
         self.skill_manager = skill_manager
-        self.sandbox_manager = sandbox_manager
         self.tool_definitions = tool_definitions or {}
         self._agents: dict[str, AgentBlueprint] = {}
 
@@ -1013,20 +987,6 @@ class NativeStrandsCompiler:
         plugins, offload_storages = self._plugin_factories(config, definition)
         hooks = self._hook_factories(config, definition)
         interventions = self._intervention_factories(config, definition)
-        sandbox_profile = (
-            next(
-                (
-                    item
-                    for item in config.resources.sandbox_profiles
-                    if item.id == definition.sandbox_ref and item.enabled
-                ),
-                None,
-            )
-            if definition.sandbox_ref
-            else None
-        )
-        if definition.sandbox_ref and sandbox_profile is None:
-            raise AgentNotReadyError(f"sandbox {definition.sandbox_ref!r} is unavailable")
         blueprint = AgentBlueprint(
             workspace_id=config.workspace.id,
             config_generation=config.config_generation,
@@ -1042,8 +1002,6 @@ class NativeStrandsCompiler:
             session_storage=session_storage,
             memory_database=memory_database,
             context_offloader_storages=offload_storages,
-            sandbox_manager=self.sandbox_manager,
-            sandbox_profile=sandbox_profile,
             structured_output_model=_structured_output_model(definition),
         )
         self._agents[agent_id] = blueprint
@@ -1078,7 +1036,6 @@ class NativeStrandsCompiler:
                     display_name=registered_definition.display_name,
                     description=registered_definition.description,
                     python_path=registered_definition.python_path,
-                    requires_sandbox=registered_definition.requires_sandbox,
                 ),
             )
         compiled: list[Any] = []
@@ -1093,19 +1050,14 @@ class NativeStrandsCompiler:
             if resource.name in names:
                 raise AgentNotReadyError(f"duplicate tool name {resource.name!r}")
             names.add(resource.name)
-            if resource.requires_sandbox or tool_definition.requires_sandbox:
-                compiled.append(
-                    await self._sandboxed_tool(config, agent, resource, tool_definition)
+            compiled.append(
+                build_strands_tool(
+                    tool_definition,
+                    name=resource.name,
+                    description=resource.description or tool_definition.description,
+                    parameter_descriptions=resource.parameter_descriptions,
                 )
-            else:
-                compiled.append(
-                    build_strands_tool(
-                        tool_definition,
-                        name=resource.name,
-                        description=resource.description or tool_definition.description,
-                        parameter_descriptions=resource.parameter_descriptions,
-                    )
-                )
+            )
         if agent.mcp_bindings:
             providers, mcp_names = await self.mcp_manager.strands_tools_for_agent(config, agent)
             if duplicates := names.intersection(mcp_names):
@@ -1119,40 +1071,6 @@ class NativeStrandsCompiler:
                 raise AgentNotReadyError(f"duplicate remote Agent tools: {sorted(duplicates)}")
             compiled.extend(remote_tools)
         return compiled
-
-    async def _sandboxed_tool(self, config, agent, resource, definition):
-        if agent.sandbox_ref is None:
-            raise AgentNotReadyError(f"tool {resource.id!r} requires a sandbox")
-        profile = next(
-            (item for item in config.resources.sandbox_profiles if item.id == agent.sandbox_ref),
-            None,
-        )
-        if profile is None or not profile.enabled:
-            raise AgentNotReadyError(f"sandbox {agent.sandbox_ref!r} is unavailable")
-        await self.sandbox_manager.ensure_available(profile, revision=config.config_generation)
-
-        async def execute(arguments: dict[str, Any], run_context: dict[str, Any]) -> Any:
-            configurable = run_context.get("configurable", {})
-            return await self.sandbox_manager.execute_tool(
-                context=SandboxContext(
-                    workspace_id=config.workspace.id,
-                    agent_id=agent.id,
-                    user_id=str(configurable.get("meldfabric_user_id") or "anonymous"),
-                    thread_id=str(configurable.get("meldfabric_internal_thread_id") or "unscoped"),
-                    config_generation=config.config_generation,
-                ),
-                profile=profile,
-                python_path=definition.python_path,
-                arguments=arguments,
-            )
-
-        return build_sandboxed_strands_tool(
-            definition,
-            name=resource.name,
-            description=resource.description or definition.description,
-            parameter_descriptions=resource.parameter_descriptions,
-            executor=execute,
-        )
 
     def _plugin_factories(
         self,
@@ -1280,7 +1198,6 @@ class NativeStrandsCompiler:
                     display_name=definition.display_name,
                     description=definition.description,
                     python_path=definition.python_path,
-                    requires_sandbox=definition.requires_sandbox,
                 ),
             )
         result = []

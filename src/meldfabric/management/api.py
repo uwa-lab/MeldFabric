@@ -138,8 +138,6 @@ def create_management_app(
                     await asyncio.gather(*background_tasks, return_exceptions=True)
                 await agent_kit.agent_runtime.close()
                 await agent_kit.mcp.aclose()
-                await agent_kit.observability.aclose()
-                await agent_kit.sandboxes.close()
                 await agent_kit.persistence.close()
                 await agent_kit.storage.close()
 
@@ -226,7 +224,6 @@ def create_management_app(
             "RUN_NOT_FOUND": 404,
             "MODEL_SERVICE_ERROR": 502,
             "MODEL_TIMEOUT": 504,
-            "SANDBOX_UNAVAILABLE": 503,
             "CONTROL_DATABASE_UNAVAILABLE": 503,
         }.get(exc.code, 422)
         return JSONResponse(
@@ -408,7 +405,6 @@ def create_management_app(
             "code_registrations": agent_kit.registrations.catalog(),
             "code_catalog_digest": agent_kit.registrations.digest(),
             "structured_schemas": structured_schema_catalog(
-                sandbox_schemas=agent_kit.sandboxes.provider_schemas(),
                 model_parameter_schemas=agent_kit.model_adapters.parameter_schemas(),
             ),
             "issues": agent_kit.features.issues(agent_kit.config),
@@ -425,7 +421,6 @@ def create_management_app(
                     "interventions",
                     "retry_strategy",
                     "structured_output",
-                    "sandbox",
                     "background_tasks",
                 ],
             },
@@ -1159,7 +1154,6 @@ def create_management_app(
             "enabled",
             "display_name",
             "description",
-            "requires_sandbox",
             "parameter_descriptions",
         ):
             value = getattr(payload, field)
@@ -1328,7 +1322,6 @@ def create_management_app(
         secret_fields = {
             "mcp_servers": ("credential_secret_ref", "mcp_credential"),
             "remote_agents": ("credential_secret_ref", "remote_agent_key"),
-            "observability_providers": ("secret_key_ref", "observability_secret"),
         }
         if collection not in secret_fields:
             raise HTTPException(status_code=404, detail={"code": "SECRET_RESOURCE_TYPE_NOT_FOUND"})

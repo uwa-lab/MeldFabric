@@ -88,8 +88,6 @@ function defaultEntity(type) {
         prompt: null,
       },
       background_tasks: { enabled: false },
-      sandbox_ref: null,
-      observability_ref: null,
     },
     orchestrations: {
       kind: "agent_as_tool",
@@ -175,28 +173,6 @@ function defaultEntity(type) {
       mcp_tool_names: [],
       enable_trust: false,
     },
-    sandbox_profiles: {
-      name: "docker_sandbox",
-      enabled: true,
-      provider: "docker",
-      network_enabled: false,
-      cpu_limit: null,
-      memory_limit_mb: null,
-      timeout_seconds: 300,
-      ttl_seconds: 900,
-      config: {},
-    },
-    observability_providers: {
-      name: "langfuse",
-      enabled: true,
-      adapter: "langfuse",
-      host: "",
-      public_key: "",
-      secret_key_ref: null,
-      sample_rate: 1,
-      fail_closed: false,
-      environment: null,
-    },
     remote_agents: {
       name: "remote_agent",
       description: "",
@@ -279,7 +255,6 @@ async function save() {
         enabled: draft.value.enabled,
         display_name: draft.value.display_name,
         description: draft.value.description_overridden ? draft.value.description : "",
-        requires_sandbox: draft.value.requires_sandbox,
         parameter_descriptions: draft.value.parameter_descriptions,
       });
     } else {
@@ -287,9 +262,7 @@ async function save() {
       if (
         secret.value &&
         (effectiveType.value !== "remote_agents" || draft.value.auth.kind !== "none") &&
-        ["model_providers", "mcp_servers", "remote_agents", "observability_providers"].includes(
-          effectiveType.value,
-        )
+        ["model_providers", "mcp_servers", "remote_agents"].includes(effectiveType.value)
       )
         await saveSecret(effectiveType.value, result.id, secret.value);
     }

@@ -44,7 +44,6 @@ class ToolOverrideRequest(BaseModel):
     enabled: bool | None = None
     display_name: str | None = None
     description: str | None = None
-    requires_sandbox: bool | None = None
     parameter_descriptions: dict[str, str] | None = None
     expected_generation: int | None = None
     expected_catalog_digest: CatalogDigest

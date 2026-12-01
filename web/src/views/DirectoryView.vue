@@ -161,7 +161,6 @@ function summary(item, type = props.type) {
     );
   }
   if (type === "plugins" || type === "interventions") return valueLabel(item.kind);
-  if (type === "sandbox_profiles") return item.provider;
   return item.url || item.base_url || item.host || item.description || "已配置";
 }
 </script>

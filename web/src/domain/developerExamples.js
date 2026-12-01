@@ -12,7 +12,6 @@ POLICIES = [
     id="docs.tool.search_policy",
     name="search_policy",
     description="检索与问题相关的制度条款。",
-    requires_sandbox=False,
 )
 def search_policy(
     keyword: Annotated[str, Field(description="要检索的关键词")],

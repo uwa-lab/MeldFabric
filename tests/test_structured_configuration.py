@@ -196,7 +196,6 @@ def test_tool_catalog_exposes_one_effective_description_and_resettable_overrides
             json={
                 "description": "Description from admin",
                 "parameter_descriptions": {"query": "Query from admin"},
-                "requires_sandbox": True,
                 "expected_generation": generation,
                 "expected_catalog_digest": catalog_digest,
             },
@@ -207,7 +206,6 @@ def test_tool_catalog_exposes_one_effective_description_and_resettable_overrides
         assert effective["description"] == "Description from admin"
         assert effective["description_default"] == "Description from code"
         assert effective["parameters"][0]["description"] == "Query from admin"
-        assert effective["requires_sandbox"] is True
 
         reset = client.patch(
             "/admin/resources/tools/structured_description_tool",

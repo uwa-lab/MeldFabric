@@ -256,7 +256,6 @@ class AgentRuntimeManager:
                 mcp_manager=self.agent_kit.mcp,
                 remote_agent_manager=self.agent_kit.remote_agents,
                 skill_manager=self.agent_kit.skills,
-                sandbox_manager=self.agent_kit.sandboxes,
                 tool_definitions=definitions,
             )
             compiled = await compiler.compile_endpoint(snapshot.config, endpoint_id)
@@ -378,13 +377,20 @@ class AgentRuntimeManager:
                     if orchestration_session is not None
                     else None
                 )
-            observation = await self.agent_kit.observability.for_run(
-                snapshot.config,
-                agent,
-                run_id=run_id,
-                user_id=user_id,
-                thread_id=thread_id,
-            )
+            metadata = {
+                "workspace_id": snapshot.config.workspace.id,
+                "agent_id": agent.id,
+                "config_generation": snapshot.revision,
+                "run_id": run_id,
+                "user_id": user_id,
+                "thread_id": thread_id,
+            }
+            trace_attributes = {
+                "meldfabric.workspace.id": snapshot.config.workspace.id,
+                "meldfabric.agent.id": agent.id,
+                "meldfabric.config.generation": snapshot.revision,
+                "meldfabric.run.id": run_id,
+            }
             session_identity = (snapshot.config.workspace.id, endpoint_id, user_id, thread_id)
             internal_thread_id = "meldfabric_" + identity_digest(*session_identity)
             system_repository = self.agent_kit.storage.ready_system_for(snapshot.revision)
@@ -442,8 +448,8 @@ class AgentRuntimeManager:
                     effective_input,
                     user_id=user_id,
                     thread_id=internal_thread_id,
-                    metadata=observation.metadata,
-                    trace_attributes=observation.trace_attributes,
+                    metadata=metadata,
+                    trace_attributes=trace_attributes,
                     identity=identity,
                     endpoint_id=endpoint_id,
                     run_id=run_id,

@@ -32,8 +32,6 @@ const options = (items, empty = "不使用") => [
 ];
 const modelOptions = computed(() => options(collection("models"), "尚未选择"));
 const databaseOptions = computed(() => options(collection("databases")));
-const sandboxOptions = computed(() => options(collection("sandbox_profiles")));
-const observabilityOptions = computed(() => options(collection("observability_providers")));
 const jsonObjectSchema = computed(
   () =>
     state.features?.structured_schemas?.json_object || {
@@ -375,12 +373,6 @@ function enableMemory(value) {
         /></SettingRow>
         <SettingRow title="后台任务" description="允许工具在当前调用结束前并行执行长耗时工作。"
           ><ToggleSwitch v-model="draft.background_tasks.enabled"
-        /></SettingRow>
-        <SettingRow title="执行沙箱" description="需要隔离执行的工具只有选择沙箱后才能运行。"
-          ><SelectControl v-model="draft.sandbox_ref" :options="sandboxOptions"
-        /></SettingRow>
-        <SettingRow title="运行观测" description="把调用链路发送到已配置的 Langfuse 服务。"
-          ><SelectControl v-model="draft.observability_ref" :options="observabilityOptions"
         /></SettingRow>
       </div>
       <div class="section-divider" />
