@@ -8,8 +8,8 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from meldfabric import AgentKit
 from meldfabric.errors import AgentKitError
+from tests.support.workspace import prepare_test_kit
 
 
 def worker(
@@ -23,7 +23,7 @@ def worker(
     kit = None
     try:
         start_barrier.wait(30)
-        kit = AgentKit(state_dir=state_dir)
+        kit = prepare_test_kit(state_dir=state_dir)
 
         async def run() -> None:
             await kit.storage.initialize(kit.config)
@@ -83,7 +83,7 @@ def generation_worker(
 ) -> None:
     kit = None
     try:
-        kit = AgentKit(state_dir=state_dir)
+        kit = prepare_test_kit(state_dir=state_dir)
 
         async def run() -> None:
             await kit.storage.initialize(kit.config)

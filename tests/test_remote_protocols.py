@@ -13,7 +13,7 @@ from a2a.types import DataPart, Part, TaskState
 from strands import Agent
 from strands.multiagent.a2a import A2AServer
 
-from meldfabric import AgentKit, register
+from meldfabric import register
 from meldfabric.config.models import (
     GraphEdge,
     GraphNode,
@@ -30,7 +30,7 @@ from meldfabric.domain import InteractionPolicy, SessionPolicy
 from meldfabric.errors import RemoteAgentUnreachableError, RemoteTaskFailedError
 from meldfabric.remote import A2ARemoteClient
 from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 @pytest.mark.asyncio
@@ -59,7 +59,7 @@ async def test_client_interoperates_with_unmodified_strands_a2a_server() -> None
 
 @pytest.mark.asyncio
 async def test_native_a2a_card_and_invocation_are_end_to_end(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
     app = kit.create_app()
     async with app.router.lifespan_context(app):
@@ -126,7 +126,7 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
             async for event in super().stream(messages, *args, **kwargs):
                 yield event
 
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     workspace = await configure_strands_workspace(
         kit, ApprovalModel(respond), include_orchestrations=False
     )
@@ -143,7 +143,7 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
     )
     await kit.aapply_latest_config(expected_generation=loaded.config.config_generation)
     app = kit.create_app()
-    other = AgentKit(state_dir=tmp_path)
+    other = prepare_test_kit(state_dir=tmp_path)
     other.model_adapters.register(ScriptedModelAdapter(ApprovalModel(respond)))
     other_app = other.create_app()
     async with AsyncExitStack() as stack:
@@ -310,7 +310,7 @@ async def test_delegated_a2a_context_lifecycle(tmp_path, scenario) -> None:
             return "delegation finished"
         return {"tool": {"name": "remote_peer", "input": {"request": "delegate"}}}
 
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     workspace = await configure_strands_workspace(
         kit, ScriptedStrandsModel(respond), include_orchestrations=False
     )
@@ -382,7 +382,7 @@ async def test_delegated_a2a_context_lifecycle(tmp_path, scenario) -> None:
 @pytest.mark.parametrize("mode", ["graph", "tool"])
 async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
     remote_model = ScriptedStrandsModel(lambda *_args: "remote graph response")
-    remote = AgentKit(state_dir=tmp_path / "remote", admin_key="remote-admin-key")
+    remote = prepare_test_kit(state_dir=tmp_path / "remote", admin_key="remote-admin-key")
     await configure_strands_workspace(remote, remote_model, include_orchestrations=False)
     remote_app = remote.create_app()
 
@@ -421,7 +421,7 @@ async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
                 return "remote tool returned"
             return {"tool": {"name": "graph_peer", "input": {"request": "run remotely"}}}
 
-        parent = AgentKit(state_dir=tmp_path / "parent", admin_key="parent-admin-key")
+        parent = prepare_test_kit(state_dir=tmp_path / "parent", admin_key="parent-admin-key")
         workspace = await configure_strands_workspace(
             parent,
             ScriptedStrandsModel(parent_response),

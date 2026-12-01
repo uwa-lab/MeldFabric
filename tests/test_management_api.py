@@ -8,8 +8,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
-from meldfabric import AgentKit, register
+from meldfabric import register
 from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
+from tests.support.workspace import prepare_test_kit
 
 
 def auth() -> dict[str, str]:
@@ -85,7 +86,7 @@ def create_minimal_agent_stack(client: TestClient) -> tuple[dict, dict, dict, di
 
 
 def test_management_crud_uses_server_ids_generations_and_cascade_delete(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     kit.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
     with TestClient(kit.create_app()) as client:
         provider, model, agent, endpoint = create_minimal_agent_stack(client)
@@ -124,7 +125,7 @@ def test_management_crud_uses_server_ids_generations_and_cascade_delete(tmp_path
 
 
 def test_endpoint_key_list_hides_inactive_keys_by_default(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     kit.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
     with TestClient(kit.create_app()) as client:
         _, _, _, endpoint = create_minimal_agent_stack(client)
@@ -159,7 +160,7 @@ def test_endpoint_key_list_hides_inactive_keys_by_default(tmp_path) -> None:
 
 
 def test_generated_endpoint_keys_return_connection_urls_under_service_prefix(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     kit.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
     origin = "https://testserver"
     with TestClient(kit.create_app(), base_url=origin, root_path="/gateway") as client:
@@ -199,7 +200,7 @@ def test_generated_endpoint_keys_return_connection_urls_under_service_prefix(tmp
 
 
 def test_playground_lists_latest_endpoints_and_persists_continuable_history(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     model = ScriptedStrandsModel(lambda _messages, _tools, index: f"response {index}")
     kit.model_adapters.register(ScriptedModelAdapter(model))
     with TestClient(kit.create_app()) as client:
@@ -298,7 +299,7 @@ def test_code_registration_schema_drives_resource_validation(tmp_path) -> None:
     class ManagementSchemaPlugin:
         pass
 
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     with TestClient(kit.create_app()) as client:
         capabilities = client.get("/admin/runtime/capabilities", headers=auth()).json()
         definition = next(
@@ -344,7 +345,7 @@ def test_code_registration_schema_drives_resource_validation(tmp_path) -> None:
 
 
 def test_backup_target_is_transient_and_contains_verified_control_data(tmp_path: Path) -> None:
-    kit = AgentKit(state_dir=tmp_path / "source", admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path / "source", admin_key="test-admin-key")
     target = tmp_path / "backup" / "control.db"
     target.parent.mkdir()
     with TestClient(kit.create_app()) as client:
@@ -366,7 +367,7 @@ def test_backup_target_is_transient_and_contains_verified_control_data(tmp_path:
 
 
 def test_backup_rejects_database_type_that_disagrees_with_url(tmp_path: Path) -> None:
-    kit = AgentKit(state_dir=tmp_path / "source", admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path / "source", admin_key="test-admin-key")
     with TestClient(kit.create_app()) as client:
         response = client.post(
             "/admin/system/backups",
@@ -387,7 +388,7 @@ def test_backup_rejects_database_type_that_disagrees_with_url(tmp_path: Path) ->
 
 
 def test_runtime_suspension_blocks_non_health_traffic_until_restart(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     with TestClient(kit.create_app()) as client:
         unconfirmed = client.post("/admin/runtime/suspend", headers=auth(), json={"confirm": False})
         assert unconfirmed.status_code == 422
@@ -401,14 +402,14 @@ def test_runtime_suspension_blocks_non_health_traffic_until_restart(tmp_path) ->
         assert client.get("/health").status_code == 200
         assert client.get("/health/live").status_code == 200
 
-    restarted = AgentKit(state_dir=tmp_path)
+    restarted = prepare_test_kit(state_dir=tmp_path)
     with TestClient(restarted.create_app()) as client:
         assert client.get("/admin/config", headers=auth()).status_code == 200
 
 
 def test_runtime_suspension_reaches_other_registered_instances(tmp_path) -> None:
-    first = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
-    second = AgentKit(state_dir=tmp_path)
+    first = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    second = prepare_test_kit(state_dir=tmp_path)
     first.agent_runtime.instance_heartbeat_interval_seconds = 0.05
     second.agent_runtime.instance_heartbeat_interval_seconds = 0.05
 
@@ -430,7 +431,7 @@ def test_runtime_suspension_reaches_other_registered_instances(tmp_path) -> None
 
 
 def test_configuration_write_rejects_mixed_ready_code_catalogs(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     with TestClient(kit.create_app()) as client:
         client.portal.call(
             partial(
@@ -457,7 +458,7 @@ def test_configuration_write_rejects_mixed_ready_code_catalogs(tmp_path) -> None
 
 
 def test_admin_key_can_be_user_defined_and_old_key_expires_immediately(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     new_key = "a-user-defined-admin-key"
     with TestClient(kit.create_app()) as client:
         response = client.put(
@@ -477,7 +478,7 @@ def test_admin_key_can_be_user_defined_and_old_key_expires_immediately(tmp_path)
 
 
 def test_snapshot_can_be_deleted_without_reusing_its_version(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     with TestClient(kit.create_app()) as client:
         created = client.post(
             "/admin/config/snapshots",

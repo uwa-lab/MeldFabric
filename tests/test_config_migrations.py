@@ -8,16 +8,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from meldfabric import AgentKit
 from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.models import ModelProvider
 from meldfabric.config.schema import ControlBackupManifest, ControlSchemaMigration
 from meldfabric.errors import ConfigurationError
 from meldfabric.security.crypto import SecretDecryptionError
+from tests.support.workspace import prepare_test_kit
 
 
 def test_control_schema_records_packaged_module_migration(tmp_path: Path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="known-admin")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="known-admin")
 
     with Session(kit.repository.engine) as session:
         migration = session.get(ControlSchemaMigration, ("core", 1))
@@ -31,7 +31,7 @@ def test_control_schema_records_packaged_module_migration(tmp_path: Path) -> Non
 async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> None:
     source_dir = tmp_path / "source"
     target_dir = tmp_path / "target"
-    source = AgentKit(state_dir=source_dir, admin_key="known-admin")
+    source = prepare_test_kit(state_dir=source_dir, admin_key="known-admin")
     await source.apatch_config({"workspace": {"name": "Backed up"}})
     source.repository.create_snapshot(label="release")
     source.repository.save_http_startup_settings(
@@ -54,7 +54,7 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
     assert result.table_counts["meldfabric_thread_leases"] == 0
     assert len(result.content_hash) == 64
 
-    restored = AgentKit(target_url, state_dir=target_dir)
+    restored = prepare_test_kit(target_url, state_dir=target_dir)
     assert restored.config.workspace.name == "Backed up"
     assert restored.runtime_config.workspace.name == "MeldFabric"
     assert await restored.verify_admin_key("known-admin")
@@ -70,7 +70,7 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
 def test_backup_requires_explicit_overwrite_and_rejects_other_workspace(
     tmp_path: Path,
 ) -> None:
-    source = AgentKit(state_dir=tmp_path / "source", admin_key="source-admin")
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
     service = ControlBackupService(source.repository.engine, source.repository.database)
     target_url = f"sqlite:///{tmp_path / 'backup.db'}"
     service.backup(target_url)
@@ -80,7 +80,7 @@ def test_backup_requires_explicit_overwrite_and_rejects_other_workspace(
     service.backup(target_url, overwrite=True)
 
     other_url = f"sqlite:///{tmp_path / 'other.db'}"
-    AgentKit(other_url, state_dir=tmp_path / "other-state", admin_key="other-admin")
+    prepare_test_kit(other_url, state_dir=tmp_path / "other-state", admin_key="other-admin")
     with pytest.raises(ConfigurationError, match=r"another.*workspace"):
         service.backup(other_url, overwrite=True)
 
@@ -93,7 +93,7 @@ async def test_backup_restores_encrypted_credentials_only_with_original_key_file
     monkeypatch.delenv("MELDFABRIC_MASTER_KEY", raising=False)
     source_dir = tmp_path / "source"
     target_dir = tmp_path / "target"
-    source = AgentKit(state_dir=source_dir, admin_key="known-admin")
+    source = prepare_test_kit(state_dir=source_dir, admin_key="known-admin")
     provider = ModelProvider(name="provider", base_url="https://example.test/v1")
     await source.apatch_config({"resources": {"model_providers": [provider.model_dump()]}})
     with TestClient(source.create_app()) as client:
@@ -109,14 +109,14 @@ async def test_backup_restores_encrypted_credentials_only_with_original_key_file
     target_url = f"sqlite:///{target_dir / 'control.db'}"
     ControlBackupService(source.repository.engine, source.repository.database).backup(target_url)
 
-    wrong_key = AgentKit(target_url, state_dir=target_dir)
+    wrong_key = prepare_test_kit(target_url, state_dir=target_dir)
     with pytest.raises(SecretDecryptionError), TestClient(wrong_key.create_app()):
         pass
 
     workspace_id = source.config.workspace.id
     target_key = target_dir / "keys" / f"{workspace_id}.key"
     shutil.copy2(source_dir / "keys" / f"{workspace_id}.key", target_key)
-    restored = AgentKit(target_url, state_dir=target_dir)
+    restored = prepare_test_kit(target_url, state_dir=target_dir)
     with TestClient(restored.create_app()) as client:
         secret_ref = restored.config.resources.model_providers[0].api_key_secret_ref
         assert secret_ref is not None
@@ -129,7 +129,7 @@ async def test_backup_restores_encrypted_credentials_only_with_original_key_file
 def test_backup_api_requires_step_up_admin_key_and_does_not_add_a_resource(
     tmp_path: Path,
 ) -> None:
-    kit = AgentKit(state_dir=tmp_path / "source", admin_key="known-admin")
+    kit = prepare_test_kit(state_dir=tmp_path / "source", admin_key="known-admin")
     before = [item.id for item in kit.config.resources.databases]
     target_url = f"sqlite:///{tmp_path / 'transient-target.db'}"
 

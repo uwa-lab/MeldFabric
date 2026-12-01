@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from meldfabric import AgentKit
 from meldfabric.agents.native_compiler import NativeExecutionResult
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 @pytest.mark.asyncio
@@ -20,7 +19,7 @@ from tests.support.workspace import configure_strands_workspace
     ],
 )
 async def test_all_native_executable_kinds_compile_and_invoke(tmp_path, endpoint_id: str) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(kit, ScriptedStrandsModel())
     await kit.storage.initialize(kit.runtime_config)
     await kit.persistence.initialize(kit.runtime_config)
@@ -47,7 +46,7 @@ async def test_all_native_executable_kinds_compile_and_invoke(tmp_path, endpoint
 
 @pytest.mark.asyncio
 async def test_metrics_are_structured_in_execution_result(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
     await kit.storage.initialize(kit.runtime_config)
     await kit.persistence.initialize(kit.runtime_config)

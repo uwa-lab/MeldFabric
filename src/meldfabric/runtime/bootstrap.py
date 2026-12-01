@@ -11,8 +11,8 @@ from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.errors import ConfigurationError
 from meldfabric.management import create_management_app
 from meldfabric.runtime.drivers import (
-    BOOTSTRAP_ADMIN_KEY_ENV_ENV,
     BOOTSTRAP_CONTROL_DATABASE_ENV,
+    BOOTSTRAP_DATABASE_OPTIONS_ENV,
     BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_IDENTITY_RESOLVER_ENV,
     BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
@@ -43,7 +43,7 @@ def agent_kit_from_environment() -> AgentKit:
     return AgentKit(
         database,
         state_dir=os.getenv(BOOTSTRAP_STATE_DIR_ENV, ".meldfabric"),
-        admin_key_env=os.getenv(BOOTSTRAP_ADMIN_KEY_ENV_ENV, "MELDFABRIC_ADMIN_KEY"),
+        database_options=json.loads(os.getenv(BOOTSTRAP_DATABASE_OPTIONS_ENV, "{}")),
         identity_resolver_path=os.getenv(BOOTSTRAP_IDENTITY_RESOLVER_ENV),
     )
 

@@ -6,16 +6,15 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from meldfabric import AgentKit
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 ADMIN = {"Authorization": "Bearer test-admin-key"}
 STARTUP = "/admin/system/startup-settings"
 
 
 def test_startup_overrides_lock_only_submitted_code_fields(tmp_path, monkeypatch) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     launches = []
     monkeypatch.setattr("uvicorn.run", lambda app, **options: launches.append((app, options)))
     kit.run(port=9000)
@@ -86,7 +85,7 @@ def test_startup_overrides_lock_only_submitted_code_fields(tmp_path, monkeypatch
 
 
 def test_disabling_management_preserves_agent_http_invocation(tmp_path, monkeypatch) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     asyncio.run(
         configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
     )

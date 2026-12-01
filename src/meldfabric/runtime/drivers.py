@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
+from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.errors import ConfigurationError, OptionalDependencyError
 from meldfabric.identity import ClaimedIdentityResolver
 from meldfabric.runtime.management_access import ManagementAccess, shared_management_access
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
 
 BOOTSTRAP_CONTROL_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_CONTROL_DATABASE"
 BOOTSTRAP_STATE_DIR_ENV = "MELDFABRIC_BOOTSTRAP_STATE_DIR"
-BOOTSTRAP_ADMIN_KEY_ENV_ENV = "MELDFABRIC_BOOTSTRAP_ADMIN_KEY_ENV"
+BOOTSTRAP_DATABASE_OPTIONS_ENV = "MELDFABRIC_BOOTSTRAP_DATABASE_OPTIONS"
 BOOTSTRAP_IDENTITY_RESOLVER_ENV = "MELDFABRIC_BOOTSTRAP_IDENTITY_RESOLVER"
 BOOTSTRAP_REGISTRATION_MODULES_ENV = "MELDFABRIC_BOOTSTRAP_REGISTRATION_MODULES"
 BOOTSTRAP_HTTP_STARTUP_ENV = "MELDFABRIC_BOOTSTRAP_HTTP_STARTUP"
@@ -41,6 +42,8 @@ class RuntimeDriver(Protocol):
         workers: int | None = None,
         management_path: str | None = None,
         management_enabled: bool = True,
+        admin_key: str | None = None,
+        admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
     ) -> None: ...
 
 
@@ -74,6 +77,8 @@ class EmbeddedFastAPIDriver:
         workers: int | None = None,
         management_path: str | None = None,
         management_enabled: bool = True,
+        admin_key: str | None = None,
+        admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
     ) -> None:
         if not isinstance(management_enabled, bool):
             raise TypeError("management_enabled must be a bool")
@@ -86,8 +91,9 @@ class EmbeddedFastAPIDriver:
 
         from meldfabric.management import create_management_app
 
-        saved = self.agent_kit.repository.load_http_startup_settings(
-            self.agent_kit.config.workspace.id
+        self.agent_kit._prepare_workspace()
+        saved = self.agent_kit.repository.initialize_http_settings(
+            self.agent_kit.runtime_config.workspace.id
         )
         startup = ResolvedHTTPStartupSettings.resolve(
             saved.values, host=host, port=port, workers=workers, management_path=management_path
@@ -98,11 +104,16 @@ class EmbeddedFastAPIDriver:
                 self.agent_kit,
                 startup=startup,
                 management_access=ManagementAccess(management_enabled),
+                admin_key=admin_key,
+                admin_key_env=admin_key_env,
             )
             uvicorn.run(app, host=settings.host, port=settings.port)
             return
 
         environment = bootstrap_environment(self.agent_kit)
+        if management_enabled:
+            self.agent_kit._prepare_management(admin_key, admin_key_env)
+        self.agent_kit.repository.dispose()
         environment[BOOTSTRAP_HTTP_STARTUP_ENV] = startup.model_dump_json()
         with shared_management_access(management_enabled) as name:
             environment[BOOTSTRAP_MANAGEMENT_ACCESS_ENV] = name
@@ -136,7 +147,7 @@ def bootstrap_environment(agent_kit: AgentKit) -> dict[str, str]:
     environment = {
         BOOTSTRAP_CONTROL_DATABASE_ENV: agent_kit.repository.database.sync_url,
         BOOTSTRAP_STATE_DIR_ENV: str(agent_kit.repository.state_dir),
-        BOOTSTRAP_ADMIN_KEY_ENV_ENV: agent_kit.repository.admin_key_env,
+        BOOTSTRAP_DATABASE_OPTIONS_ENV: json.dumps(agent_kit.repository.database.options),
     }
     if agent_kit.identity_resolver_path:
         environment[BOOTSTRAP_IDENTITY_RESOLVER_ENV] = agent_kit.identity_resolver_path

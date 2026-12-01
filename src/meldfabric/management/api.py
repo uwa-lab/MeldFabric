@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import uuid
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
@@ -21,6 +21,7 @@ from meldfabric.config.models import (
     ToolResource,
     WorkspaceConfig,
 )
+from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import (
     structured_schema_catalog,
 )
@@ -101,6 +102,8 @@ def create_management_app(
     *,
     startup: ResolvedHTTPStartupSettings | None = None,
     management_access: ManagementAccess | None = None,
+    admin_key: str | None = None,
+    admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
 ) -> FastAPI:
     """Build the combined Strands control and publication service."""
     try:
@@ -111,35 +114,25 @@ def create_management_app(
     # FastAPI resolves postponed route annotations from module globals.
     globals()["Request"] = Request
 
+    agent_kit._prepare_workspace()
     workspace_id = agent_kit.runtime_config.workspace.id
     if startup is None:
-        saved = agent_kit.repository.load_http_startup_settings(workspace_id)
+        saved = agent_kit.repository.initialize_http_settings(workspace_id)
         startup = ResolvedHTTPStartupSettings.resolve(saved.values)
     http_startup = startup
     access = management_access if management_access is not None else ManagementAccess()
     management_path = http_startup.values.management_path
-    background_tasks: set[asyncio.Task[Any]] = set()
+    if access.enabled:
+        agent_kit._prepare_management(admin_key, admin_key_env)
     a2a_gateway = NativeA2AGateway(agent_kit)
 
     @asynccontextmanager
     async def lifespan(_app):
-        async with AsyncExitStack() as cleanup:
-            cleanup.callback(access.close)
-            agent_kit.tool_registry.capture(agent_kit.runtime_config.config_generation)
-            await agent_kit.storage.initialize(agent_kit.runtime_config)
-            await agent_kit.persistence.initialize(agent_kit.runtime_config)
-            await agent_kit.agent_runtime.start()
-            try:
+        try:
+            async with agent_kit._runtime_lifespan():
                 yield
-            finally:
-                for task in tuple(background_tasks):
-                    task.cancel()
-                if background_tasks:
-                    await asyncio.gather(*background_tasks, return_exceptions=True)
-                await agent_kit.agent_runtime.close()
-                await agent_kit.mcp.aclose()
-                await agent_kit.persistence.close()
-                await agent_kit.storage.close()
+        finally:
+            access.close()
 
     app = FastAPI(
         title="MeldFabric",
@@ -203,8 +196,10 @@ def create_management_app(
             provided = authorization[7:].strip()
         if not provided or not await agent_kit.verify_admin_key(provided):
             raise HTTPException(status_code=401, detail={"code": "ADMIN_UNAUTHORIZED"})
-        await agent_kit.asynchronize_management_configuration()
         return provided
+
+    async def require_draft(_key: str = Depends(require_admin_key)) -> None:
+        await agent_kit.asynchronize_management_configuration()
 
     @app.exception_handler(AgentKitError)
     async def handle_agent_error(_request: Request, exc: AgentKitError):
@@ -261,7 +256,11 @@ def create_management_app(
         return {"status": "ready", "config_generation": agent_kit.snapshots.current.revision}
 
     async def configuration_status() -> dict[str, Any]:
-        state = await asyncio.to_thread(agent_kit.repository.generation_state)
+        try:
+            state = await agent_kit.asynchronize_management_configuration()
+        except AgentKitError:
+            state = await asyncio.to_thread(agent_kit.repository.generation_state)
+        draft_error = agent_kit.draft_error
         runtime = (
             await agent_kit.storage.system.runtime_coordination_status()
             if agent_kit.storage.system is not None
@@ -280,6 +279,11 @@ def create_management_app(
             "active_generation": state.active_generation,
             "local_generation": agent_kit.snapshots.current.revision,
             "has_unapplied_changes": state.latest_generation != state.active_generation,
+            "draft_error": (
+                {"code": draft_error.code, "message": draft_error.message}
+                if draft_error is not None
+                else None
+            ),
             "code_catalog_digest": agent_kit.catalog_digest,
             "catalog_consistent": catalog_consistent,
             "fully_applied": catalog_consistent
@@ -314,6 +318,7 @@ def create_management_app(
         )
 
     admin = [Depends(require_admin_key)]
+    draft_admin = [Depends(require_draft)]
 
     @app.get("/admin/system/startup-settings", dependencies=admin, tags=["system"])
     async def get_http_startup_settings():
@@ -342,7 +347,7 @@ def create_management_app(
         access.enabled = False
         return {"enabled": False}
 
-    @app.get("/admin/config", dependencies=admin, tags=["configuration"])
+    @app.get("/admin/config", dependencies=draft_admin, tags=["configuration"])
     def get_config():
         return agent_kit.config.model_dump(mode="json")
 
@@ -350,7 +355,7 @@ def create_management_app(
     def config_schema():
         return WorkspaceConfig.model_json_schema()
 
-    @app.post("/admin/config/preview", dependencies=admin, tags=["configuration"])
+    @app.post("/admin/config/preview", dependencies=draft_admin, tags=["configuration"])
     async def preview_config(payload: ConfigPatchRequest):
         agent_kit._assert_catalog_digest(payload.expected_catalog_digest)
         preview = await asyncio.to_thread(
@@ -361,7 +366,7 @@ def create_management_app(
         )
         return preview.model_dump(mode="json")
 
-    @app.patch("/admin/config", dependencies=admin, tags=["configuration"])
+    @app.patch("/admin/config", dependencies=draft_admin, tags=["configuration"])
     async def patch_config(payload: ConfigPatchRequest):
         loaded = await agent_kit.apatch_config(
             payload.patch,
@@ -398,7 +403,7 @@ def create_management_app(
             "message": "service access remains suspended until the process restarts",
         }
 
-    @app.get("/admin/runtime/capabilities", dependencies=admin, tags=["runtime"])
+    @app.get("/admin/runtime/capabilities", dependencies=draft_admin, tags=["runtime"])
     def capabilities():
         return {
             **agent_kit.features.catalog(),
@@ -426,7 +431,7 @@ def create_management_app(
             },
         }
 
-    @app.get("/admin/overview", dependencies=admin, tags=["management"])
+    @app.get("/admin/overview", dependencies=draft_admin, tags=["management"])
     def overview():
         config = agent_kit.config
         return {
@@ -577,7 +582,7 @@ def create_management_app(
             },
         )
 
-    @app.get("/admin/playground/endpoints", dependencies=admin, tags=["playground"])
+    @app.get("/admin/playground/endpoints", dependencies=draft_admin, tags=["playground"])
     def playground_endpoints():
         return {
             "items": [
@@ -587,7 +592,7 @@ def create_management_app(
             "runtime_generation": agent_kit.runtime_config.config_generation,
         }
 
-    @app.get("/admin/playground/conversations", dependencies=admin, tags=["playground"])
+    @app.get("/admin/playground/conversations", dependencies=draft_admin, tags=["playground"])
     async def playground_conversations(limit: int = 200):
         records = await playground_repository().list_conversations(
             agent_kit.config.workspace.id,
@@ -603,7 +608,7 @@ def create_management_app(
             ]
         }
 
-    @app.post("/admin/playground/conversations", dependencies=admin, tags=["playground"])
+    @app.post("/admin/playground/conversations", dependencies=draft_admin, tags=["playground"])
     async def create_playground_conversation(payload: PlaygroundConversationCreateRequest):
         endpoint = next(
             (item for item in agent_kit.config.endpoints if item.id == payload.endpoint_id),
@@ -633,7 +638,7 @@ def create_management_app(
 
     @app.get(
         "/admin/playground/conversations/{conversation_id}",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["playground"],
     )
     async def get_playground_conversation(conversation_id: str):
@@ -653,7 +658,7 @@ def create_management_app(
 
     @app.delete(
         "/admin/playground/conversations/{conversation_id}",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["playground"],
     )
     async def delete_playground_conversation(conversation_id: str):
@@ -684,7 +689,7 @@ def create_management_app(
 
     @app.post(
         "/admin/playground/conversations/{conversation_id}/runs",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["playground"],
     )
     async def run_playground_conversation(
@@ -735,7 +740,7 @@ def create_management_app(
 
     @app.post(
         "/admin/playground/conversations/{conversation_id}/resume",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["playground"],
     )
     async def resume_playground_conversation(
@@ -798,7 +803,7 @@ def create_management_app(
 
     @app.post(
         "/admin/playground/conversations/{conversation_id}/interrupt/abandon",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["playground"],
     )
     async def abandon_playground_interrupt(conversation_id: str):
@@ -834,7 +839,7 @@ def create_management_app(
 
     @app.post(
         "/admin/playground/conversations/{conversation_id}/runs/{run_id}/cancel",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["playground"],
     )
     async def cancel_playground_run(conversation_id: str, run_id: str):
@@ -852,11 +857,11 @@ def create_management_app(
         )
         return {"run_id": run_id, "status": "cancellation_requested"}
 
-    @app.get("/admin/agents", dependencies=admin, tags=["agents"])
+    @app.get("/admin/agents", dependencies=draft_admin, tags=["agents"])
     def list_agents():
         return {"items": [item.model_dump(mode="json") for item in agent_kit.config.agents]}
 
-    @app.post("/admin/agents", dependencies=admin, tags=["agents"])
+    @app.post("/admin/agents", dependencies=draft_admin, tags=["agents"])
     async def create_agent(payload: EntityMutationRequest):
         raw = {key: value for key, value in payload.resource.items() if key != "id"}
         raw["id"] = new_entity_id("agents")
@@ -876,7 +881,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.put("/admin/agents/{entity_id}", dependencies=admin, tags=["agents"])
+    @app.put("/admin/agents/{entity_id}", dependencies=draft_admin, tags=["agents"])
     async def put_agent(entity_id: str, payload: EntityMutationRequest):
         raw = {**payload.resource, "id": entity_id}
         try:
@@ -895,7 +900,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.delete("/admin/agents/{entity_id}", dependencies=admin, tags=["agents"])
+    @app.delete("/admin/agents/{entity_id}", dependencies=draft_admin, tags=["agents"])
     async def delete_agent(
         entity_id: str,
         expected_catalog_digest: CatalogDigest,
@@ -917,11 +922,11 @@ def create_management_app(
             "durable_state_retained": True,
         }
 
-    @app.get("/admin/orchestrations", dependencies=admin, tags=["orchestrations"])
+    @app.get("/admin/orchestrations", dependencies=draft_admin, tags=["orchestrations"])
     def list_orchestrations():
         return {"items": [item.model_dump(mode="json") for item in agent_kit.config.orchestrations]}
 
-    @app.post("/admin/orchestrations", dependencies=admin, tags=["orchestrations"])
+    @app.post("/admin/orchestrations", dependencies=draft_admin, tags=["orchestrations"])
     async def create_orchestration(payload: EntityMutationRequest):
         raw = {key: value for key, value in payload.resource.items() if key != "id"}
         raw["id"] = new_entity_id("orchestrations")
@@ -942,7 +947,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.put("/admin/orchestrations/{entity_id}", dependencies=admin, tags=["orchestrations"])
+    @app.put("/admin/orchestrations/{entity_id}", dependencies=draft_admin, tags=["orchestrations"])
     async def put_orchestration(entity_id: str, payload: EntityMutationRequest):
         try:
             entity = ORCHESTRATION_ADAPTER.validate_python({**payload.resource, "id": entity_id})
@@ -961,7 +966,9 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.delete("/admin/orchestrations/{entity_id}", dependencies=admin, tags=["orchestrations"])
+    @app.delete(
+        "/admin/orchestrations/{entity_id}", dependencies=draft_admin, tags=["orchestrations"]
+    )
     async def delete_orchestration(
         entity_id: str,
         expected_catalog_digest: CatalogDigest,
@@ -982,11 +989,11 @@ def create_management_app(
             "removed_endpoint_ids": sorted(removed_endpoints),
         }
 
-    @app.get("/admin/endpoints", dependencies=admin, tags=["endpoints"])
+    @app.get("/admin/endpoints", dependencies=draft_admin, tags=["endpoints"])
     def list_endpoints():
         return {"items": [item.model_dump(mode="json") for item in agent_kit.config.endpoints]}
 
-    @app.post("/admin/endpoints", dependencies=admin, tags=["endpoints"])
+    @app.post("/admin/endpoints", dependencies=draft_admin, tags=["endpoints"])
     async def create_endpoint(payload: EntityMutationRequest):
         raw = {key: value for key, value in payload.resource.items() if key != "id"}
         raw["id"] = new_entity_id("endpoints")
@@ -1006,7 +1013,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.put("/admin/endpoints/{entity_id}", dependencies=admin, tags=["endpoints"])
+    @app.put("/admin/endpoints/{entity_id}", dependencies=draft_admin, tags=["endpoints"])
     async def put_endpoint(entity_id: str, payload: EntityMutationRequest):
         try:
             entity = ENDPOINT_ADAPTER.validate_python({**payload.resource, "id": entity_id})
@@ -1024,7 +1031,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.delete("/admin/endpoints/{entity_id}", dependencies=admin, tags=["endpoints"])
+    @app.delete("/admin/endpoints/{entity_id}", dependencies=draft_admin, tags=["endpoints"])
     async def delete_endpoint(
         entity_id: str,
         expected_catalog_digest: CatalogDigest,
@@ -1044,7 +1051,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation,
         }
 
-    @app.get("/admin/resources/{collection}", dependencies=admin, tags=["resources"])
+    @app.get("/admin/resources/{collection}", dependencies=draft_admin, tags=["resources"])
     def list_resources(collection: str):
         if collection == "tools":
             return {"items": agent_kit.tool_catalog()}
@@ -1057,7 +1064,9 @@ def create_management_app(
             ]
         }
 
-    @app.put("/admin/resources/{collection}/{entity_id}", dependencies=admin, tags=["resources"])
+    @app.put(
+        "/admin/resources/{collection}/{entity_id}", dependencies=draft_admin, tags=["resources"]
+    )
     async def put_resource(collection: str, entity_id: str, payload: EntityMutationRequest):
         adapter = RESOURCE_ADAPTERS.get(collection)
         if adapter is None:
@@ -1080,7 +1089,7 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.post("/admin/resources/{collection}", dependencies=admin, tags=["resources"])
+    @app.post("/admin/resources/{collection}", dependencies=draft_admin, tags=["resources"])
     async def create_resource(collection: str, payload: EntityMutationRequest):
         if collection == "tools":
             raise HTTPException(status_code=405, detail={"code": "CODE_MANAGED_RESOURCE"})
@@ -1109,7 +1118,7 @@ def create_management_app(
 
     @app.delete(
         "/admin/resources/{collection}/{entity_id}",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["resources"],
     )
     async def delete_resource(
@@ -1133,7 +1142,7 @@ def create_management_app(
             "removed_endpoint_ids": sorted(removed_endpoints),
         }
 
-    @app.patch("/admin/resources/tools/{tool_id}", dependencies=admin, tags=["resources"])
+    @app.patch("/admin/resources/tools/{tool_id}", dependencies=draft_admin, tags=["resources"])
     async def update_tool(tool_id: str, payload: ToolOverrideRequest):
         catalog = {item["id"]: item for item in agent_kit.tool_catalog()}
         if tool_id not in catalog:
@@ -1169,13 +1178,15 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
-    @app.get("/admin/resource-references/{target_id}", dependencies=admin, tags=["management"])
+    @app.get(
+        "/admin/resource-references/{target_id}", dependencies=draft_admin, tags=["management"]
+    )
     def references(target_id: str):
         return resource_references(agent_kit.config.model_dump(mode="json"), target_id)
 
     @app.get(
         "/admin/agents/{agent_id}/remote-topology",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["agents"],
     )
     async def agent_remote_topology(agent_id: str):
@@ -1184,7 +1195,7 @@ def create_management_app(
             raise HTTPException(status_code=404, detail={"code": "AGENT_NOT_FOUND"})
         return agent_kit.remote_agents.topology(agent_kit.config, agent)
 
-    @app.post("/admin/endpoints/{endpoint_id}/keys", dependencies=admin, tags=["endpoints"])
+    @app.post("/admin/endpoints/{endpoint_id}/keys", dependencies=draft_admin, tags=["endpoints"])
     async def create_endpoint_key(
         endpoint_id: str, payload: CreateEndpointKeyRequest, request: Request
     ):
@@ -1244,7 +1255,7 @@ def create_management_app(
             "connections": connections,
         }
 
-    @app.get("/admin/endpoints/{endpoint_id}/keys", dependencies=admin, tags=["endpoints"])
+    @app.get("/admin/endpoints/{endpoint_id}/keys", dependencies=draft_admin, tags=["endpoints"])
     async def list_endpoint_keys(endpoint_id: str, include_inactive: bool = False):
         repository = await agent_kit.storage.require_secrets(agent_kit.config)
         records = await repository.list_keys(
@@ -1276,7 +1287,7 @@ def create_management_app(
 
     @app.put(
         "/admin/resources/model-providers/{provider_id}/secret",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["models"],
     )
     async def provider_secret(provider_id: str, payload: SecretRequest):
@@ -1311,7 +1322,7 @@ def create_management_app(
 
     @app.put(
         "/admin/resources/{collection}/{resource_id}/secret",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["security"],
     )
     async def resource_secret(
@@ -1355,7 +1366,7 @@ def create_management_app(
 
     @app.get(
         "/admin/resources/databases/{database_id}/capabilities",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["resources"],
     )
     def database_capabilities(database_id: str):
@@ -1373,7 +1384,7 @@ def create_management_app(
 
     @app.post(
         "/admin/resources/databases/{database_id}/test",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["resources"],
     )
     async def test_database(database_id: str):
@@ -1393,7 +1404,9 @@ def create_management_app(
         }
 
     @app.post(
-        "/admin/resources/model-providers/discover-preview", dependencies=admin, tags=["models"]
+        "/admin/resources/model-providers/discover-preview",
+        dependencies=draft_admin,
+        tags=["models"],
     )
     async def discover_models(payload: ProviderPreviewRequest):
         adapter = agent_kit.model_adapters.get(payload.resource.adapter)
@@ -1404,7 +1417,9 @@ def create_management_app(
         items = await adapter.discover(payload.resource, api_key=api_key)
         return {"items": [jsonable(item) for item in items]}
 
-    @app.post("/admin/resources/model-providers/test-preview", dependencies=admin, tags=["models"])
+    @app.post(
+        "/admin/resources/model-providers/test-preview", dependencies=draft_admin, tags=["models"]
+    )
     async def test_model(payload: ModelPreviewRequest):
         adapter = agent_kit.model_adapters.get(payload.resource.adapter)
         api_key = payload.api_key.get_secret_value() if payload.api_key else None
@@ -1415,7 +1430,7 @@ def create_management_app(
 
     @app.post(
         "/admin/resources/skill-sources/{source_id}/scan",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["extensions"],
     )
     def scan_skill_source(source_id: str):
@@ -1428,7 +1443,9 @@ def create_management_app(
         return agent_kit.skills.scan_source(source).as_dict()
 
     @app.post(
-        "/admin/resources/mcp-servers/{server_id}/test", dependencies=admin, tags=["extensions"]
+        "/admin/resources/mcp-servers/{server_id}/test",
+        dependencies=draft_admin,
+        tags=["extensions"],
     )
     async def test_mcp(server_id: str):
         server = next(
@@ -1439,7 +1456,9 @@ def create_management_app(
             raise HTTPException(status_code=404, detail={"code": "MCP_SERVER_NOT_FOUND"})
         return jsonable(await agent_kit.mcp.test_server(agent_kit.config.config_generation, server))
 
-    @app.post("/admin/resources/remote-agents/discover", dependencies=admin, tags=["extensions"])
+    @app.post(
+        "/admin/resources/remote-agents/discover", dependencies=draft_admin, tags=["extensions"]
+    )
     async def discover_remote(payload: RemoteDiscoveryRequest):
         credential = payload.credential.get_secret_value() if payload.credential else None
         if payload.resource_id and credential is None and payload.auth.kind != "none":
@@ -1462,7 +1481,7 @@ def create_management_app(
 
     @app.post(
         "/admin/resources/remote-agents/{resource_id}/discover",
-        dependencies=admin,
+        dependencies=draft_admin,
         tags=["extensions"],
     )
     async def discover_saved_remote(resource_id: str):
@@ -1491,7 +1510,7 @@ def create_management_app(
             ]
         }
 
-    @app.post("/admin/config/snapshots", dependencies=admin, tags=["configuration"])
+    @app.post("/admin/config/snapshots", dependencies=draft_admin, tags=["configuration"])
     async def create_snapshot(payload: SnapshotCreateRequest):
         return jsonable(
             await agent_kit.acreate_config_snapshot(

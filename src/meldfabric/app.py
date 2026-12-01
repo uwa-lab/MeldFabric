@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +19,10 @@ from meldfabric.config import (
     WorkspaceConfig,
     reconcile_workspace,
 )
+from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
 from meldfabric.config.types import EncryptedSecretWrite
-from meldfabric.errors import CodeCatalogConflictError, ConfigurationConflictError
+from meldfabric.errors import AgentKitError, CodeCatalogConflictError, ConfigurationConflictError
 from meldfabric.identity import (
     ClaimedIdentityResolver,
     IdentityResolver,
@@ -42,8 +45,7 @@ logger = logging.getLogger(__name__)
 class AgentKit:
     """Configuration-driven MeldFabric workspace.
 
-    Instantiation creates a missing default configuration and publishes the first immutable
-    runtime snapshot. Heavy runtimes and optional integrations are loaded only when used.
+    Instantiation resolves the workspace location. The HTTP entry point owns startup.
     """
 
     def __init__(
@@ -52,8 +54,6 @@ class AgentKit:
         *,
         state_dir: str | Path = ".meldfabric",
         database_options: dict[str, Any] | None = None,
-        admin_key: str | None = None,
-        admin_key_env: str = "MELDFABRIC_ADMIN_KEY",
         capability_registry: CapabilityRegistry | None = None,
         identity_resolver: IdentityResolver | None = None,
         identity_resolver_path: str | None = None,
@@ -73,9 +73,15 @@ class AgentKit:
             control_database,
             state_dir=state_dir,
             database_options=database_options,
-            admin_key=admin_key,
-            admin_key_env=admin_key_env,
         )
+        if self.repository.database.engine == "sqlite":
+            path = Path(self.repository.database.sync_url.removeprefix("sqlite:///"))
+            if not path.is_file():
+                try:
+                    path.touch(exist_ok=False)
+                except FileExistsError:
+                    if not path.is_file():
+                        raise
         self.tool_registry = WorkspaceToolRegistry()
         self.config_store = ConfigStore(self.repository, capabilities=self.capabilities)
         self.snapshots = SnapshotRegistry()
@@ -100,19 +106,51 @@ class AgentKit:
         self._async_patch_lock = asyncio.Lock()
         self._last_reload_error: Exception | None = None
         self._runtime_suspended = False
-        latest_raw = self.config_store.initialize()
-        active_raw = self.repository.load_active()
-        self._loaded_raw = latest_raw
-        self._loaded, self._latest_reconciliation = self._reconcile_loaded(latest_raw)
-        active, self._active_reconciliation = self._reconcile_loaded(active_raw)
-        self._log_reconciliation("active", self._active_reconciliation)
-        if latest_raw.config.config_generation != active_raw.config.config_generation:
-            self._log_reconciliation("latest", self._latest_reconciliation)
         self.config_store.structured_validator = self._validate_structured_config
-        self._revealed_admin_key = latest_raw.revealed_admin_key
-        self.tool_registry.capture(self._loaded.config.config_generation)
-        self.tool_registry.capture(active.config.config_generation)
-        self.snapshots.publish(RuntimeSnapshot.compile(active.config))
+        self._workspace_lock = threading.Lock()
+        self._workspace_ready = False
+        self._draft_error: AgentKitError | None = None
+        self._revealed_admin_key: str | None = None
+
+    def _prepare_workspace(self) -> None:
+        with self._workspace_lock:
+            if self._workspace_ready:
+                return
+            raw = self.config_store.initialize()
+            active, self._active_reconciliation = self._reconcile_loaded(raw)
+            self._loaded_raw = raw
+            self._loaded = active
+            self._latest_reconciliation = self._active_reconciliation
+            self._log_reconciliation("active", self._active_reconciliation)
+            self.tool_registry.capture(active.config.config_generation)
+            self.snapshots.publish(RuntimeSnapshot.compile(active.config))
+            self._workspace_ready = True
+
+    def _prepare_management(
+        self, admin_key: str | None, admin_key_env: str = DEFAULT_ADMIN_KEY_ENV
+    ) -> None:
+        revealed = self.repository.initialize_admin_key(
+            self.runtime_config.workspace.id,
+            admin_key=admin_key,
+            admin_key_env=admin_key_env,
+        )
+        if revealed is not None:
+            self._revealed_admin_key = revealed
+
+    @asynccontextmanager
+    async def _runtime_lifespan(self):
+        """Own resource initialization and cleanup for a single HTTP Worker."""
+        async with AsyncExitStack() as cleanup:
+            cleanup.callback(self.repository.dispose)
+            cleanup.push_async_callback(self.storage.close)
+            cleanup.push_async_callback(self.persistence.close)
+            cleanup.push_async_callback(self.mcp.aclose)
+            cleanup.push_async_callback(self.agent_runtime.close)
+            self.tool_registry.capture(self.runtime_config.config_generation)
+            await self.storage.initialize(self.runtime_config)
+            await self.persistence.initialize(self.runtime_config)
+            await self.agent_runtime.start()
+            yield
 
     def _validate_structured_config(self, config: WorkspaceConfig) -> None:
         validate_workspace_structured_data(
@@ -128,6 +166,10 @@ class AgentKit:
     def config(self) -> WorkspaceConfig:
         """Return the latest saved configuration used by the management plane."""
 
+        if not self._workspace_ready:
+            raise RuntimeError("the MeldFabric workspace has not been initialized")
+        if self._draft_error is not None:
+            raise self._draft_error
         return self._loaded.config
 
     @property
@@ -188,23 +230,21 @@ class AgentKit:
         self._runtime_suspended = True
 
     async def asynchronize_management_configuration(self) -> GenerationState:
-        """Refresh only the control-plane draft when another Pod saved it."""
+        """Refresh the saved draft without modifying the runtime snapshot."""
+        async with self._async_patch_lock:
+            state = await asyncio.to_thread(self.repository.generation_state)
+            if state.latest_generation != self._loaded.config.config_generation:
+                try:
+                    loaded = await asyncio.to_thread(self.config_store.load)
+                    self._publish_latest(loaded)
+                except AgentKitError as exc:
+                    self._draft_error = exc
+                    raise
+            return state
 
-        state = await asyncio.to_thread(self.repository.generation_state)
-        if state.latest_generation != self.config.config_generation:
-            loaded = await asyncio.to_thread(self.config_store.load)
-            self._publish_latest(loaded)
-        return state
-
-    async def areload(self) -> LoadedWorkspace:
-        """Synchronize saved and applied generations from the control database."""
-
-        try:
-            await self.asynchronize_configuration()
-            return self._loaded
-        except Exception as exc:
-            self._last_reload_error = exc
-            raise
+    @property
+    def draft_error(self) -> AgentKitError | None:
+        return self._draft_error
 
     async def asynchronize_configuration(self) -> GenerationState:
         """Reconcile one process with the lightweight database generation pointers."""
@@ -212,9 +252,6 @@ class AgentKit:
         async with self._async_patch_lock:
             for _attempt in range(5):
                 state = await asyncio.to_thread(self.repository.generation_state)
-                if state.latest_generation != self.config.config_generation:
-                    latest = await asyncio.to_thread(self.config_store.load)
-                    self._publish_latest(latest)
                 if state.active_generation == self.snapshots.current.revision:
                     self._last_reload_error = None
                     return state
@@ -392,6 +429,7 @@ class AgentKit:
         self.tool_registry.capture(effective.config.config_generation)
         self._loaded_raw = loaded
         self._loaded = effective
+        self._draft_error = None
         self._latest_reconciliation = report
 
     def _reconcile_loaded(
@@ -407,8 +445,6 @@ class AgentKit:
                 config=result.config,
                 state_dir=loaded.state_dir,
                 database=loaded.database,
-                revealed_admin_key=loaded.revealed_admin_key,
-                admin_key_prefix=loaded.admin_key_prefix,
             ),
             result.report,
         )
@@ -486,12 +522,23 @@ class AgentKit:
         await self.persistence.prune(active)
         self._last_reload_error = None
 
-    def create_app(self):
-        """Create the combined management and business ASGI application."""
-
+    def create_app(
+        self,
+        *,
+        admin_key: str | None = None,
+        admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
+        management_enabled: bool = True,
+    ):
+        """Create an ASGI application for a separately managed HTTP server."""
         from meldfabric.management import create_management_app
+        from meldfabric.runtime.management_access import ManagementAccess
 
-        return create_management_app(self)
+        return create_management_app(
+            self,
+            admin_key=admin_key,
+            admin_key_env=admin_key_env,
+            management_access=ManagementAccess(management_enabled),
+        )
 
     def runtime_driver(self, name: str | None = None) -> RuntimeDriver:
         return driver_for(self, name)
@@ -587,12 +634,17 @@ class AgentKit:
         workers: int | None = None,
         management_path: str | None = None,
         management_enabled: bool = True,
+        admin_key: str | None = None,
+        admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
     ) -> None:
         """Serve Agent endpoints with optional per-launch HTTP settings and management access."""
+        self._prepare_workspace()
         self.runtime_driver().run(
             host=host,
             port=port,
             workers=workers,
             management_path=management_path,
             management_enabled=management_enabled,
+            admin_key=admin_key,
+            admin_key_env=admin_key_env,
         )

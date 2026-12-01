@@ -142,3 +142,20 @@ async def configure_strands_workspace(
         "orchestrations": orchestrations,
         "endpoints": endpoints,
     }
+
+
+def prepare_test_kit(
+    *args,
+    admin_key: str | None = None,
+    admin_key_env: str = "MELDFABRIC_ADMIN_KEY",
+    **kwargs,
+) -> AgentKit:
+    """Prepare the workspace and HTTP settings for tests exercising lower layers."""
+    from meldfabric import AgentKit
+
+    kit = AgentKit(*args, **kwargs)
+    kit._prepare_workspace()
+    kit.repository.initialize_http_settings(kit.runtime_config.workspace.id)
+    kit._prepare_management(admin_key, admin_key_env)
+    kit._publish_latest(kit.config_store.load())
+    return kit

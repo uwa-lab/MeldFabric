@@ -109,6 +109,7 @@ def run() -> None:
         with TemporaryDirectory(prefix="meldfabric-core-smoke-") as folder:
             state_dir = Path(folder) / "state"
             kit = AgentKit(state_dir=state_dir)
+            app = kit.create_app(admin_key="core-install-smoke-admin")
             provider = ModelProvider(
                 id="provider_local",
                 name="Local",
@@ -165,7 +166,7 @@ def run() -> None:
                 )
             )
             admin = {"Authorization": "Bearer core-install-smoke-admin"}
-            with TestClient(kit.create_app()) as client:
+            with TestClient(app) as client:
                 assert client.get("/docs").status_code == 200
                 assert client.get("/admin").status_code == 200
                 catalog = client.get("/admin/runtime/capabilities", headers=admin).json()

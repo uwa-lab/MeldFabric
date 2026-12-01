@@ -4,15 +4,14 @@ import asyncio
 
 from playwright.sync_api import expect, sync_playwright
 
-from meldfabric import AgentKit
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 def test_agent_required_fields_survive_tab_changes_and_prefilled_selects_are_unmarked(
     tmp_path, serve_admin
 ) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="required-browser-admin")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="required-browser-admin")
     asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
     origin = serve_admin(kit)
 
@@ -48,7 +47,7 @@ def test_agent_required_fields_survive_tab_changes_and_prefilled_selects_are_unm
 
 
 def test_endpoint_remark_follows_selected_agent_and_remains_optional(tmp_path, serve_admin) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="required-browser-admin")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="required-browser-admin")
     asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
     origin = serve_admin(kit)
 

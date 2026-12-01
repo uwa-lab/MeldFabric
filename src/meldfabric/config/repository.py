@@ -144,15 +144,11 @@ class ConfigRepository:
         *,
         state_dir: str | Path = ".meldfabric",
         database_options: dict[str, Any] | None = None,
-        admin_key: str | None = None,
-        admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
     ) -> None:
         self.database = ControlDatabaseSpec.resolve(
             database, state_dir=state_dir, options=database_options
         )
         self.state_dir = self.database.state_dir
-        self.admin_key_env = admin_key_env
-        self._initial_admin_key = admin_key
         self._process_lock = threading.RLock()
         options = dict(self.database.options)
         options.setdefault("pool_pre_ping", True)
@@ -163,7 +159,6 @@ class ConfigRepository:
         try:
             self.engine = create_engine(self.database.sync_url, **options)
             self._configure_engine(self.engine)
-            self._bootstrap_schema()
         except (SQLAlchemyError, OSError, ImportError) as exc:
             raise ControlDatabaseUnavailableError(
                 "cannot initialize the MeldFabric control database",
@@ -275,46 +270,25 @@ class ConfigRepository:
                     connection.execute(text("SELECT RELEASE_LOCK(:name)"), {"name": lock_name})
 
     def initialize(self) -> LoadedWorkspace:
-        generated_admin_key: str | None = None
-        with self._write_connection() as connection, Session(bind=connection) as session:
-            workspaces = list(session.scalars(select(ControlWorkspace)).all())
-            if len(workspaces) > 1:
-                raise ControlDatabaseCorruptError(
-                    "the control database contains more than one workspace"
+        """Prepare the schema and initialize the workspace without HTTP credentials."""
+        try:
+            self._bootstrap_schema()
+            with self._write_connection() as connection, Session(bind=connection) as session:
+                workspace = session.execute(select(ControlWorkspace)).scalar_one_or_none()
+                config = (
+                    self._initialize_workspace(session)
+                    if workspace is None
+                    else self._load_active(session, workspace)
                 )
-            if not workspaces:
-                generated = self._initial_admin_key is None and not os.getenv(self.admin_key_env)
-                loaded = self._initialize_workspace(session)
-                generated_admin_key = loaded.revealed_admin_key if generated else None
-            else:
-                workspace = workspaces[0]
-                credential = session.get(ControlAdminCredential, workspace.id)
-                if credential is None:
-                    raise ControlDatabaseCorruptError(
-                        "workspace exists but its administrator credential is missing",
-                        details={"workspace_id": workspace.id},
-                    )
-                loaded = LoadedWorkspace(
-                    config=self._load_latest(session, workspace),
-                    state_dir=self.state_dir,
-                    database=self.database,
-                    admin_key_prefix=credential.key_prefix,
-                )
-        # Never reveal a credential before the transaction that persisted its hash
-        # has committed. A failed commit must not leave an unusable key in the log.
-        if generated_admin_key is not None:
-            logger.warning(
-                "Generated MeldFabric administrator key; it will only be logged in full once: %s",
-                generated_admin_key,
-            )
-        return loaded
+        except (SQLAlchemyError, OSError) as exc:
+            raise ControlDatabaseUnavailableError(
+                "cannot initialize the MeldFabric control database",
+                details={"database": self.database.display},
+            ) from exc
+        return self._loaded_workspace(config)
 
-    def _initialize_workspace(self, session: Session) -> LoadedWorkspace:
+    def _initialize_workspace(self, session: Session) -> WorkspaceConfig:
         config = create_default_config()
-        supplied = self._initial_admin_key or os.getenv(self.admin_key_env)
-        admin_key = supplied or generate_admin_key()
-        document = config.model_dump(mode="json")
-        fingerprint = _fingerprint(document)
         session.add(
             ControlWorkspace(
                 id=config.workspace.id,
@@ -322,33 +296,58 @@ class ConfigRepository:
                 config_schema_version=config.schema_version,
             )
         )
-        session.add(
-            ControlHTTPStartupSettings(
-                workspace_id=config.workspace.id, **HTTPStartupSettings().model_dump()
-            )
-        )
-        session.add(
-            ControlAdminCredential(
-                workspace_id=config.workspace.id,
-                key_hash=hash_inbound_key(admin_key),
-                key_prefix=_prefix(admin_key),
-            )
-        )
         self._write_generation(
             session,
             config,
             parent_generation=None,
             reason="initialize",
-            fingerprint=fingerprint,
+            fingerprint=_fingerprint(config.model_dump(mode="json")),
         )
         session.flush()
-        return LoadedWorkspace(
-            config=config,
-            state_dir=self.state_dir,
-            database=self.database,
-            revealed_admin_key=admin_key,
-            admin_key_prefix=_prefix(admin_key),
-        )
+        return config
+
+    def initialize_http_settings(self, workspace_id: str) -> StoredHTTPStartupSettings:
+        with self._write_connection() as connection, Session(bind=connection) as session:
+            row = session.get(ControlHTTPStartupSettings, workspace_id)
+            if row is None:
+                row = ControlHTTPStartupSettings(
+                    workspace_id=workspace_id, **HTTPStartupSettings().model_dump()
+                )
+                session.add(row)
+                session.flush()
+            return StoredHTTPStartupSettings(
+                HTTPStartupSettings.model_validate(row, from_attributes=True), row.revision
+            )
+
+    def initialize_admin_key(
+        self,
+        workspace_id: str,
+        *,
+        admin_key: str | None,
+        admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
+    ) -> str | None:
+        with self._write_connection() as connection, Session(bind=connection) as session:
+            if session.get(ControlAdminCredential, workspace_id) is not None:
+                return None
+            supplied = admin_key or os.getenv(admin_key_env)
+            value = supplied or generate_admin_key()
+            session.add(
+                ControlAdminCredential(
+                    workspace_id=workspace_id,
+                    key_hash=hash_inbound_key(value),
+                    key_prefix=_prefix(value),
+                )
+            )
+            session.flush()
+        if not supplied:
+            logger.warning(
+                "Generated MeldFabric administrator key; it will only be logged in full once: %s",
+                value,
+            )
+        return value
+
+    def _loaded_workspace(self, config: WorkspaceConfig) -> LoadedWorkspace:
+        return LoadedWorkspace(config=config, state_dir=self.state_dir, database=self.database)
 
     @staticmethod
     def _http_startup_row(session: Session, workspace_id: str) -> ControlHTTPStartupSettings:
@@ -396,49 +395,20 @@ class ConfigRepository:
             return StoredHTTPStartupSettings(updated, row.revision)
 
     def load(self) -> LoadedWorkspace:
-        """Load the latest saved configuration used by the management plane."""
-
+        """Load the latest saved workspace configuration."""
         with Session(self.engine) as session:
-            workspaces = list(session.scalars(select(ControlWorkspace)).all())
-            if len(workspaces) != 1:
-                if not workspaces:
-                    return self.initialize()
-                raise ControlDatabaseCorruptError(
-                    "the control database contains more than one workspace"
-                )
-            workspace = workspaces[0]
-            credential = session.get(ControlAdminCredential, workspace.id)
-            if credential is None:
-                raise ControlDatabaseCorruptError(
-                    "workspace exists but its administrator credential is missing",
-                    details={"workspace_id": workspace.id},
-                )
-            return LoadedWorkspace(
-                config=self._load_latest(session, workspace),
-                state_dir=self.state_dir,
-                database=self.database,
-                admin_key_prefix=credential.key_prefix,
-            )
+            workspace = session.execute(select(ControlWorkspace)).scalar_one_or_none()
+            if workspace is None:
+                raise ControlDatabaseCorruptError("workspace record is missing")
+            return self._loaded_workspace(self._load_latest(session, workspace))
 
     def load_active(self) -> LoadedWorkspace:
         """Load the explicitly published configuration used by Agent runtimes."""
-
         with Session(self.engine) as session:
-            workspace = session.scalar(select(ControlWorkspace))
+            workspace = session.execute(select(ControlWorkspace)).scalar_one_or_none()
             if workspace is None:
-                return self.initialize()
-            credential = session.get(ControlAdminCredential, workspace.id)
-            if credential is None:
-                raise ControlDatabaseCorruptError(
-                    "workspace exists but its administrator credential is missing",
-                    details={"workspace_id": workspace.id},
-                )
-            return LoadedWorkspace(
-                config=self._load_active(session, workspace),
-                state_dir=self.state_dir,
-                database=self.database,
-                admin_key_prefix=credential.key_prefix,
-            )
+                raise ControlDatabaseCorruptError("workspace record is missing")
+            return self._loaded_workspace(self._load_active(session, workspace))
 
     def generation_state(self) -> GenerationState:
         """Return the compact saved/published generation state for coordination loops."""
@@ -459,13 +429,7 @@ class ConfigRepository:
 
     def load_generation(self, workspace_id: str, generation: int) -> WorkspaceConfig:
         with Session(self.engine) as session:
-            record = session.get(ControlConfigGeneration, (workspace_id, generation))
-            if record is None:
-                raise ConfigurationError(
-                    f"configuration generation {generation} is not available",
-                    details={"workspace_id": workspace_id, "config_generation": generation},
-                )
-            return self._validate(record.document, source=f"generation {generation}")
+            return self._load_generation(session, workspace_id, generation)
 
     def save(
         self,
@@ -511,18 +475,8 @@ class ConfigRepository:
                 restore_current=secret_source_generation is not None,
             )
             workspace.config_schema_version = candidate.schema_version
-            credential = session.get(ControlAdminCredential, workspace.id)
-            if credential is None:
-                raise ControlDatabaseCorruptError(
-                    "workspace exists but its administrator credential is missing"
-                )
             session.flush()
-            return LoadedWorkspace(
-                config=candidate,
-                state_dir=self.state_dir,
-                database=self.database,
-                admin_key_prefix=credential.key_prefix,
-            )
+            return self._loaded_workspace(candidate)
 
     @staticmethod
     def _write_secrets(
@@ -590,18 +544,8 @@ class ConfigRepository:
                 )
             config = self._load_generation(session, workspace.id, latest_generation)
             workspace.active_generation = latest_generation
-            credential = session.get(ControlAdminCredential, workspace.id)
-            if credential is None:
-                raise ControlDatabaseCorruptError(
-                    "workspace exists but its administrator credential is missing"
-                )
             session.flush()
-            return LoadedWorkspace(
-                config=config,
-                state_dir=self.state_dir,
-                database=self.database,
-                admin_key_prefix=credential.key_prefix,
-            )
+            return self._loaded_workspace(config)
 
     def verify_admin_key(self, value: str) -> bool:
         if not value:

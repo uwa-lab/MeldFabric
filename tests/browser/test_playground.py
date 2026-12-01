@@ -4,9 +4,8 @@ import asyncio
 
 from playwright.sync_api import expect, sync_playwright
 
-from meldfabric import AgentKit
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 def test_playground_creates_streams_reopens_and_deletes_history(
@@ -15,7 +14,7 @@ def test_playground_creates_streams_reopens_and_deletes_history(
     serve_admin,
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     model = ScriptedStrandsModel(lambda _messages, _tools, index: f"browser response {index}")
     asyncio.run(configure_strands_workspace(kit, model, include_orchestrations=False))
     origin = serve_admin(kit)
@@ -170,7 +169,7 @@ def test_playground_streams_multiagent_node_output_before_run_finishes(
     serve_admin,
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     model = ScriptedStrandsModel(lambda *_args: "multiagent streaming response")
     asyncio.run(configure_strands_workspace(kit, model, include_orchestrations=True))
     origin = serve_admin(kit)

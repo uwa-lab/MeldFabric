@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 from pydantic import BaseModel, Field
 
-from meldfabric import AgentKit, register
+from meldfabric import register
 from meldfabric.config.models import SkillSource
 from meldfabric.config.reconciliation import (
     ReconciliationEffect,
@@ -16,13 +16,14 @@ from meldfabric.config.reconciliation import (
 from meldfabric.events import BeforeInvocationEvent, BeforeToolCallEvent
 from meldfabric.interventions import Proceed
 from meldfabric.models import DiscoveredModel
+from tests.support.workspace import prepare_test_kit
 
 
 def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
     tmp_path, monkeypatch, serve_admin
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     issue = ReconciliationIssue(
         code="REGISTRATION_MISSING",
         severity="warning",
@@ -101,7 +102,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
 
     if missing_master_key:
         monkeypatch.delenv("MELDFABRIC_MASTER_KEY", raising=False)
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     calls: list[str | None] = []
 
     class Adapter:
@@ -179,7 +180,7 @@ def test_skill_source_shows_scanned_skills_and_plugin_templates(
         "allowed-tools: [read_file]\n---\nInstructions\n",
         encoding="utf-8",
     )
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     source = SkillSource(id="skills_local", name="Local skills", path=str(tmp_path / "skills"))
     loaded = asyncio.run(
         kit.apatch_config({"resources": {"skill_sources": [source.model_dump(mode="json")]}})
@@ -221,7 +222,7 @@ def test_agent_skills_editor_exposes_and_persists_required_skill_sources(
         "---\nname: reviewer\ndescription: Review changes carefully\n---\nInstructions\n",
         encoding="utf-8",
     )
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     source = SkillSource(id="skills_local", name="Local skills", path=str(tmp_path / "skills"))
     asyncio.run(
         kit.apatch_config({"resources": {"skill_sources": [source.model_dump(mode="json")]}})
@@ -255,7 +256,7 @@ def test_agent_skills_editor_guides_missing_skill_source_creation(
     tmp_path, monkeypatch, serve_admin
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-    origin = serve_admin(AgentKit(state_dir=tmp_path))
+    origin = serve_admin(prepare_test_kit(state_dir=tmp_path))
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -297,7 +298,7 @@ def test_registered_code_capabilities_are_visible_in_their_own_catalogs(
     def browser_catalog_condition(state) -> bool:
         return True
 
-    origin = serve_admin(AgentKit(state_dir=tmp_path))
+    origin = serve_admin(prepare_test_kit(state_dir=tmp_path))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page()
@@ -388,7 +389,7 @@ def test_structured_configuration_uses_one_responsive_editor(
     class BrowserStructuredPlugin:
         pass
 
-    origin = serve_admin(AgentKit(state_dir=tmp_path))
+    origin = serve_admin(prepare_test_kit(state_dir=tmp_path))
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 760, "height": 900})

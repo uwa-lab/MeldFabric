@@ -4,13 +4,12 @@ import asyncio
 
 from playwright.sync_api import expect, sync_playwright
 
-from meldfabric import AgentKit
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 def test_a2a_key_dialog_aligns_urls_and_keeps_toasts_interactive(tmp_path, serve_admin) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="endpoint-key-admin")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="endpoint-key-admin")
     asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
     origin = serve_admin(kit)
 

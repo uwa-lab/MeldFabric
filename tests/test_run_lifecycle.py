@@ -4,11 +4,10 @@ import asyncio
 
 import pytest
 
-from meldfabric import AgentKit
 from meldfabric.agents.concurrency import KeyedAsyncLock
 from meldfabric.errors import ThreadBusyError
 from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 class BlockingModel(ScriptedStrandsModel):
@@ -62,7 +61,7 @@ async def test_keyed_lock_serializes_one_key_without_blocking_other_keys() -> No
 async def test_runtime_state_lookup_for_one_thread_does_not_block_another(
     tmp_path, monkeypatch
 ) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     first_lookup_started = asyncio.Event()
     release_first_lookup = asyncio.Event()
 
@@ -108,9 +107,9 @@ async def test_runtime_state_lookup_for_one_thread_does_not_block_another(
 @pytest.mark.asyncio
 async def test_two_pods_reject_the_later_run_for_the_same_thread(tmp_path) -> None:
     first_model = BlockingModel()
-    first = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    first = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(first, first_model, include_orchestrations=False)
-    second = AgentKit(state_dir=tmp_path)
+    second = prepare_test_kit(state_dir=tmp_path)
     second.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
 
     await first.storage.initialize(first.runtime_config)
@@ -151,7 +150,7 @@ async def test_two_pods_reject_the_later_run_for_the_same_thread(tmp_path) -> No
 
 @pytest.mark.asyncio
 async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
     await kit.storage.initialize(kit.runtime_config)
     repository = await kit.storage.control_repository(kit.runtime_config)

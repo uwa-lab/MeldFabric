@@ -7,10 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field, ValidationError
 
-from meldfabric import AgentKit, register
+from meldfabric import register
 from meldfabric.config.models import DatabaseConnection, StructuredOutputConfig
 from meldfabric.config.structured import validate_json_schema, validate_json_value
 from meldfabric.errors import CodeRegistrationError, ConfigurationError
+from tests.support.workspace import prepare_test_kit
 
 
 def test_json_contract_rejects_non_json_values_and_invalid_numbers() -> None:
@@ -68,7 +69,7 @@ def test_database_options_are_typed_instead_of_accepting_arbitrary_text() -> Non
 
 def test_control_database_options_use_the_same_contract(tmp_path) -> None:
     with pytest.raises(ConfigurationError, match="does not match its JSON Schema"):
-        AgentKit(
+        prepare_test_kit(
             state_dir=tmp_path,
             admin_key="test-admin-key",
             database_options={"pool_sze": 3},
@@ -120,7 +121,7 @@ def test_adapter_schema_drives_capabilities_and_config_persistence(tmp_path) -> 
             del api_key
             return []
 
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     kit.model_adapters.register(StrictAdapter())
     headers = {"Authorization": "Bearer test-admin-key"}
     with TestClient(kit.create_app()) as client:
@@ -177,7 +178,7 @@ def test_tool_catalog_exposes_one_effective_description_and_resettable_overrides
     ) -> str:
         return query
 
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     headers = {"Authorization": "Bearer test-admin-key"}
     with TestClient(kit.create_app()) as client:
         catalog_digest = client.get("/admin/runtime/capabilities", headers=headers).json()[

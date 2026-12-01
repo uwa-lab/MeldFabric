@@ -15,9 +15,6 @@ class LoadedWorkspace:
     config: WorkspaceConfig
     state_dir: Path
     database: ControlDatabaseSpec
-    # Plaintext is intentionally available only in the process that initialized it.
-    revealed_admin_key: str | None = None
-    admin_key_prefix: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

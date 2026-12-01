@@ -5,12 +5,12 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from meldfabric import AgentKit
+from tests.support.workspace import prepare_test_kit
 
 
 @pytest.mark.parametrize("prefix", ["/admin", "/control"])
 def test_admin_spa_routes_and_assets_preserve_api_boundaries(tmp_path, prefix):
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     kit.repository.save_http_startup_settings(
         kit.config.workspace.id, {"management_path": prefix}, expected_revision=1
     )
@@ -38,14 +38,14 @@ def test_admin_spa_routes_and_assets_preserve_api_boundaries(tmp_path, prefix):
 
 
 def test_management_assets_are_always_part_of_the_service(tmp_path):
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     with TestClient(kit.create_app()) as client:
         assert client.get("/admin/ui/").status_code == 200
         assert client.get("/admin/static/assets/missing.js").status_code == 404
 
 
 def test_spa_uses_proxy_root_path(tmp_path):
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     with TestClient(kit.create_app(), root_path="/prefix") as client:
         page = client.get("/admin/ui/agents")
         assert 'content="/prefix/admin"' in page.text
