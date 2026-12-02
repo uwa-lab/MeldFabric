@@ -13,15 +13,15 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     BigInteger,
-    DateTime,
     Integer,
     LargeBinary,
     String,
     Text,
     UniqueConstraint,
-    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from meldfabric.config.sql_types import ControlNow, ControlTimestamp
 
 
 class ControlBase(DeclarativeBase):
@@ -37,9 +37,9 @@ class ControlWorkspace(ControlBase):
     config_schema_version: Mapped[str] = mapped_column(String(32))
     maintenance_state: Mapped[str] = mapped_column(String(32), default="active")
     encryption_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        ControlTimestamp, server_default=ControlNow(), onupdate=ControlNow()
     )
 
 
@@ -64,7 +64,7 @@ class ControlConfigGeneration(ControlBase):
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     reason: Mapped[str] = mapped_column(String(64), default="save")
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
 
 
 class ControlConfigSnapshot(ControlBase):
@@ -81,7 +81,7 @@ class ControlConfigSnapshot(ControlBase):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
 
 
 class ControlAdminCredential(ControlBase):
@@ -92,9 +92,9 @@ class ControlAdminCredential(ControlBase):
     key_prefix: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="active")
     rotation_counter: Mapped[int] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        ControlTimestamp, server_default=ControlNow(), onupdate=ControlNow()
     )
 
 
@@ -107,7 +107,7 @@ class ControlSecretVersion(ControlBase):
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(64), index=True)
     encrypted_value: Mapped[bytes] = mapped_column(LargeBinary)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
 
 
 class ControlGenerationSecretRef(ControlBase):
@@ -131,4 +131,4 @@ class ControlBackupManifest(ControlBase):
     last_snapshot_version: Mapped[int] = mapped_column(Integer)
     content_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="complete")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())

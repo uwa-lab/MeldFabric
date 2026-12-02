@@ -18,6 +18,7 @@ from sqlalchemy.pool import NullPool
 
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.models import DatabaseConnection
+from meldfabric.config.sql_types import configure_control_timezone
 from meldfabric.domain import DatabaseEngine
 from meldfabric.errors import ConfigurationError
 
@@ -108,6 +109,8 @@ class AsyncDatabase:
             pool_pre_ping=True,
             **engine_options,
         )
+        if isinstance(connection, ControlDatabaseSpec):
+            configure_control_timezone(self.engine.sync_engine)
         if is_sqlite:
             # Runtime polling reads, run bookkeeping and checkpoints can share one
             # SQLite resource across workers. WAL allows readers during a write.

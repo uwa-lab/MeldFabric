@@ -22,6 +22,7 @@ from meldfabric.config.schema import (
     ControlConfigGeneration,
     ControlWorkspace,
 )
+from meldfabric.config.sql_types import configure_control_timezone
 from meldfabric.errors import ConfigurationError, ControlDatabaseUnavailableError
 from meldfabric.migrations.control import (
     control_metadata,
@@ -94,6 +95,15 @@ def _read_rows(
     }
 
 
+def _row_for_target(row: dict[str, Any], *, aware_timestamps: bool) -> dict[str, Any]:
+    normalized = dict(row)
+    for key, value in row.items():
+        if isinstance(value, datetime):
+            utc_value = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+            normalized[key] = utc_value if aware_timestamps else utc_value.replace(tzinfo=None)
+    return normalized
+
+
 def _validate_target(
     connection: Connection, tables: list[Table], workspace_id: str, *, overwrite: bool
 ) -> bool:
@@ -144,7 +154,9 @@ def _engine(spec: ControlDatabaseSpec) -> Engine:
         connect_args = dict(options.pop("connect_args", {}))
         connect_args.setdefault("timeout", 30)
         options["connect_args"] = connect_args
-    return create_engine(spec.sync_url, **options)
+    engine = create_engine(spec.sync_url, **options)
+    configure_control_timezone(engine)
+    return engine
 
 
 class ControlBackupService:
@@ -226,7 +238,15 @@ class ControlBackupService:
             for table in tables:
                 values = rows[table.name]
                 if values:
-                    target_connection.execute(table.insert(), values)
+                    target_connection.execute(
+                        table.insert(),
+                        [
+                            _row_for_target(
+                                row, aware_timestamps=target_connection.dialect.name == "postgresql"
+                            )
+                            for row in values
+                        ],
+                    )
             copied = _read_rows(target_connection, tables)
             if counts != {name: len(values) for name, values in copied.items()} or (
                 _row_hash(copied) != expected_hash

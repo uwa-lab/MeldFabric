@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
 from meldfabric.errors import ControlDatabaseCorruptError
@@ -26,6 +27,7 @@ _RUNTIME_NAMES = (
     "playground-history",
     "a2a-interactions",
 )
+_HEAD = ScriptDirectory.from_config(migration_config()).get_current_head()
 
 
 def test_upgrade_preserves_rows_from_previous_revision(tmp_path) -> None:
@@ -44,8 +46,8 @@ def test_upgrade_preserves_rows_from_previous_revision(tmp_path) -> None:
         )
         assert "meldfabric_agent_runs" not in inspect(connection).get_table_names()
     with engine.connect() as connection:
-        assert upgrade_control_schema(connection) == r0002_runtime.revision
-        assert upgrade_control_schema(connection) == r0002_runtime.revision
+        assert upgrade_control_schema(connection) == _HEAD
+        assert upgrade_control_schema(connection) == _HEAD
         assert connection.scalar(workspace.select().with_only_columns(workspace.c.id)) == (
             "workspace-before-upgrade"
         )
@@ -85,7 +87,7 @@ def test_legacy_schema_is_adopted_without_rebuilding_tables(tmp_path, with_runti
         connection.exec_driver_sql("CREATE TABLE application_table (value TEXT)")
         connection.exec_driver_sql("INSERT INTO application_table VALUES ('preserved')")
     with engine.connect() as connection:
-        assert upgrade_control_schema(connection) == r0002_runtime.revision
+        assert upgrade_control_schema(connection) == _HEAD
         assert connection.scalar(text("SELECT value FROM application_table")) == "preserved"
         assert "meldfabric_agent_runs" in inspect(connection).get_table_names()
     engine.dispose()
@@ -112,7 +114,7 @@ def test_upgrade_rejects_unknown_legacy_structure(tmp_path) -> None:
 def test_upgrade_rejects_revision_from_an_unknown_package(tmp_path) -> None:
     engine = create_engine(f"sqlite:///{tmp_path / 'future.db'}")
     with engine.begin() as connection:
-        command.upgrade(migration_config(connection), r0002_runtime.revision)
+        command.upgrade(migration_config(connection), "head")
         connection.execute(text(f"UPDATE {VERSION_TABLE} SET version_num = 'future_revision'"))
     with engine.connect() as connection:
         with pytest.raises(ControlDatabaseCorruptError, match="packaged Alembic history"):
@@ -131,9 +133,7 @@ def test_upgrade_serializes_competing_connections(tmp_path) -> None:
             return upgrade_control_schema(connection)
 
     with ThreadPoolExecutor(max_workers=4) as workers:
-        assert list(workers.map(upgrade, range(4))) == [r0002_runtime.revision] * 4
+        assert list(workers.map(upgrade, range(4))) == [_HEAD] * 4
     with engine.connect() as connection:
-        assert connection.scalars(text(f"SELECT version_num FROM {VERSION_TABLE}")).all() == [
-            r0002_runtime.revision
-        ]
+        assert connection.scalars(text(f"SELECT version_num FROM {VERSION_TABLE}")).all() == [_HEAD]
     engine.dispose()

@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
@@ -12,17 +13,18 @@ from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.models import ModelProvider
 from meldfabric.config.schema import ControlBackupManifest
 from meldfabric.errors import ConfigurationError
-from meldfabric.migrations.control import VERSION_TABLE, control_revision
-from meldfabric.migrations.versions import r0002_runtime
+from meldfabric.migrations.control import VERSION_TABLE, control_revision, migration_config
 from meldfabric.security.crypto import SecretDecryptionError
 from tests.support.workspace import prepare_test_kit
+
+_HEAD = ScriptDirectory.from_config(migration_config()).get_current_head()
 
 
 def test_startup_applies_control_schema_before_the_http_lifespan(tmp_path: Path) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="known-admin")
 
     with kit.repository.engine.connect() as connection:
-        assert control_revision(connection) == r0002_runtime.revision
+        assert control_revision(connection) == _HEAD
         names = set(inspect(connection).get_table_names())
         assert {VERSION_TABLE, "meldfabric_agent_runs", "meldfabric_secret_records"} <= names
         assert {"meldfabric_control_schema_migrations", "meldfabric_schema_migrations"}.isdisjoint(
@@ -66,7 +68,7 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
     assert startup.values.port == 9002
     with Session(restored.repository.engine) as session:
         manifest = session.scalar(select(ControlBackupManifest))
-        assert control_revision(session.connection()) == r0002_runtime.revision
+        assert control_revision(session.connection()) == _HEAD
     assert manifest is not None
     assert manifest.status == "complete"
 

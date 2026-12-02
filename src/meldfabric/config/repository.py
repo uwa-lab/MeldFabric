@@ -35,6 +35,7 @@ from meldfabric.config.schema import (
     ControlSecretVersion,
     ControlWorkspace,
 )
+from meldfabric.config.sql_types import configure_control_timezone
 from meldfabric.config.types import (
     ConfigSnapshot,
     EncryptedSecretWrite,
@@ -155,6 +156,7 @@ class ConfigRepository:
             options["connect_args"] = connect_args
         try:
             self.engine = create_engine(self.database.sync_url, **options)
+            configure_control_timezone(self.engine)
             self._configure_engine(self.engine)
         except (SQLAlchemyError, OSError, ImportError) as exc:
             raise ControlDatabaseUnavailableError(
