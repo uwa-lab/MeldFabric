@@ -28,16 +28,6 @@ class ControlBase(DeclarativeBase):
     pass
 
 
-class ControlSchemaMigration(ControlBase):
-    __tablename__ = "meldfabric_control_schema_migrations"
-
-    module: Mapped[str] = mapped_column(String(128), primary_key=True)
-    version: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(128))
-    checksum: Mapped[str] = mapped_column(String(64))
-    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 class ControlWorkspace(ControlBase):
     __tablename__ = "meldfabric_control_workspaces"
 

@@ -12,24 +12,28 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import MetaData, create_engine, delete, inspect, select
-from sqlalchemy.engine import Engine
+from sqlalchemy import Table, create_engine, delete, func, inspect, select, text
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from meldfabric.config.database import ControlDatabaseSpec
-from meldfabric.config.schema import ControlBackupManifest
+from meldfabric.config.schema import (
+    ControlBackupManifest,
+    ControlConfigGeneration,
+    ControlWorkspace,
+)
 from meldfabric.errors import ConfigurationError, ControlDatabaseUnavailableError
+from meldfabric.migrations.control import (
+    control_metadata,
+    control_revision,
+    migration_transaction,
+    upgrade_locked_schema,
+)
 
-_REQUIRED_TABLES = {
-    "meldfabric_control_workspaces",
-    "meldfabric_control_admin_credentials",
-    "meldfabric_control_config_generations",
-    "meldfabric_control_http_startup_settings",
-    "meldfabric_control_schema_migrations",
-}
 _EPHEMERAL_TABLES = {
     "meldfabric_runtime_instances",
     "meldfabric_thread_leases",
+    ControlBackupManifest.__tablename__,
 }
 
 
@@ -63,17 +67,74 @@ def _row_hash(rows: dict[str, list[dict[str, Any]]]) -> str:
     digest = hashlib.sha256()
     for table_name in sorted(rows):
         digest.update(table_name.encode("utf-8"))
-        for row in rows[table_name]:
-            payload = {key: _json_value(value) for key, value in sorted(row.items())}
-            digest.update(
-                json.dumps(
-                    payload,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            )
+        payloads = (
+            json.dumps(
+                {key: _json_value(value) for key, value in row.items()},
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+            for row in rows[table_name]
+        )
+        for payload in sorted(payloads):
+            digest.update(payload)
     return digest.hexdigest()
+
+
+def _read_rows(
+    connection: Connection, tables: list[Table], *, skip_ephemeral: bool = False
+) -> dict[str, list[dict[str, Any]]]:
+    return {
+        table.name: (
+            []
+            if skip_ephemeral and table.name in _EPHEMERAL_TABLES
+            else [dict(row._mapping) for row in connection.execute(select(table))]
+        )
+        for table in tables
+    }
+
+
+def _validate_target(
+    connection: Connection, tables: list[Table], workspace_id: str, *, overwrite: bool
+) -> bool:
+    names = set(inspect(connection).get_table_names())
+    present = [table for table in tables if table.name in names]
+    if not present:
+        return False
+    workspace = next(table for table in tables if table.name == ControlWorkspace.__tablename__)
+    identities = list(connection.scalars(select(workspace.c.id))) if workspace.name in names else []
+    if not identities:
+        if any(connection.scalar(select(1).select_from(table).limit(1)) for table in present):
+            raise ConfigurationError("backup target contains incomplete MeldFabric control data")
+        return False
+    if identities != [workspace_id]:
+        raise ConfigurationError("backup target belongs to another MeldFabric workspace")
+    if not overwrite:
+        raise ConfigurationError(
+            "backup target already contains this workspace; explicit overwrite is required"
+        )
+    return True
+
+
+def _advance_postgresql_sequences(connection: Connection, tables: list[Table]) -> None:
+    if connection.dialect.name != "postgresql":
+        return
+    for table in tables:
+        column = table.autoincrement_column
+        if column is None:
+            continue
+        largest = connection.scalar(select(func.max(column)))
+        if largest is None:
+            continue
+        connection.execute(
+            text(
+                "SELECT setval(sequence_id, "
+                "GREATEST(:largest, pg_sequence_last_value(sequence_id))) "
+                "FROM (SELECT CAST(pg_get_serial_sequence(:table_name, :column_name) "
+                "AS regclass) AS sequence_id) AS owned_sequence WHERE sequence_id IS NOT NULL"
+            ),
+            {"largest": largest, "table_name": table.name, "column_name": column.name},
+        )
 
 
 def _engine(spec: ControlDatabaseSpec) -> Engine:
@@ -128,106 +189,50 @@ class ControlBackupService:
         *,
         overwrite: bool,
     ) -> ControlBackupResult:
-        source_names = {
-            name
-            for name in inspect(self.source).get_table_names()
-            if name.startswith("meldfabric_")
-        }
-        missing = _REQUIRED_TABLES - source_names
-        if missing:
-            raise ConfigurationError(
-                "active control database is incomplete",
-                details={"missing_tables": sorted(missing)},
-            )
-        source_meta = MetaData()
-        source_meta.reflect(bind=self.source, only=sorted(source_names))
-        rows: dict[str, list[dict[str, Any]]] = {}
+        tables = [table for metadata in control_metadata() for table in metadata.sorted_tables]
         with self.source.connect() as source_connection:
-            if self.source.dialect.name in {"postgresql", "mysql"}:
+            if source_connection.dialect.name == "sqlite":
+                source_connection.exec_driver_sql("BEGIN")
+            else:
                 source_connection = source_connection.execution_options(
                     isolation_level="REPEATABLE READ"
                 )
-            transaction = source_connection.begin()
-            try:
-                for table in source_meta.sorted_tables:
-                    rows[table.name] = (
-                        []
-                        if table.name in _EPHEMERAL_TABLES
-                        else [
-                            dict(row._mapping)
-                            for row in source_connection.execute(select(table)).all()
-                        ]
-                    )
-                transaction.commit()
-            except Exception:
-                transaction.rollback()
-                raise
+            source_revision = control_revision(source_connection)
+            rows = _read_rows(source_connection, tables, skip_ephemeral=True)
 
-        workspace_rows = rows["meldfabric_control_workspaces"]
+        workspace_rows = rows[ControlWorkspace.__tablename__]
         if len(workspace_rows) != 1:
             raise ConfigurationError("source control database must contain one workspace")
         workspace = workspace_rows[0]
         workspace_id = str(workspace["id"])
         latest_generation = max(
             int(row["generation"])
-            for row in rows["meldfabric_control_config_generations"]
+            for row in rows[ControlConfigGeneration.__tablename__]
             if str(row["workspace_id"]) == workspace_id
         )
-        target_names = set(inspect(target).get_table_names())
-        target_meldfabric_names = {name for name in target_names if name.startswith("meldfabric_")}
-        if target_meldfabric_names:
-            if not _REQUIRED_TABLES.issubset(target_meldfabric_names):
-                raise ConfigurationError(
-                    "backup target contains incomplete MeldFabric control data",
-                    details={"target": target_spec.display},
-                )
-            target_meta = MetaData()
-            target_meta.reflect(bind=target, only=["meldfabric_control_workspaces"])
-            target_workspace = target_meta.tables["meldfabric_control_workspaces"]
-            with target.connect() as connection:
-                identities = list(connection.scalars(select(target_workspace.c.id)).all())
-            if identities != [workspace_id]:
-                raise ConfigurationError(
-                    "backup target belongs to another MeldFabric workspace",
-                    details={"target": target_spec.display},
-                )
-            if not overwrite:
-                raise ConfigurationError(
-                    "backup target already contains this workspace; explicit overwrite is required"
-                )
-
-        source_meta.create_all(target, checkfirst=True)
-        with target.begin() as target_connection:
-            if target_meldfabric_names:
-                for table in reversed(source_meta.sorted_tables):
+        expected_hash = _row_hash(rows)
+        counts = {name: len(values) for name, values in rows.items()}
+        backup_id = f"backup_{uuid.uuid4().hex}"
+        manifest = next(
+            table for table in tables if table.name == ControlBackupManifest.__tablename__
+        )
+        with target.connect() as target_connection, migration_transaction(target_connection):
+            replace = _validate_target(target_connection, tables, workspace_id, overwrite=overwrite)
+            if upgrade_locked_schema(target_connection) != source_revision:
+                raise ConfigurationError("backup target revision differs from the source")
+            if replace:
+                for table in reversed(tables):
                     target_connection.execute(delete(table))
-            for table in source_meta.sorted_tables:
+            for table in tables:
                 values = rows[table.name]
                 if values:
                     target_connection.execute(table.insert(), values)
-
-        copied: dict[str, list[dict[str, Any]]] = {}
-        with target.connect() as target_connection:
-            for table in source_meta.sorted_tables:
-                copied[table.name] = [
-                    dict(row._mapping) for row in target_connection.execute(select(table)).all()
-                ]
-        expected_hash = _row_hash(rows)
-        actual_hash = _row_hash(copied)
-        counts = {name: len(values) for name, values in rows.items()}
-        if counts != {name: len(values) for name, values in copied.items()} or (
-            actual_hash != expected_hash
-        ):
-            raise ConfigurationError("backup verification failed")
-
-        backup_id = f"backup_{uuid.uuid4().hex}"
-        manifest = source_meta.tables.get(ControlBackupManifest.__tablename__)
-        if manifest is None:
-            raise ConfigurationError("backup manifest table is missing")
-        with target.begin() as target_connection:
-            target_connection.execute(
-                delete(manifest).where(manifest.c.workspace_id == workspace_id)
-            )
+            copied = _read_rows(target_connection, tables)
+            if counts != {name: len(values) for name, values in copied.items()} or (
+                _row_hash(copied) != expected_hash
+            ):
+                raise ConfigurationError("backup verification failed")
+            _advance_postgresql_sequences(target_connection, tables)
             target_connection.execute(
                 manifest.insert(),
                 {

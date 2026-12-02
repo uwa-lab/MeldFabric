@@ -5,26 +5,29 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.models import ModelProvider
-from meldfabric.config.schema import ControlBackupManifest, ControlSchemaMigration
+from meldfabric.config.schema import ControlBackupManifest
 from meldfabric.errors import ConfigurationError
+from meldfabric.migrations.control import VERSION_TABLE, control_revision
+from meldfabric.migrations.versions import r0002_runtime
 from meldfabric.security.crypto import SecretDecryptionError
 from tests.support.workspace import prepare_test_kit
 
 
-def test_control_schema_records_packaged_module_migration(tmp_path: Path) -> None:
+def test_startup_applies_control_schema_before_the_http_lifespan(tmp_path: Path) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="known-admin")
 
-    with Session(kit.repository.engine) as session:
-        migration = session.get(ControlSchemaMigration, ("core", 1))
-
-    assert migration is not None
-    assert migration.name == "initial-control-schema"
-    assert len(migration.checksum) == 64
+    with kit.repository.engine.connect() as connection:
+        assert control_revision(connection) == r0002_runtime.revision
+        names = set(inspect(connection).get_table_names())
+        assert {VERSION_TABLE, "meldfabric_agent_runs", "meldfabric_secret_records"} <= names
+        assert {"meldfabric_control_schema_migrations", "meldfabric_schema_migrations"}.isdisjoint(
+            names
+        )
 
 
 @pytest.mark.asyncio
@@ -63,6 +66,7 @@ async def test_full_control_backup_is_verified_and_bootable(tmp_path: Path) -> N
     assert startup.values.port == 9002
     with Session(restored.repository.engine) as session:
         manifest = session.scalar(select(ControlBackupManifest))
+        assert control_revision(session.connection()) == r0002_runtime.revision
     assert manifest is not None
     assert manifest.status == "complete"
 

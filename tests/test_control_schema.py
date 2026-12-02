@@ -109,6 +109,20 @@ def test_upgrade_rejects_unknown_legacy_structure(tmp_path) -> None:
     engine.dispose()
 
 
+def test_upgrade_rejects_revision_from_an_unknown_package(tmp_path) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'future.db'}")
+    with engine.begin() as connection:
+        command.upgrade(migration_config(connection), r0002_runtime.revision)
+        connection.execute(text(f"UPDATE {VERSION_TABLE} SET version_num = 'future_revision'"))
+    with engine.connect() as connection:
+        with pytest.raises(ControlDatabaseCorruptError, match="packaged Alembic history"):
+            upgrade_control_schema(connection)
+        assert connection.scalar(text(f"SELECT version_num FROM {VERSION_TABLE}")) == (
+            "future_revision"
+        )
+    engine.dispose()
+
+
 def test_upgrade_serializes_competing_connections(tmp_path) -> None:
     engine = create_engine(f"sqlite:///{tmp_path / 'shared.db'}")
 

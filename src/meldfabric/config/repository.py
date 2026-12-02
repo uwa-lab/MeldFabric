@@ -28,12 +28,10 @@ from meldfabric.config.http_startup import HTTPStartupSettings, StoredHTTPStartu
 from meldfabric.config.models import WorkspaceConfig
 from meldfabric.config.schema import (
     ControlAdminCredential,
-    ControlBase,
     ControlConfigGeneration,
     ControlConfigSnapshot,
     ControlGenerationSecretRef,
     ControlHTTPStartupSettings,
-    ControlSchemaMigration,
     ControlSecretVersion,
     ControlWorkspace,
 )
@@ -50,14 +48,13 @@ from meldfabric.errors import (
     ControlDatabaseUnavailableError,
     HTTPStartupSettingsConflictError,
 )
+from meldfabric.migrations.control import upgrade_control_schema
 from meldfabric.security import hash_inbound_key, verify_inbound_key
 from meldfabric.storage.schema import SecretRecord
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_ADMIN_KEY_ENV = "MELDFABRIC_ADMIN_KEY"
-CONTROL_SCHEMA_VERSION = 1
-_CORE_MIGRATION_CHECKSUM = hashlib.sha256(b"meldfabric-control-core-v1").hexdigest()
 
 
 def generate_admin_key() -> str:
@@ -205,28 +202,6 @@ class ConfigRepository:
             finally:
                 cursor.close()
 
-    def _bootstrap_schema(self) -> None:
-        with self._write_connection() as connection, Session(bind=connection) as session:
-            # Schema creation must participate in the same database-native lock as all
-            # later migrations. Several Pods can construct AgentKit against one empty
-            # control database at exactly the same time.
-            ControlBase.metadata.create_all(connection)
-            row = session.get(ControlSchemaMigration, ("core", CONTROL_SCHEMA_VERSION))
-            if row is None:
-                session.add(
-                    ControlSchemaMigration(
-                        module="core",
-                        version=CONTROL_SCHEMA_VERSION,
-                        name="initial-control-schema",
-                        checksum=_CORE_MIGRATION_CHECKSUM,
-                    )
-                )
-                session.flush()
-            elif row.checksum != _CORE_MIGRATION_CHECKSUM:
-                raise ControlDatabaseCorruptError(
-                    "control database schema checksum does not match this package"
-                )
-
     @contextmanager
     def _write_connection(self) -> Iterator[Connection]:
         """Acquire a database-native serialized write transaction."""
@@ -272,7 +247,8 @@ class ConfigRepository:
     def initialize(self) -> LoadedWorkspace:
         """Prepare the schema and initialize the workspace without HTTP credentials."""
         try:
-            self._bootstrap_schema()
+            with self.engine.connect() as connection:
+                upgrade_control_schema(connection)
             with self._write_connection() as connection, Session(bind=connection) as session:
                 workspace = session.execute(select(ControlWorkspace)).scalar_one_or_none()
                 config = (

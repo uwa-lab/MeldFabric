@@ -19,7 +19,6 @@ from meldfabric.errors import (
     ThreadBusyError,
 )
 from meldfabric.storage.database import AsyncDatabase
-from meldfabric.storage.migrations import SystemSchemaMigrator
 from meldfabric.storage.schema import (
     A2ATaskRecord,
     AgentRunRecord,
@@ -45,11 +44,6 @@ from meldfabric.storage.types import (
 class SystemRepository:
     def __init__(self, database: AsyncDatabase) -> None:
         self.database = database
-        self.schema_version = 0
-
-    async def initialize(self) -> None:
-        self.schema_version = await SystemSchemaMigrator(self.database.engine).migrate()
-        await self.cleanup_expired_runtime_state()
 
     @staticmethod
     def thread_lease_id(

@@ -27,15 +27,6 @@ class Base(DeclarativeBase):
     pass
 
 
-class SchemaMigrationRecord(Base):
-    __tablename__ = "meldfabric_schema_migrations"
-
-    version: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(128), unique=True)
-    checksum: Mapped[str] = mapped_column(String(64))
-    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
 class SecretRecord(Base):
     __tablename__ = "meldfabric_secret_records"
 

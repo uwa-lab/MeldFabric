@@ -10,11 +10,16 @@ from pathlib import Path
 from sqlalchemy import text
 
 from meldfabric.config.models import DatabaseConnection
+from meldfabric.migrations.control import upgrade_control_schema
 from meldfabric.storage.database import AsyncDatabase
-from meldfabric.storage.system import SystemRepository
 
 
 def worker(directory: str, barrier) -> None:
+    async def initialize(database: AsyncDatabase) -> None:
+        async with database.engine.connect() as connection:
+            await connection.run_sync(upgrade_control_schema)
+            assert await connection.scalar(text("PRAGMA journal_mode")) == "wal"
+
     async def run():
         for index in range(12):
             await asyncio.to_thread(barrier.wait, 30)
@@ -31,10 +36,7 @@ def worker(directory: str, barrier) -> None:
                 for _ in range(3)
             ]
             try:
-                await asyncio.gather(*(SystemRepository(db).initialize() for db in databases))
-                for database in databases:
-                    async with database.engine.connect() as connection:
-                        assert await connection.scalar(text("PRAGMA journal_mode")) == "wal"
+                await asyncio.gather(*(initialize(database) for database in databases))
             finally:
                 await asyncio.gather(*(database.close() for database in databases))
 

@@ -107,19 +107,24 @@ def migration_transaction(connection: Connection) -> Iterator[None]:
 
 def upgrade_control_schema(connection: Connection) -> str:
     with migration_transaction(connection):
-        config = migration_config(connection)
-        if not _current_revisions(connection):
-            baseline = _legacy_baseline(connection)
-            if baseline is not None:
-                command.stamp(config, baseline)
-        try:
-            command.upgrade(config, "head")
-            return control_revision(connection)
-        except CommandError as exc:
-            raise ControlDatabaseCorruptError(
-                "cannot upgrade the control database with the packaged Alembic history",
-                details={"current_revisions": list(_current_revisions(connection))},
-            ) from exc
+        return upgrade_locked_schema(connection)
+
+
+def upgrade_locked_schema(connection: Connection) -> str:
+    """Upgrade while the caller holds the database migration lock."""
+    config = migration_config(connection)
+    if not _current_revisions(connection):
+        baseline = _legacy_baseline(connection)
+        if baseline is not None:
+            command.stamp(config, baseline)
+    try:
+        command.upgrade(config, "head")
+        return control_revision(connection)
+    except CommandError as exc:
+        raise ControlDatabaseCorruptError(
+            "cannot upgrade the control database with the packaged Alembic history",
+            details={"current_revisions": list(_current_revisions(connection))},
+        ) from exc
 
 
 def _legacy_baseline(connection: Connection) -> str | None:
