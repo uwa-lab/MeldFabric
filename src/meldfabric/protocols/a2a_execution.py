@@ -57,6 +57,11 @@ class RuntimeA2AExecutor(AgentExecutor):
         self.agent_kit = agent_kit
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        revision = a2a_access.get().snapshot.revision
+        with self.agent_kit.snapshots.pin(revision):
+            await self._execute(context, event_queue)
+
+    async def _execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         message = context.message
         if message is None or not message.parts:
             raise ServerError(InvalidParamsError(message="A2A message contains no content parts"))
@@ -70,7 +75,9 @@ class RuntimeA2AExecutor(AgentExecutor):
             raise ServerError(InvalidParamsError(message="Interrupt responses require a taskId"))
         identity = {"endpoint_id": access.endpoint.id, "user_id": thread_id, "thread_id": thread_id}
         try:
-            revision = await runtime.revision_for_stream(**identity, resume=entries is not None)
+            revision = await runtime.revision_for_stream(
+                **identity, resume=entries is not None, admitted_revision=access.snapshot.revision
+            )
         except RunConflictError as exc:
             raise ServerError(InvalidParamsError(message=str(exc))) from exc
 

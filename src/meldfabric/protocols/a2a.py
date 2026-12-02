@@ -44,11 +44,10 @@ from meldfabric.protocols.a2a_execution import (
     a2a_conversation,
     run_metadata,
 )
-from meldfabric.protocols.access import a2a_access, authorize_published_endpoint
+from meldfabric.protocols.access import PublishedAccess, a2a_access, authorize_published_endpoint
 
 if TYPE_CHECKING:
     from meldfabric.app import AgentKit
-    from meldfabric.config.models import PublishedEndpoint
     from meldfabric.storage import SystemRepository
 
 A2A_VERSION = "0.3.0"
@@ -77,9 +76,7 @@ class MeldFabricTaskStore(TaskStore):
             context_id=task.context_id,
             thread_id=thread_id,
             run_id=str(metadata.get("runId") or task.id),
-            config_generation=int(
-                metadata.get("configGeneration") or self.agent_kit.snapshots.current.revision
-            ),
+            config_generation=int(metadata.get("configGeneration") or access.snapshot.revision),
             state=task.status.state.value,
             task=task.model_dump(mode="json", by_alias=True, exclude_none=True),
             owner_instance_id=(
@@ -265,9 +262,9 @@ class NativeA2AGateway:
             http_handler=MeldFabricRequestHandler(agent_kit),
         ).build(docs_url=None, redoc_url=None, openapi_url=None)
 
-    def agent_card(self, endpoint: PublishedEndpoint, *, url: str) -> AgentCard:
+    def agent_card(self, access: PublishedAccess, *, url: str) -> AgentCard:
         agent = next(
-            item for item in self.agent_kit.runtime_config.agents if item.id == endpoint.target_ref
+            item for item in access.snapshot.config.agents if item.id == access.endpoint.target_ref
         )
         name = agent.display_name or agent.name
         description = agent.description or name
@@ -325,7 +322,7 @@ class NativeA2AGateway:
             return
         if is_card:
             url = str(request.url.replace(path=f"{root}/{endpoint_id}", query=""))
-            card = self.agent_card(access.endpoint, url=url)
+            card = self.agent_card(access, url=url)
             await JSONResponse(
                 card.model_dump(mode="json", by_alias=True, exclude_none=True),
                 headers={"Cache-Control": "private", "Vary": "Authorization"},

@@ -405,7 +405,7 @@ class StrandsCompiledExecutable:
         )
         prompt = self._prompt(instance.primary, runtime_input)
         if not isinstance(instance.root, Agent):
-            prompt = self._multiagent_input(prompt)
+            prompt = self._multiagent_input(prompt, run_id=run_id)
         invocation_state = {
             "meldfabric_internal_thread_id": thread_id,
             "meldfabric_user_id": user_id,
@@ -572,13 +572,22 @@ class StrandsCompiledExecutable:
             )
         return normalized
 
-    @staticmethod
-    def _multiagent_input(prompt: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _multiagent_input(
+        self, prompt: list[dict[str, Any]], *, run_id: str | None
+    ) -> list[dict[str, Any]]:
         if all("interruptResponse" in item for item in prompt):
             return prompt
         latest = next((item for item in reversed(prompt) if item.get("role") == "user"), None)
         if latest is None or not latest.get("content"):
             raise AgentRunError("a multi-Agent execution requires a new user message")
+        if len(prompt) > 1:
+            logger.warning(
+                "%s %s discarded %d messages in run %s. Only the last user message is used",
+                self.blueprint.kind,
+                self.blueprint.executable_id,
+                len(prompt) - 1,
+                run_id,
+            )
         return latest["content"]
 
     def _content_blocks(self, content: Any) -> list[dict[str, Any]]:

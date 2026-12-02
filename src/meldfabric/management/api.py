@@ -79,7 +79,7 @@ from meldfabric.management.schemas import (
 from meldfabric.management.web import admin_asset, admin_html
 from meldfabric.models.probe import probe_model
 from meldfabric.protocols.a2a import NativeA2AGateway
-from meldfabric.protocols.access import authorize_published_endpoint
+from meldfabric.protocols.access import PublishedSnapshotMiddleware, authorize_published_endpoint
 from meldfabric.protocols.ag_ui import (
     AGUIRunInput,
     encode_sse,
@@ -140,6 +140,7 @@ def create_management_app(
         description="Strands-native Agent runtime and control plane",
         lifespan=lifespan,
     )
+    app.add_middleware(PublishedSnapshotMiddleware, agent_kit=agent_kit)
 
     @app.middleware("http")
     async def route_management_prefix(request: Request, call_next):
@@ -1611,6 +1612,7 @@ def create_management_app(
             user_id=identity.user_id,
             thread_id=payload.thread_id,
             identity=identity,
+            revision=access.snapshot.revision,
         )
         return {
             "run_id": run_id,
@@ -1667,6 +1669,7 @@ def create_management_app(
             user_id=identity.user_id,
             thread_id=payload.thread_id,
             resume=resume is not None,
+            admitted_revision=access.snapshot.revision,
         )
         stream = agent_kit.agent_runtime.stream(
             endpoint.id,
@@ -1737,7 +1740,7 @@ def create_management_app(
             agent_kit, authorization, scope="discover", protocol="a2a"
         )
         card = a2a_gateway.agent_card(
-            access.endpoint, url=f"{str(request.base_url).rstrip('/')}/a2a/{access.endpoint.id}"
+            access, url=f"{str(request.base_url).rstrip('/')}/a2a/{access.endpoint.id}"
         ).model_dump(mode="json", by_alias=True, exclude_none=True)
         canonical = json.dumps(card, sort_keys=True, separators=(",", ":"))
         etag = f'"{hashlib.sha256(canonical.encode()).hexdigest()}"'

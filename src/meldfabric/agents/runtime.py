@@ -202,6 +202,8 @@ class AgentRuntimeManager:
                     logger.exception("Failed to flush inbound key usage")
             try:
                 await repository.cleanup_expired_runtime_state()
+                async with self.agent_kit._async_patch_lock:
+                    await self.aprune()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -273,8 +275,10 @@ class AgentRuntimeManager:
         user_id: str,
         thread_id: str,
         identity: UserIdentity | None = None,
+        revision: int | None = None,
     ) -> tuple[dict[str, Any], int, str]:
-        revision = self.agent_kit.snapshots.current.revision
+        if revision is None:
+            revision = self.agent_kit.snapshots.current.revision
         run_id = f"run_{uuid.uuid4().hex}"
         latest_result: dict[str, Any] = {}
         from meldfabric.agents.native_compiler import NativeExecutionResult
@@ -598,6 +602,7 @@ class AgentRuntimeManager:
         user_id: str,
         thread_id: str,
         resume: bool,
+        admitted_revision: int | None = None,
     ) -> int:
         pause_key = (endpoint_id, user_id, thread_id)
         async with self._run_locks.hold(pause_key):
@@ -608,6 +613,29 @@ class AgentRuntimeManager:
                         "cannot resume a thread without an interrupted run",
                         details={"endpoint_id": endpoint_id, "thread_id": thread_id},
                     )
+                if admitted_revision is not None:
+                    current, previous = (
+                        next(
+                            (
+                                item
+                                for item in self.agent_kit.snapshots.snapshot(
+                                    revision
+                                ).config.endpoints
+                                if item.id == endpoint_id
+                            ),
+                            None,
+                        )
+                        for revision in (admitted_revision, paused.revision)
+                    )
+                    if (
+                        current is None
+                        or previous is None
+                        or (current.target_type, current.target_ref)
+                        != (previous.target_type, previous.target_ref)
+                    ):
+                        raise RunConflictError(
+                            "the published endpoint target changed during the run"
+                        )
                 return paused.revision
             if paused is not None:
                 raise RunConflictError(
@@ -618,7 +646,7 @@ class AgentRuntimeManager:
                         "paused_run_id": paused.run_id,
                     },
                 )
-            return self.agent_kit.snapshots.current.revision
+            return admitted_revision or self.agent_kit.snapshots.current.revision
 
     async def interrupted_run_id(
         self,
