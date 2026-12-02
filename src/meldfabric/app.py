@@ -233,7 +233,9 @@ class AgentKit:
         """Refresh the saved draft without modifying the runtime snapshot."""
         async with self._async_patch_lock:
             state = await asyncio.to_thread(self.repository.generation_state)
-            if state.latest_generation != self._loaded.config.config_generation:
+            if self._draft_error is not None or (
+                state.latest_generation != self._loaded.config.config_generation
+            ):
                 try:
                     loaded = await asyncio.to_thread(self.config_store.load)
                     self._publish_latest(loaded)
@@ -255,24 +257,27 @@ class AgentKit:
                 if state.active_generation == self.snapshots.current.revision:
                     self._last_reload_error = None
                     return state
-                active_config = await asyncio.to_thread(
-                    self.repository.load_generation,
-                    state.workspace_id,
-                    state.active_generation,
-                )
-                active_raw = LoadedWorkspace(
-                    config=active_config,
-                    state_dir=self.repository.state_dir,
-                    database=self.repository.database,
-                )
-                active, active_report = self._reconcile_loaded(active_raw)
-                await self._prepare_runtime(active.config)
-                confirmed = await asyncio.to_thread(self.repository.generation_state)
-                if confirmed.active_generation != state.active_generation:
-                    continue
-                await self._activate_runtime(active)
+                try:
+                    active_config = await asyncio.to_thread(
+                        self.repository.load_generation,
+                        state.workspace_id,
+                        state.active_generation,
+                    )
+                    active_raw = LoadedWorkspace(
+                        config=active_config,
+                        state_dir=self.repository.state_dir,
+                        database=self.repository.database,
+                    )
+                    active, active_report = self._reconcile_loaded(active_raw)
+                    await self._prepare_runtime(active.config)
+                    confirmed = await asyncio.to_thread(self.repository.generation_state)
+                    if confirmed.active_generation != state.active_generation:
+                        continue
+                    await self._activate_runtime(active)
+                except Exception as exc:
+                    self._last_reload_error = exc
+                    raise
                 self._active_reconciliation = active_report
-                self._last_reload_error = None
                 return confirmed
             raise ConfigurationConflictError(
                 "active configuration kept changing while this instance prepared it",
@@ -346,25 +351,65 @@ class AgentKit:
         async with self._async_patch_lock:
             self._assert_catalog_digest(expected_catalog_digest)
             await self._assert_cluster_catalog_consistency()
-            latest_raw = await asyncio.to_thread(self.config_store.load)
-            if latest_raw.config.config_generation != expected_generation:
-                raise ConfigurationConflictError(
-                    "configuration changed before it was applied",
-                    details={
-                        "expected_generation": expected_generation,
-                        "current_generation": latest_raw.config.config_generation,
-                    },
+            state = await asyncio.to_thread(self.repository.generation_state)
+            already_applied = state.active_generation == expected_generation
+            if already_applied:
+                raw = await asyncio.to_thread(
+                    self.repository.load_generation, state.workspace_id, expected_generation
                 )
-            latest, _report = self._reconcile_loaded(latest_raw)
-            await self._prepare_runtime(latest.config)
-            activated_raw = await asyncio.to_thread(
-                self.repository.activate_latest,
-                expected_generation=expected_generation,
+                candidate = LoadedWorkspace(
+                    raw, self.repository.state_dir, self.repository.database
+                )
+            else:
+                candidate = await asyncio.to_thread(self.config_store.load)
+                if candidate.config.config_generation != expected_generation:
+                    raise ConfigurationConflictError(
+                        "configuration changed before it was applied",
+                        details={
+                            "expected_generation": expected_generation,
+                            "current_generation": candidate.config.config_generation,
+                        },
+                    )
+            prepared, report = self._reconcile_loaded(candidate)
+            if not already_applied:
+                await self._prepare_runtime(prepared.config)
+            await asyncio.to_thread(
+                self.repository.activate_latest, expected_generation=expected_generation
             )
-            activated, self._active_reconciliation = self._reconcile_loaded(activated_raw)
-            self._publish_latest(latest_raw)
-            await self._activate_runtime(activated)
-            return activated
+            try:
+                if prepared.config.config_generation > self.snapshots.current.revision:
+                    if already_applied:
+                        await self._prepare_runtime(prepared.config)
+                    await self._activate_runtime(prepared)
+                self._active_reconciliation = report
+            except Exception as exc:
+                self._last_reload_error = exc
+                logger.exception("Published configuration could not be loaded by this process")
+            return prepared
+
+    async def arebuild_draft(
+        self, *, expected_generation: int, expected_catalog_digest: str
+    ) -> LoadedWorkspace:
+        """Replace an unreadable draft with a new copy of the published configuration."""
+        async with self._async_patch_lock:
+            self._assert_catalog_digest(expected_catalog_digest)
+            await self._assert_cluster_catalog_consistency()
+            state = await asyncio.to_thread(self.repository.generation_state)
+            active = await asyncio.to_thread(
+                self.repository.load_generation, state.workspace_id, state.active_generation
+            )
+            candidate = self._reconcile_candidate(active)
+            self._validate_structured_config(candidate)
+            loaded = await asyncio.to_thread(
+                self.repository.save,
+                candidate,
+                expected_generation=expected_generation,
+                expected_active_generation=state.active_generation,
+                secret_source_generation=state.active_generation,
+                reason="rebuild-draft",
+            )
+            self._publish_latest(loaded)
+            return self._loaded
 
     async def acreate_config_snapshot(
         self,
@@ -509,18 +554,16 @@ class AgentKit:
         if revision != self.snapshots.current.revision:
             if revision < self.snapshots.current.revision:
                 raise RuntimeError("runtime generation cannot move backwards")
+            next_snapshot = RuntimeSnapshot.compile(loaded.config)
             self.tool_registry.capture(revision)
-            self.snapshots.publish(RuntimeSnapshot.compile(loaded.config))
-        self.agent_runtime.prune()
-        await self.mcp.prune(set(self.snapshots.active_revisions()))
-        self.remote_agents.prune(set(self.snapshots.active_revisions()))
-        self.tool_registry.prune(set(self.snapshots.active_revisions()))
-        self.storage.activate(revision)
-        self.persistence.activate(revision)
-        active = set(self.snapshots.active_revisions())
-        await self.storage.prune(active)
-        await self.persistence.prune(active)
+            self.storage.activate(revision)
+            self.persistence.activate(revision)
+            self.snapshots.publish(next_snapshot)
         self._last_reload_error = None
+        try:
+            await self.agent_runtime.aprune()
+        except Exception:
+            logger.exception("Could not release resources from retired configurations")
 
     def create_app(
         self,

@@ -134,6 +134,64 @@ def test_workspace_and_http_credentials_have_independent_lifecycles(tmp_path: Pa
         assert response.json()["workspace"]["id"] == active.config.workspace.id
 
 
+def test_rebuild_unreadable_draft_from_management(tmp_path: Path) -> None:
+    kit = AgentKit(state_dir=tmp_path)
+    headers = {"Authorization": "Bearer from-http"}
+    with TestClient(kit.create_app(admin_key="from-http")) as client:
+        active = kit.runtime_config
+        draft = kit.repository.save(active, expected_generation=active.config_generation)
+        with Session(kit.repository.engine) as session, session.begin():
+            generation = session.get(
+                ControlConfigGeneration, (active.workspace.id, draft.config.config_generation)
+            )
+            assert generation is not None
+            generation.fingerprint = "a" * 64
+
+        assert client.get("/admin/config", headers=headers).status_code == 422
+        assert client.get("/admin/config/snapshots", headers=headers).status_code == 200
+        assert client.get("/health/business").status_code == 200
+        status = client.get("/admin/runtime/config-status", headers=headers).json()
+        assert status["draft_error"]["code"] == "CONTROL_DATABASE_CORRUPT"
+        assert status["active_generation"] == active.config_generation
+        response = client.post(
+            "/admin/config/rebuild-draft",
+            headers=headers,
+            json={
+                "confirm": True,
+                "expected_generation": status["latest_generation"],
+                "expected_catalog_digest": status["code_catalog_digest"],
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["config_generation"] == draft.config.config_generation + 1
+        assert kit.runtime_config.config_generation == active.config_generation
+        assert client.get("/admin/config", headers=headers).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_publication_survives_local_installation_failure(tmp_path, monkeypatch):
+    kit = prepare_test_kit(state_dir=tmp_path)
+    draft = await kit.apatch_config({"workspace": {"name": "Released"}})
+    revision = draft.config.config_generation
+
+    async def fail_install(_loaded):
+        raise RuntimeError("local installation failed")
+
+    with monkeypatch.context() as failing_process:
+        failing_process.setattr(kit, "_activate_runtime", fail_install)
+        await kit.aapply_latest_config(expected_generation=revision)
+        assert kit.repository.generation_state().active_generation == revision
+        assert kit.runtime_config.config_generation < revision
+        assert not kit.accepts_new_runs
+
+    await kit.apatch_config({"workspace": {"name": "New draft"}})
+    await kit.aapply_latest_config(expected_generation=revision)
+    assert kit.runtime_config.config_generation == revision
+    assert kit.accepts_new_runs
+    await kit.storage.close()
+    await kit.persistence.close()
+
+
 @pytest.mark.asyncio
 async def test_patch_uses_latest_generation_and_preserves_history(tmp_path: Path) -> None:
     kit = prepare_test_kit(state_dir=tmp_path)

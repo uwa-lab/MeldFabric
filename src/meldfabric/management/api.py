@@ -387,6 +387,16 @@ def create_management_app(
         )
         return await configuration_status()
 
+    @app.post("/admin/config/rebuild-draft", dependencies=admin, tags=["configuration"])
+    async def rebuild_draft(payload: SnapshotRestoreRequest):
+        if not payload.confirm:
+            raise ConfigurationError("draft recovery requires explicit confirmation")
+        restored = await agent_kit.arebuild_draft(
+            expected_generation=payload.expected_generation,
+            expected_catalog_digest=payload.expected_catalog_digest,
+        )
+        return restored.config.model_dump(mode="json")
+
     @app.get("/admin/runtime/reconciliation", dependencies=admin, tags=["runtime"])
     def reconciliation_status():
         return {

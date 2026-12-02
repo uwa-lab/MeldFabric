@@ -187,8 +187,7 @@ class AgentRuntimeManager:
                 await self.agent_kit.asynchronize_configuration()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                self.agent_kit._last_reload_error = exc
+            except Exception:
                 logger.exception(
                     "Runtime instance %s failed to synchronize configuration",
                     self.instance_id,
@@ -1046,6 +1045,9 @@ class AgentRuntimeManager:
     async def aprune(self) -> None:
         self.prune()
         active = set(self.agent_kit.snapshots.active_revisions())
+        await self.agent_kit.mcp.prune(active)
+        self.agent_kit.remote_agents.prune(active)
+        self.agent_kit.tool_registry.prune(active)
         await self.agent_kit.storage.prune(active)
         await self.agent_kit.persistence.prune(active)
 
@@ -1055,4 +1057,5 @@ class AgentRuntimeManager:
             with self.agent_kit.snapshots.pin(revision) as snapshot:
                 yield snapshot
         finally:
-            await self.aprune()
+            async with self.agent_kit._async_patch_lock:
+                await self.aprune()

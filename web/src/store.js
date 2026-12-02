@@ -51,18 +51,26 @@ export function setEditorDirty(value) {
 export async function load(key = credentials.get()) {
   state.loading = true;
   try {
-    const [config, schema, features, configStatus, reconciliation, overview, tools] =
-      await Promise.all(
-        [
-          "/admin/config",
-          "/admin/config-schema",
-          "/admin/runtime/capabilities",
-          "/admin/runtime/config-status",
-          "/admin/runtime/reconciliation",
-          "/admin/overview",
-          "/admin/resources/tools",
-        ].map((path) => api(path, { key })),
-      );
+    const configStatus = await api("/admin/runtime/config-status", { key });
+    if (configStatus.draft_error) {
+      Object.assign(state, {
+        config: null,
+        configStatus,
+        reconciliation: null,
+        editorDirty: false,
+      });
+      return null;
+    }
+    const [config, schema, features, reconciliation, overview, tools] = await Promise.all(
+      [
+        "/admin/config",
+        "/admin/config-schema",
+        "/admin/runtime/capabilities",
+        "/admin/runtime/reconciliation",
+        "/admin/overview",
+        "/admin/resources/tools",
+      ].map((path) => api(path, { key })),
+    );
     Object.assign(state, {
       config,
       schema,

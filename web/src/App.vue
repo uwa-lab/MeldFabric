@@ -10,6 +10,7 @@ import MotionPresence from "./components/MotionPresence.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import ToastStack from "./components/ToastStack.vue";
 import ReconciliationDialog from "./components/ReconciliationDialog.vue";
+import DraftRecovery from "./components/DraftRecovery.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -100,7 +101,7 @@ function beforeUnload(event) {
 }
 
 function unauthorized() {
-  if (!state.config) return;
+  if (!state.config && !state.configStatus?.draft_error) return;
   logout();
   loginError.value = "管理员 Key 已失效，请重新登录。";
 }
@@ -147,6 +148,8 @@ onUnmounted(() => {
       <UiDescription>下次启动时按 management_enabled 参数重新设置。</UiDescription>
     </div>
   </section>
+
+  <DraftRecovery v-else-if="state.configStatus?.draft_error" @exit="exit" />
 
   <section v-else-if="!state.config" class="login-screen">
     <form class="login-card" @submit.prevent="login">

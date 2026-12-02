@@ -436,6 +436,7 @@ class ConfigRepository:
         candidate: WorkspaceConfig,
         *,
         expected_generation: int,
+        expected_active_generation: int | None = None,
         reason: str = "save",
         created_by: str | None = None,
         secret_source_generation: int | None = None,
@@ -445,6 +446,13 @@ class ConfigRepository:
             workspace = session.get(ControlWorkspace, candidate.workspace.id)
             if workspace is None:
                 raise ControlDatabaseCorruptError("active workspace record is missing")
+            if (
+                expected_active_generation is not None
+                and workspace.active_generation != expected_active_generation
+            ):
+                raise ConfigurationConflictError(
+                    "active configuration changed during draft recovery"
+                )
             latest_generation = self._latest_generation_number(session, workspace.id)
             if latest_generation != expected_generation:
                 raise ConfigurationConflictError(
@@ -533,6 +541,8 @@ class ConfigRepository:
             workspace = session.scalar(select(ControlWorkspace))
             if workspace is None:
                 raise ControlDatabaseCorruptError("workspace record is missing")
+            if workspace.active_generation == expected_generation:
+                return self._loaded_workspace(self._load_active(session, workspace))
             latest_generation = self._latest_generation_number(session, workspace.id)
             if latest_generation != expected_generation:
                 raise ConfigurationConflictError(
