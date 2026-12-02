@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from meldfabric import AgentKit
-from meldfabric.agents.native_compiler import NativeExecutionResult
+from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.identity import ClaimedIdentityResolver
 from tests.support.strands_model import ScriptedStrandsModel
 from tests.support.workspace import configure_strands_workspace, prepare_test_kit
@@ -91,6 +91,39 @@ def test_http_request_uses_the_snapshot_on_which_it_was_authorized(tmp_path) -> 
         assert first.status_code == 200, first.text
         assert first.json()["config_generation"] == original
         assert client.post("/api/invoke", json=payload, headers=headers).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_endpoints_share_compiled_targets_and_keep_separate_sessions(tmp_path) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
+    first = kit.runtime_config.endpoints[0].model_dump(mode="json")
+    alias = {**first, "id": "endpoint_alias", "name": "Alias"}
+    saved = await kit.apatch_config({"endpoints": [first, alias]})
+    revision = saved.config.config_generation
+    await kit.aapply_latest_config(expected_generation=revision)
+    async with kit._runtime_lifespan():
+        runtime = kit.agent_runtime
+        compiled = await runtime.compiled_endpoint(revision, first["id"])
+        assert await runtime.compiled_endpoint(revision, alias["id"]) is compiled
+        repository = await kit.storage.control_repository(kit.runtime_config)
+        internal_threads = set()
+        for endpoint in (first, alias):
+            await runtime.invoke(
+                endpoint["id"],
+                [{"role": "user", "content": "hello"}],
+                user_id="user-one",
+                thread_id="thread-one",
+            )
+            internal_thread = await repository.find_agent_session(
+                workspace_id=kit.runtime_config.workspace.id,
+                agent_id=endpoint["id"],
+                user_id="user-one",
+                external_thread_id="thread-one",
+            )
+            assert internal_thread is not None
+            internal_threads.add(internal_thread)
+        assert len(internal_threads) == 2
 
 
 @pytest.mark.asyncio

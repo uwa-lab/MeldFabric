@@ -16,6 +16,8 @@ from meldfabric.agents.concurrency import KeyedAsyncLock
 from meldfabric.agents.types import ActiveRun, NativeExecutionResult, PausedRun
 from meldfabric.domain.identity import identity_digest
 from meldfabric.errors import (
+    AgentDisabledError,
+    AgentNotFoundError,
     ConfigurationRevisionUnavailableError,
     OptionalDependencyError,
     RunAlreadyActiveError,
@@ -50,8 +52,8 @@ class AgentRuntimeManager:
     def __init__(self, agent_kit: AgentKit, *, config_dir: Path) -> None:
         self.agent_kit = agent_kit
         self.config_dir = config_dir
-        self._compiled: dict[tuple[int, str, int, int], StrandsCompiledExecutable] = {}
-        self._locks: dict[tuple[int, str, int, int], asyncio.Lock] = {}
+        self._compiled: dict[tuple[int, str, str, int, int], StrandsCompiledExecutable] = {}
+        self._locks: dict[tuple[int, str, str, int, int], asyncio.Lock] = {}
         self._active_runs: dict[tuple[str, str, str, str], ActiveRun] = {}
         self._paused_runs: dict[tuple[str, str, str], PausedRun] = {}
         # Runtime state is owned by a logical Agent thread.  A keyed lock keeps
@@ -214,6 +216,14 @@ class AgentRuntimeManager:
         revision: int,
         endpoint_id: str,
     ) -> StrandsCompiledExecutable:
+        snapshot = self.agent_kit.snapshots.snapshot(revision)
+        endpoint = next(
+            (item for item in snapshot.config.endpoints if item.id == endpoint_id), None
+        )
+        if endpoint is None:
+            raise AgentNotFoundError(f"published endpoint {endpoint_id!r} does not exist")
+        if not endpoint.enabled:
+            raise AgentDisabledError(f"published endpoint {endpoint_id!r} is disabled")
         registry = self.agent_kit.tool_registry
         tool_generation, definitions = registry.snapshot(
             revision,
@@ -221,7 +231,8 @@ class AgentRuntimeManager:
         )
         key = (
             revision,
-            endpoint_id,
+            endpoint.target_type,
+            endpoint.target_ref,
             self.agent_kit.registrations.generation,
             tool_generation,
         )
@@ -239,7 +250,6 @@ class AgentRuntimeManager:
                 raise OptionalDependencyError(
                     "Core dependencies are missing; reinstall meldfabric with dependencies"
                 ) from exc
-            snapshot = self.agent_kit.snapshots.snapshot(revision)
             storage = await self.agent_kit.storage.initialize_revision(
                 snapshot.config,
                 make_current=False,
@@ -259,7 +269,11 @@ class AgentRuntimeManager:
                 skill_manager=self.agent_kit.skills,
                 tool_definitions=definitions,
             )
-            compiled = await compiler.compile_endpoint(snapshot.config, endpoint_id)
+            compiled = await compiler.compile_target(
+                snapshot.config,
+                target_type=endpoint.target_type,
+                target_ref=endpoint.target_ref,
+            )
             self.agent_kit.features.require_agent(
                 snapshot.config,
                 compiled.primary_agent_id,

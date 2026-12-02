@@ -43,7 +43,7 @@ from meldfabric.config.models import (
     GraphOrchestration,
     HumanInTheLoopInterventionResource,
     ModelCapabilities,
-    PublishedEndpoint,
+    OrchestrationDefinition,
     RegisteredInterventionResource,
     RegisteredPluginResource,
     SwarmOrchestration,
@@ -53,8 +53,6 @@ from meldfabric.config.models import (
 )
 from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
-    AgentDisabledError,
-    AgentNotFoundError,
     AgentNotReadyError,
     AgentRunError,
     InterruptResumeError,
@@ -355,7 +353,6 @@ class ExecutableBlueprint:
 
 @dataclass(frozen=True, slots=True)
 class StrandsCompiledExecutable:
-    endpoint_id: str
     primary_agent_id: str
     config_generation: int
     blueprint: ExecutableBlueprint
@@ -400,7 +397,7 @@ class StrandsCompiledExecutable:
             thread_id=thread_id,
             trace_attributes=trace_attributes,
             identity=identity,
-            endpoint_id=endpoint_id or self.endpoint_id,
+            endpoint_id=endpoint_id,
             run_id=run_id,
         )
         prompt = self._prompt(instance.primary, runtime_input)
@@ -675,33 +672,44 @@ class NativeStrandsCompiler:
         self.tool_definitions = tool_definitions or {}
         self._agents: dict[str, AgentBlueprint] = {}
 
-    async def compile_endpoint(
+    async def compile_target(
         self,
         config: WorkspaceConfig,
-        endpoint_id: str,
+        *,
+        target_type: Literal["agent", "orchestration"],
+        target_ref: str,
     ) -> StrandsCompiledExecutable:
-        endpoint = next((item for item in config.endpoints if item.id == endpoint_id), None)
-        if endpoint is None:
-            raise AgentNotFoundError(f"published endpoint {endpoint_id!r} does not exist")
-        if not endpoint.enabled:
-            raise AgentDisabledError(f"published endpoint {endpoint_id!r} is disabled")
-        blueprint = await self._compile_executable(config, endpoint)
-        capabilities = await self._primary_capabilities(config, endpoint)
+        if target_type == "agent":
+            agent_blueprint = await self._agent(config, target_ref)
+
+            async def create_agent(**runtime: Any) -> ExecutableInstance:
+                agent = await agent_blueprint.create(**runtime)
+                return ExecutableInstance(root=agent, primary=agent, agents=[agent])
+
+            blueprint = ExecutableBlueprint(target_ref, "agent", create_agent)
+            primary_agent_id = target_ref
+            capabilities = agent_blueprint.model_capabilities
+        else:
+            orchestration = next(
+                (item for item in config.orchestrations if item.id == target_ref),
+                None,
+            )
+            if orchestration is None or not orchestration.enabled:
+                raise AgentNotReadyError(f"orchestration {target_ref!r} is unavailable")
+            primary_agent_id = self._primary_agent_ref(orchestration)
+            blueprint = await self._compile_orchestration(config, orchestration)
+            capabilities = await self._orchestration_capabilities(
+                config, orchestration, primary_agent_id
+            )
         return StrandsCompiledExecutable(
-            endpoint_id=endpoint.id,
-            primary_agent_id=self._primary_agent_ref(config, endpoint),
+            primary_agent_id=primary_agent_id,
             config_generation=config.config_generation,
             blueprint=blueprint,
             model_capabilities=capabilities,
         )
 
     @staticmethod
-    def _primary_agent_ref(config: WorkspaceConfig, endpoint: PublishedEndpoint) -> str:
-        if endpoint.target_type == "agent":
-            return endpoint.target_ref
-        orchestration = next(
-            item for item in config.orchestrations if item.id == endpoint.target_ref
-        )
+    def _primary_agent_ref(orchestration: OrchestrationDefinition) -> str:
         if isinstance(orchestration, AgentAsToolOrchestration):
             return orchestration.coordinator_ref
         if isinstance(orchestration, SwarmOrchestration):
@@ -721,27 +729,13 @@ class NativeStrandsCompiler:
                 for task in orchestration.tasks
                 if task.id == orchestration.primary_task_ref
             )
-        raise AgentNotReadyError("the endpoint has no primary Agent")
+        raise AgentNotReadyError("the orchestration has no primary Agent")
 
-    async def _compile_executable(
+    async def _compile_orchestration(
         self,
         config: WorkspaceConfig,
-        endpoint: PublishedEndpoint,
+        orchestration: OrchestrationDefinition,
     ) -> ExecutableBlueprint:
-        if endpoint.target_type == "agent":
-            blueprint = await self._agent(config, endpoint.target_ref)
-
-            async def create_agent(**runtime: Any) -> ExecutableInstance:
-                agent = await blueprint.create(**runtime)
-                return ExecutableInstance(root=agent, primary=agent, agents=[agent])
-
-            return ExecutableBlueprint(endpoint.target_ref, "agent", create_agent)
-        orchestration = next(
-            (item for item in config.orchestrations if item.id == endpoint.target_ref),
-            None,
-        )
-        if orchestration is None or not orchestration.enabled:
-            raise AgentNotReadyError(f"orchestration {endpoint.target_ref!r} is unavailable")
         if isinstance(orchestration, AgentAsToolOrchestration):
             return await self._agent_as_tool(config, orchestration)
         if isinstance(orchestration, SwarmOrchestration):
@@ -1268,39 +1262,24 @@ class NativeStrandsCompiler:
                 f"Strands memory database {reference!r} is unavailable"
             ) from exc
 
-    async def _primary_capabilities(self, config: WorkspaceConfig, endpoint: PublishedEndpoint):
-        if endpoint.target_type == "agent":
-            return (await self._agent(config, endpoint.target_ref)).model_capabilities
-        orchestration = next(
-            item for item in config.orchestrations if item.id == endpoint.target_ref
-        )
-        if isinstance(orchestration, AgentAsToolOrchestration):
-            reference = orchestration.coordinator_ref
-        elif isinstance(orchestration, SwarmOrchestration):
-            reference = orchestration.entry_agent_ref or orchestration.agent_refs[0]
-        elif isinstance(orchestration, GraphOrchestration):
+    async def _orchestration_capabilities(
+        self, config: WorkspaceConfig, orchestration: OrchestrationDefinition, primary_agent_id: str
+    ) -> ModelCapabilities:
+        if isinstance(orchestration, GraphOrchestration):
             references = [
                 node.target_ref
                 for node in orchestration.nodes
                 if node.id in orchestration.entry_points and node.target_type == "agent"
             ]
-            capabilities = [
-                (await self._agent(config, reference)).model_capabilities
-                for reference in references
-            ]
-            return _shared_capabilities(capabilities)
         elif isinstance(orchestration, WorkflowOrchestration):
             references = [
                 task.agent_ref for task in orchestration.tasks if not task.dependency_refs
             ]
-            capabilities = [
-                (await self._agent(config, reference)).model_capabilities
-                for reference in references
-            ]
-            return _shared_capabilities(capabilities)
         else:
-            raise AgentNotReadyError(f"unsupported orchestration {orchestration.kind!r}")
-        return (await self._agent(config, reference)).model_capabilities
+            return (await self._agent(config, primary_agent_id)).model_capabilities
+        return _shared_capabilities(
+            [(await self._agent(config, reference)).model_capabilities for reference in references]
+        )
 
     @staticmethod
     def _resolve_prompt(agent: AgentDefinition) -> str:
