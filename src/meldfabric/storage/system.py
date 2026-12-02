@@ -298,6 +298,7 @@ class SystemRepository:
                     ThreadLeaseRecord.id == lease.id,
                     ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
                     ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                    ThreadLeaseRecord.run_id == lease.run_id,
                     ThreadLeaseRecord.expires_at > now,
                 )
                 .values(expires_at=expires_at, updated_at=now)
@@ -331,6 +332,7 @@ class SystemRepository:
                     ThreadLeaseRecord.id == lease.id,
                     ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
                     ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                    ThreadLeaseRecord.run_id == lease.run_id,
                 )
             )
             return bool(affected_rows(result))
@@ -863,16 +865,35 @@ class SystemRepository:
         status: str,
         interrupt_ids: list[str] | None = None,
         terminal_reason: str | None = None,
-        owner_instance_id: str | None = None,
-        fencing_token: int | None = None,
+        lease: RuntimeLease | None = None,
         superseded_record_id: str | None = None,
     ) -> bool:
         async with self.database.session() as session, session.begin():
             conditions = [AgentRunRecord.id == record_id]
-            if owner_instance_id is not None:
-                conditions.append(AgentRunRecord.owner_instance_id == owner_instance_id)
-            if fencing_token is not None:
-                conditions.append(AgentRunRecord.fencing_token == fencing_token)
+            if lease is not None:
+                now = await self._database_now(session)
+                # Lock the same row a competing Worker must update to take over.
+                owned = await session.execute(
+                    update(ThreadLeaseRecord)
+                    .where(
+                        ThreadLeaseRecord.id == lease.id,
+                        ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
+                        ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                        ThreadLeaseRecord.run_id == lease.run_id,
+                        ThreadLeaseRecord.expires_at > now,
+                    )
+                    .values(updated_at=now)
+                )
+                if not affected_rows(owned):
+                    return False
+                conditions.extend(
+                    [
+                        AgentRunRecord.status == "running",
+                        AgentRunRecord.run_id == lease.run_id,
+                        AgentRunRecord.owner_instance_id == lease.owner_instance_id,
+                        AgentRunRecord.fencing_token == lease.fencing_token,
+                    ]
+                )
             result = await session.execute(
                 update(AgentRunRecord)
                 .where(*conditions)

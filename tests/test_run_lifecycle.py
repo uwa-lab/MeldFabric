@@ -5,7 +5,8 @@ import asyncio
 import pytest
 
 from meldfabric.agents.concurrency import KeyedAsyncLock
-from meldfabric.errors import ThreadBusyError
+from meldfabric.agents.types import NativeExecutionResult
+from meldfabric.errors import RunLeaseLostError, ThreadBusyError
 from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
 from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
@@ -164,6 +165,18 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
         ttl_seconds=1,
     )
     assert lease.owner_instance_id == "dead-pod"
+    run = await repository.start_agent_run(
+        workspace_id=lease.workspace_id,
+        agent_id=lease.agent_id,
+        user_id=lease.user_id,
+        external_thread_id=lease.thread_id,
+        internal_thread_id="crashed-thread",
+        run_id=lease.run_id,
+        config_generation=kit.runtime_config.config_generation,
+        owner_instance_id=lease.owner_instance_id,
+        fencing_token=lease.fencing_token,
+    )
+    assert run is not None
     await asyncio.sleep(1.1)
     recovered = await repository.acquire_thread_lease(
         workspace_id=kit.runtime_config.workspace.id,
@@ -175,5 +188,60 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
         ttl_seconds=5,
     )
     assert recovered.owner_instance_id == "new-pod"
+    assert not await repository.finish_agent_run(
+        run.id, status="interrupted", interrupt_ids=["stale"], lease=lease
+    )
+    assert (
+        await repository.get_paused_agent_run(
+            workspace_id=lease.workspace_id,
+            agent_id=lease.agent_id,
+            user_id=lease.user_id,
+            external_thread_id=lease.thread_id,
+        )
+        is None
+    )
     await repository.release_thread_lease(recovered)
     await kit.storage.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lease_held", [True, False])
+async def test_runtime_yields_result_only_after_terminal_write(
+    tmp_path, monkeypatch, lease_held: bool
+) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
+    terminal_saved = False
+    received_result = False
+    async with kit._runtime_lifespan():
+        repository = await kit.storage.control_repository(kit.runtime_config)
+        finish = repository.finish_agent_run
+
+        async def record(*args, **kwargs) -> bool:
+            nonlocal terminal_saved
+            if not lease_held:
+                await repository.release_thread_lease(kwargs["lease"])
+            terminal_saved = await finish(*args, **kwargs)
+            return terminal_saved
+
+        monkeypatch.setattr(repository, "finish_agent_run", record)
+
+        async def consume() -> None:
+            nonlocal received_result
+            async for event in kit.agent_runtime.stream(
+                "endpoint_agent",
+                {"messages": [{"role": "user", "content": "hello"}]},
+                user_id="user-one",
+                thread_id="thread-1",
+                run_id="run-1",
+            ):
+                if isinstance(event, NativeExecutionResult):
+                    received_result = True
+                    assert terminal_saved
+
+        if lease_held:
+            await consume()
+        else:
+            with pytest.raises(RunLeaseLostError):
+                await consume()
+    assert received_result is lease_held

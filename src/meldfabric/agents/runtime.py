@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from meldfabric.agents.concurrency import KeyedAsyncLock
-from meldfabric.agents.types import ActiveRun, PausedRun
+from meldfabric.agents.types import ActiveRun, NativeExecutionResult, PausedRun
 from meldfabric.domain.identity import identity_digest
 from meldfabric.errors import (
     ConfigurationRevisionUnavailableError,
@@ -281,7 +281,6 @@ class AgentRuntimeManager:
             revision = self.agent_kit.snapshots.current.revision
         run_id = f"run_{uuid.uuid4().hex}"
         latest_result: dict[str, Any] = {}
-        from meldfabric.agents.native_compiler import NativeExecutionResult
 
         async for event in self.stream(
             endpoint_id,
@@ -359,6 +358,7 @@ class AgentRuntimeManager:
         pause_key = (endpoint_id, user_id, thread_id)
         interrupt_ids: set[str] = set()
         completed = False
+        terminal: NativeExecutionResult | None = None
         async with self._pinned_snapshot(selected_revision) as snapshot:
             compiled = await self.compiled_endpoint(snapshot.revision, endpoint_id)
             endpoint = next(item for item in snapshot.config.endpoints if item.id == endpoint_id)
@@ -510,25 +510,21 @@ class AgentRuntimeManager:
                             )
                         event_kind, item = next_event.result()
                         if event_kind == "done":
+                            if terminal is not None:
+                                for interrupt in terminal.interrupts:
+                                    interrupt_id = interrupt.get("id") or interrupt.get(
+                                        "interruptId"
+                                    )
+                                    if interrupt_id:
+                                        interrupt_ids.add(str(interrupt_id))
                             completed = True
                             break
                         if event_kind == "error":
                             raise item
-                        from meldfabric.agents.native_compiler import NativeExecutionResult
-
-                        if isinstance(item, NativeExecutionResult) and item.interrupts:
-                            interrupt_ids.update(
-                                str(interrupt.get("id") or interrupt.get("interruptId") or "")
-                                for interrupt in item.interrupts
-                                if interrupt.get("id") or interrupt.get("interruptId")
-                            )
-                        yield item
-                except Exception as exc:
-                    public = public_run_error(exc)
-                    if public is exc:
-                        raise
-                    logger.warning("Agent run %s failed (%s)", run_id, type(exc).__name__)
-                    raise public from exc
+                        if isinstance(item, NativeExecutionResult):
+                            terminal = item
+                        else:
+                            yield item
                 finally:
                     cancellation.cancel()
                     await asyncio.gather(cancellation, return_exceptions=True)
@@ -538,18 +534,31 @@ class AgentRuntimeManager:
                     if not producer.done():
                         producer.cancel()
                     await asyncio.gather(producer, return_exceptions=True)
-                    await self._finish_run(
-                        control,
-                        pause_key=pause_key,
-                        revision=snapshot.revision,
-                        interrupt_ids=interrupt_ids,
-                        completed=completed,
-                        was_resume=resume_entries is not None,
-                    )
-                    if not interrupt_ids and (completed or resume_entries is None):
-                        await self.agent_kit.remote_agents.close_interactions(
-                            snapshot.config, internal_thread_id
+                    try:
+                        finished = await self._finish_run(
+                            control,
+                            pause_key=pause_key,
+                            revision=snapshot.revision,
+                            interrupt_ids=interrupt_ids,
+                            completed=completed,
+                            was_resume=resume_entries is not None,
                         )
+                    except Exception:
+                        if completed:
+                            raise
+                        logger.exception("Failed to persist the outcome of run %s", run_id)
+                    else:
+                        if finished and not interrupt_ids and (completed or resume_entries is None):
+                            try:
+                                await self.agent_kit.remote_agents.close_interactions(
+                                    snapshot.config, internal_thread_id
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Failed to close remote interactions for %s", run_id
+                                )
+            if terminal is not None:
+                yield terminal
 
     @asynccontextmanager
     async def coordination_lease(self, scope: str, key: str, *, ttl_seconds: int = 45):
@@ -929,7 +938,7 @@ class AgentRuntimeManager:
         interrupt_ids: set[str],
         completed: bool,
         was_resume: bool,
-    ) -> None:
+    ) -> bool:
         async with self._run_locks.hold(pause_key):
             active_key = (
                 control.endpoint_id,
@@ -939,6 +948,39 @@ class AgentRuntimeManager:
             )
             self._active_runs.pop(active_key, None)
             previous = self._paused_runs.get(pause_key)
+            repository = control.system_repository
+            if repository is not None and control.record_id is not None:
+                if interrupt_ids:
+                    status = "interrupted"
+                elif completed:
+                    status = "completed"
+                elif control.cancel_requested.is_set():
+                    status = "cancelled"
+                else:
+                    status = "failed"
+                finished = await repository.finish_agent_run(
+                    control.record_id,
+                    status=status,
+                    interrupt_ids=sorted(interrupt_ids),
+                    terminal_reason=(
+                        "RUN_LEASE_LOST"
+                        if isinstance(control.abort_error, RunLeaseLostError)
+                        else None
+                    ),
+                    lease=control.lease,
+                    superseded_record_id=(
+                        previous.record_id
+                        if was_resume and (completed or interrupt_ids) and previous is not None
+                        else None
+                    ),
+                )
+                if not finished:
+                    if completed:
+                        raise RunLeaseLostError(
+                            "the run lost its thread lease before the result could be recorded",
+                            details={"run_id": control.run_id},
+                        )
+                    return False
             if interrupt_ids:
                 if previous is None:
                     self.agent_kit.snapshots.retain(revision)
@@ -951,33 +993,7 @@ class AgentRuntimeManager:
             elif completed and was_resume and previous is not None:
                 self._paused_runs.pop(pause_key, None)
                 self.agent_kit.snapshots.release(previous.revision)
-            repository = control.system_repository
-            if repository is not None and control.record_id is not None:
-                if interrupt_ids:
-                    status = "interrupted"
-                elif control.cancel_requested.is_set():
-                    status = "cancelled"
-                elif completed:
-                    status = "completed"
-                else:
-                    status = "failed"
-                await repository.finish_agent_run(
-                    control.record_id,
-                    status=status,
-                    interrupt_ids=sorted(interrupt_ids),
-                    terminal_reason=(
-                        "RUN_LEASE_LOST"
-                        if isinstance(control.abort_error, RunLeaseLostError)
-                        else None
-                    ),
-                    owner_instance_id=self.instance_id,
-                    fencing_token=(control.lease.fencing_token if control.lease else None),
-                    superseded_record_id=(
-                        previous.record_id
-                        if was_resume and (completed or interrupt_ids) and previous is not None
-                        else None
-                    ),
-                )
+            return True
 
     async def _wait_for_cancellation(self, control: ActiveRun) -> None:
         next_renewal = time.monotonic() + self.lease_renew_interval_seconds
