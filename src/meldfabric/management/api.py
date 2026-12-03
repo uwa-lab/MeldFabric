@@ -1582,8 +1582,7 @@ def create_management_app(
         service = ControlBackupService(agent_kit.repository.engine, agent_kit.repository.database)
         result = await asyncio.to_thread(
             service.backup,
-            payload.url.get_secret_value(),
-            target_options=payload.options,
+            target_spec,
             overwrite=payload.overwrite,
         )
         return jsonable(result)

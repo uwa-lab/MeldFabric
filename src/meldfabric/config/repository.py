@@ -7,9 +7,7 @@ import json
 import logging
 import os
 import secrets
-import sqlite3
 import threading
-import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -17,11 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import create_engine, event, func, select, text
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy import func, select, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from meldfabric.config.connections import create_control_engine
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.defaults import create_default_config
 from meldfabric.config.documents import upgrade_document
@@ -36,7 +35,6 @@ from meldfabric.config.schema import (
     ControlSecretVersion,
     ControlWorkspace,
 )
-from meldfabric.config.sql_types import configure_control_timezone
 from meldfabric.config.types import (
     ConfigSnapshot,
     EncryptedSecretWrite,
@@ -50,7 +48,7 @@ from meldfabric.errors import (
     ControlDatabaseUnavailableError,
     HTTPStartupSettingsConflictError,
 )
-from meldfabric.migrations.control import upgrade_control_schema
+from meldfabric.migrations.control import migration_transaction, upgrade_locked_schema
 from meldfabric.security import hash_inbound_key, verify_inbound_key
 from meldfabric.storage.schema import SecretRecord
 
@@ -92,16 +90,8 @@ class ConfigRepository:
         )
         self.state_dir = self.database.state_dir
         self._process_lock = threading.RLock()
-        options = dict(self.database.options)
-        options.setdefault("pool_pre_ping", True)
-        if self.database.engine == "sqlite":
-            connect_args = dict(options.pop("connect_args", {}))
-            connect_args.setdefault("timeout", 30)
-            options["connect_args"] = connect_args
         try:
-            self.engine = create_engine(self.database.sync_url, **options)
-            configure_control_timezone(self.engine)
-            self._configure_engine(self.engine)
+            self.engine = create_control_engine(self.database)
         except (SQLAlchemyError, OSError, ImportError) as exc:
             raise ControlDatabaseUnavailableError(
                 "cannot initialize the MeldFabric control database",
@@ -116,37 +106,6 @@ class ConfigRepository:
         """Filesystem base for runtime artifacts; this is never a YAML path."""
 
         return self.state_dir
-
-    def _configure_engine(self, engine: Engine) -> None:
-        if self.database.engine != "sqlite":
-            return
-
-        @event.listens_for(engine, "connect")
-        def configure_sqlite(dbapi_connection, _record) -> None:
-            cursor = dbapi_connection.cursor()
-            try:
-                cursor.execute("PRAGMA foreign_keys=ON")
-                cursor.execute("PRAGMA busy_timeout=30000")
-                deadline = time.monotonic() + 30
-                while True:
-                    try:
-                        current = cursor.execute("PRAGMA journal_mode").fetchone()[0].lower()
-                        if current != "wal":
-                            cursor.execute("PRAGMA journal_mode=WAL").fetchone()
-                        break
-                    except sqlite3.OperationalError as exc:
-                        # Concurrent first connections can both try to persist WAL mode
-                        # before the control-schema transaction exists. SQLite may reject
-                        # that PRAGMA immediately despite busy_timeout, so re-read until
-                        # the winning process has committed the mode switch.
-                        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-                        if code not in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
-                            raise
-                        if time.monotonic() >= deadline:
-                            raise
-                        time.sleep(0.05)
-            finally:
-                cursor.close()
 
     @contextmanager
     def _write_connection(self) -> Iterator[Connection]:
@@ -193,9 +152,12 @@ class ConfigRepository:
     def initialize(self) -> LoadedWorkspace:
         """Prepare the schema and initialize the workspace without HTTP credentials."""
         try:
-            with self.engine.connect() as connection:
-                upgrade_control_schema(connection)
-            with self._write_connection() as connection, Session(bind=connection) as session:
+            with (
+                self.engine.connect() as connection,
+                migration_transaction(connection),
+                Session(bind=connection) as session,
+            ):
+                upgrade_locked_schema(connection)
                 workspace = session.execute(select(ControlWorkspace)).scalar_one_or_none()
                 config = (
                     self._initialize_workspace(session)

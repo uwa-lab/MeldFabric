@@ -1,41 +1,33 @@
-"""Portable SQL types used by control database tables."""
+"""UTC timestamps shared by control database repositories."""
 
-from datetime import datetime
+from __future__ import annotations
 
-from sqlalchemy import DateTime, event
-from sqlalchemy.dialects.mysql import DATETIME
-from sqlalchemy.engine import Engine
-from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.sql.functions import FunctionElement
+from datetime import UTC, datetime
+from typing import Any
 
-ControlTimestamp = DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql", "mariadb")
-
-
-class ControlNow(FunctionElement[datetime]):
-    type = ControlTimestamp
-    inherit_cache = True
+from sqlalchemy import DateTime
+from sqlalchemy.engine import Dialect
+from sqlalchemy.types import TypeDecorator
 
 
-@compiles(ControlNow)
-def _control_now(_element, _compiler, **_kwargs) -> str:
-    return "CURRENT_TIMESTAMP"
+def utc_now() -> datetime:
+    return datetime.now(UTC).replace(microsecond=0)
 
 
-@compiles(ControlNow, "mysql")
-@compiles(ControlNow, "mariadb")
-def _control_now_mysql(_element, _compiler, **_kwargs) -> str:
-    return "CURRENT_TIMESTAMP(6)"
+class UTCDateTime(TypeDecorator[datetime]):
+    """Store UTC without timezone metadata and return aware UTC values."""
 
+    impl = DateTime
+    cache_ok = True
 
-def configure_control_timezone(engine: Engine) -> None:
-    """Keep MySQL's timezone-naive control timestamps in UTC."""
-    if engine.dialect.name not in {"mysql", "mariadb"}:
-        return
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("control database timestamps require a timezone")
+        return value.astimezone(UTC).replace(tzinfo=None, microsecond=0)
 
-    @event.listens_for(engine, "connect")
-    def set_utc(connection, _record) -> None:
-        cursor = connection.cursor()
-        try:
-            cursor.execute("SET time_zone = '+00:00'")
-        finally:
-            cursor.close()
+    def process_result_value(self, value: Any, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC)

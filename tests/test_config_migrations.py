@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,10 @@ from sqlalchemy.orm import Session
 from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.models import ModelProvider
 from meldfabric.config.schema import ControlBackupManifest
-from meldfabric.errors import ConfigurationError
+from meldfabric.errors import ConfigurationError, ControlDatabaseCorruptError
 from meldfabric.migrations.control import VERSION_TABLE, control_revision, migration_config
 from meldfabric.security.crypto import SecretDecryptionError
+from meldfabric.storage.schema import A2ATaskRecord, AgentRunRecord
 from tests.support.workspace import prepare_test_kit
 
 _HEAD = ScriptDirectory.from_config(migration_config()).get_current_head()
@@ -89,6 +91,77 @@ def test_backup_requires_explicit_overwrite_and_rejects_other_workspace(
     prepare_test_kit(other_url, state_dir=tmp_path / "other-state", admin_key="other-admin")
     with pytest.raises(ConfigurationError, match=r"another.*workspace"):
         service.backup(other_url, overwrite=True)
+
+
+def test_incomplete_backup_is_rejected_and_can_be_replaced(tmp_path) -> None:
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
+    service = ControlBackupService(source.repository.engine, source.repository.database)
+    target_url = f"sqlite:///{tmp_path / 'backup.db'}"
+    service.backup(target_url)
+    restored = prepare_test_kit(target_url, state_dir=tmp_path / "restore")
+    with Session(restored.repository.engine) as session, session.begin():
+        marker = session.scalar(select(ControlBackupManifest))
+        marker.status = "in_progress"
+    with pytest.raises(ControlDatabaseCorruptError, match="incomplete backup"):
+        restored.repository.initialize()
+    service.backup(target_url, overwrite=True)
+    assert restored.repository.initialize().config.workspace.id == source.config.workspace.id
+    restored.repository.dispose()
+
+
+def test_independent_backups_can_run_concurrently(tmp_path) -> None:
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
+    service = ControlBackupService(source.repository.engine, source.repository.database)
+    urls = [f"sqlite:///{tmp_path / f'backup-{index}.db'}" for index in range(2)]
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        results = list(threads.map(service.backup, urls))
+    assert results[0].content_hash == results[1].content_hash
+    assert all(item.workspace_id == source.config.workspace.id for item in results)
+
+
+def test_backup_preserves_history_and_finishes_only_target_active_runs(tmp_path) -> None:
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
+    workspace = source.config.workspace.id
+    with Session(source.repository.engine) as session, session.begin():
+        session.add(
+            AgentRunRecord(
+                id="run-record",
+                workspace_id=workspace,
+                agent_id="agent",
+                user_id="user",
+                external_thread_id="thread",
+                internal_thread_id="internal",
+                run_id="run",
+                config_generation=1,
+                status="running",
+            )
+        )
+        session.add(
+            A2ATaskRecord(
+                id="task",
+                workspace_id=workspace,
+                agent_id="endpoint",
+                access_key_id="key",
+                user_id="user",
+                context_id="context",
+                thread_id="thread",
+                run_id="run",
+                config_generation=1,
+                state="working",
+                task={"id": "task", "contextId": "context", "status": {"state": "working"}},
+            )
+        )
+    target_url = f"sqlite:///{tmp_path / 'backup.db'}"
+    ControlBackupService(source.repository.engine, source.repository.database).backup(target_url)
+    restored = prepare_test_kit(target_url, state_dir=tmp_path / "restore")
+    with Session(restored.repository.engine) as session:
+        assert session.get(AgentRunRecord, "run-record").status == "abandoned"
+        task = session.get(A2ATaskRecord, "task")
+        assert task.state == task.task["status"]["state"] == "failed"
+    with Session(source.repository.engine) as session:
+        assert session.get(AgentRunRecord, "run-record").status == "running"
+        assert session.get(A2ATaskRecord, "task").state == "working"
+    restored.repository.dispose()
 
 
 @pytest.mark.asyncio

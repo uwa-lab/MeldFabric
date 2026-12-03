@@ -56,14 +56,21 @@ class SystemRepository:
 
     @staticmethod
     async def _database_now(session) -> datetime:
-        value = await session.scalar(select(func.current_timestamp()))
+        dialect = session.bind.dialect.name
+        if dialect == "mysql":
+            clock = func.utc_timestamp()
+        elif dialect == "postgresql":
+            clock = func.timezone("UTC", func.clock_timestamp())
+        else:
+            clock = func.current_timestamp()
+        value = await session.scalar(select(clock))
         if isinstance(value, str):
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if not isinstance(value, datetime):
-            value = datetime.now(UTC)
+            raise TypeError("the control database did not return a valid UTC timestamp")
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
-        return value.astimezone(UTC)
+        return value.astimezone(UTC).replace(microsecond=0)
 
     async def register_runtime_instance(
         self,

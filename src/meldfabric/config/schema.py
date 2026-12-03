@@ -21,7 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from meldfabric.config.sql_types import ControlNow, ControlTimestamp
+from meldfabric.config.sql_types import UTCDateTime, utc_now
 
 
 class ControlBase(DeclarativeBase):
@@ -37,10 +37,8 @@ class ControlWorkspace(ControlBase):
     config_schema_version: Mapped[str] = mapped_column(String(32))
     maintenance_state: Mapped[str] = mapped_column(String(32), default="active")
     encryption_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
-    updated_at: Mapped[datetime] = mapped_column(
-        ControlTimestamp, server_default=ControlNow(), onupdate=ControlNow()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class ControlHTTPStartupSettings(ControlBase):
@@ -64,7 +62,7 @@ class ControlConfigGeneration(ControlBase):
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     reason: Mapped[str] = mapped_column(String(64), default="save")
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class ControlConfigSnapshot(ControlBase):
@@ -81,7 +79,7 @@ class ControlConfigSnapshot(ControlBase):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class ControlAdminCredential(ControlBase):
@@ -92,10 +90,8 @@ class ControlAdminCredential(ControlBase):
     key_prefix: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="active")
     rotation_counter: Mapped[int] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
-    updated_at: Mapped[datetime] = mapped_column(
-        ControlTimestamp, server_default=ControlNow(), onupdate=ControlNow()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class ControlSecretVersion(ControlBase):
@@ -107,7 +103,7 @@ class ControlSecretVersion(ControlBase):
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(64), index=True)
     encrypted_value: Mapped[bytes] = mapped_column(LargeBinary)
-    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class ControlGenerationSecretRef(ControlBase):
@@ -127,8 +123,9 @@ class ControlBackupManifest(ControlBase):
     workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     backup_id: Mapped[str] = mapped_column(String(64), unique=True)
     source_fingerprint: Mapped[str] = mapped_column(String(64))
+    schema_revision: Mapped[str] = mapped_column(String(64))
     active_generation: Mapped[int] = mapped_column(BigInteger)
     last_snapshot_version: Mapped[int] = mapped_column(Integer)
     content_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="complete")
-    created_at: Mapped[datetime] = mapped_column(ControlTimestamp, server_default=ControlNow())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

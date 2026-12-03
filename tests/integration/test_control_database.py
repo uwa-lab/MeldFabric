@@ -10,13 +10,19 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, insert, select
+from sqlalchemy import create_engine, event, func, insert, inspect, select
 from sqlalchemy.engine import make_url
 
+from meldfabric.config import backup as backup_module
 from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.repository import ConfigRepository
-from meldfabric.migrations.control import control_revision, migration_config, upgrade_control_schema
-from meldfabric.migrations.versions import r0001_control
+from meldfabric.errors import ControlDatabaseCorruptError
+from meldfabric.migrations.control import (
+    control_revision,
+    migration_config,
+    require_complete_backup,
+    upgrade_control_schema,
+)
 from meldfabric.storage.schema import PlaygroundConversationRecord, PlaygroundMessageRecord
 from tests.support.workspace import prepare_test_kit
 
@@ -53,6 +59,64 @@ def test_control_migration_serializes_competing_server_connections(server_databa
         command.check(migration_config(connection))
 
 
+def test_server_database_retries_an_interrupted_baseline(server_database) -> None:
+    created = 0
+
+    def interrupt(connection, cursor, statement, *_args):
+        nonlocal created
+        if statement.lstrip().startswith("CREATE TABLE meldfabric_"):
+            created += 1
+            if created == 4:
+                raise RuntimeError("injected baseline interruption")
+
+    event.listen(server_database, "before_cursor_execute", interrupt)
+    try:
+        with (
+            server_database.connect() as connection,
+            pytest.raises(RuntimeError, match="injected"),
+        ):
+            upgrade_control_schema(connection)
+    finally:
+        event.remove(server_database, "before_cursor_execute", interrupt)
+    with server_database.connect() as connection:
+        assert upgrade_control_schema(connection) == control_revision(connection)
+        command.check(migration_config(connection))
+
+
+def test_interrupted_backup_can_be_repeated(server_database, tmp_path, monkeypatch) -> None:
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="known-admin")
+    service = ControlBackupService(source.repository.engine, source.repository.database)
+    target_url = server_database.url.render_as_string(hide_password=False)
+    copy_table = backup_module._copy_table
+    copied = 0
+
+    def interrupt(*args):
+        nonlocal copied
+        copied += 1
+        if copied == 3:
+            raise RuntimeError("injected backup interruption")
+        return copy_table(*args)
+
+    try:
+        with monkeypatch.context() as failure:
+            failure.setattr(backup_module, "_copy_table", interrupt)
+            with pytest.raises(RuntimeError, match="injected"):
+                service.backup(target_url)
+        with server_database.connect() as connection:
+            if connection.dialect.name == "mysql":
+                with pytest.raises(ControlDatabaseCorruptError, match="incomplete backup"):
+                    require_complete_backup(connection)
+            else:
+                assert inspect(connection).get_table_names() == []
+        result = service.backup(target_url, overwrite=True)
+        assert result.workspace_id == source.config.workspace.id
+        with server_database.connect() as connection:
+            require_complete_backup(connection)
+            control_revision(connection)
+    finally:
+        source.repository.dispose()
+
+
 def test_cross_engine_backup_upgrades_target_and_preserves_message_sequence(
     server_database, tmp_path
 ) -> None:
@@ -82,8 +146,6 @@ def test_cross_engine_backup_upgrades_target_and_preserves_message_sequence(
                 created_at=created_at,
             )
         )
-    with server_database.begin() as connection:
-        command.upgrade(migration_config(connection), r0001_control.revision)
     target_url = server_database.url.render_as_string(hide_password=False)
     backup = ControlBackupService(source.repository.engine, source.repository.database)
     assert backup.backup(target_url).table_counts["meldfabric_playground_messages"] == 1
@@ -101,7 +163,7 @@ def test_cross_engine_backup_upgrades_target_and_preserves_message_sequence(
                 if restored_time.tzinfo is not None
                 else restored_time.replace(tzinfo=UTC)
             )
-            assert utc_time == created_at
+            assert utc_time == created_at.replace(microsecond=0)
             connection.execute(
                 insert(PlaygroundMessageRecord).values(
                     id="next",
@@ -121,7 +183,7 @@ def test_cross_engine_backup_upgrades_target_and_preserves_message_sequence(
                 select_message = select(PlaygroundMessageRecord.created_at).where(
                     PlaygroundMessageRecord.id == "first"
                 )
-                assert connection.scalar(select_message) == created_at.replace(tzinfo=None)
+                assert connection.scalar(select_message) == created_at.replace(microsecond=0)
         finally:
             round_trip.dispose()
     finally:
