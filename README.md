@@ -110,6 +110,8 @@ kit = AgentKit(
 
 配置“保存”只创建新的配置版本；点击“应用配置”后，新任务才使用它，正在执行的任务继续使用启动时的配置。
 
+控制库表结构在服务启动时由 Alembic 升级。内置多 Worker 模式由主进程完成升级，再启动 Worker。当前旧版控制库首次升级时会核对表结构并保留原有数据。涉及删列等不兼容变更时，部署前需先停止仍在使用旧结构的实例。
+
 ## 本地开发
 
 ```bash
@@ -128,6 +130,16 @@ bash scripts/build-package.sh
 ```
 
 脚本会先构建 Vue 管理后台，再执行 Python 打包。不要直接用 `uv build` 代替完整构建。
+
+修改控制库的表定义后，用一个独立的开发数据库生成迁移。先升级到现有版本，再生成并检查迁移脚本，尤其是列改名和历史数据回填。
+
+```bash
+export MELDFABRIC_MIGRATION_DATABASE=sqlite:////tmp/meldfabric-migrations.db
+uv run alembic upgrade head
+uv run alembic revision --autogenerate -m "describe the schema change"
+uv run alembic upgrade head
+uv run alembic check
+```
 
 ## 发布
 

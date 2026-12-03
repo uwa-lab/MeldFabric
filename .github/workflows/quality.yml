@@ -46,3 +46,39 @@ jobs:
           uv run pytest
       - name: Build and inspect distributions
         uses: hynek/build-and-inspect-python-package@v3.0.2
+
+  database-migrations:
+    name: Test PostgreSQL and MySQL migrations
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: meldfabric-test
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 15
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: meldfabric-test
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "0.11.21"
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run pytest tests/integration/test_control_database.py
+        env:
+          MELDFABRIC_TEST_POSTGRES: postgresql+psycopg://postgres:meldfabric-test@127.0.0.1:5432/postgres
+          MELDFABRIC_TEST_MYSQL: mysql+pymysql://root:meldfabric-test@127.0.0.1:3306/mysql

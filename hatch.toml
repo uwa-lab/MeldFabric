@@ -8,6 +8,7 @@ include = [
   "/web/package-lock.json",
   "/web/vite.config.js",
   "/scripts/build-package.sh",
+  "/alembic.ini",
   "/CHANGELOG.md",
   "/README.md",
   "/hatch.toml",
