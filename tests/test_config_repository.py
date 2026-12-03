@@ -8,7 +8,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from meldfabric import AgentKit
-from meldfabric.config import ConfigRepository
+from meldfabric.config import ConfigRepository, documents
 from meldfabric.config.models import ModelProvider
 from meldfabric.config.repository import _fingerprint
 from meldfabric.config.schema import (
@@ -25,34 +25,29 @@ from meldfabric.storage.schema import SecretRecord
 from tests.support.workspace import prepare_test_kit
 
 
-@pytest.mark.parametrize("sandbox_ref", [None, "sandbox_old"])
-def test_read_workspace_saved_before_integrations_were_removed(tmp_path, sandbox_ref):
+def test_read_time_document_upgrade_preserves_original_generation(tmp_path, monkeypatch):
     repository = ConfigRepository(state_dir=tmp_path)
     repository.initialize()
     with Session(repository.engine) as session, session.begin():
         generation = session.scalar(select(ControlConfigGeneration))
         document = dict(generation.document)
-        document["agents"] = [
-            {
-                "id": "agent_old",
-                "name": "old",
-                "sandbox_ref": sandbox_ref,
-                "observability_ref": "obs_old",
-            }
-        ]
-        document["resources"] = {
-            **document["resources"],
-            "sandbox_profiles": [{"id": "sandbox_old"}],
-            "observability_providers": [{"id": "obs_old"}],
-        }
+        document["schema_version"] = "4"
+        document["workspace"] = {**document["workspace"], "old_name": "Historical workspace"}
+        document["workspace"].pop("name")
         generation.document = document
         generation.fingerprint = _fingerprint(document)
+
+    def upgrade(value):
+        value["workspace"]["name"] = value["workspace"].pop("old_name")
+        return value
+
+    monkeypatch.setitem(documents._UPGRADES, 4, upgrade)
     try:
-        if sandbox_ref:
-            with pytest.raises(ConfigurationError, match="retired execution integration"):
-                repository.load_active()
-        else:
-            assert repository.load_active().config.agents[0].id == "agent_old"
+        assert repository.load_active().config.workspace.name == "Historical workspace"
+        with Session(repository.engine) as session:
+            stored = session.scalar(select(ControlConfigGeneration))
+            assert stored.document == document
+            assert stored.fingerprint == _fingerprint(document)
     finally:
         repository.dispose()
 
