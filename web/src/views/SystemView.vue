@@ -11,6 +11,7 @@ import SelectControl from "../components/SelectControl.vue";
 import SettingRow from "../components/SettingRow.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 import ConfigurationModes from "../components/ConfigurationModes.vue";
+import Icon from "../components/Icon.vue";
 
 const snapshots = ref([]);
 const label = ref("");
@@ -53,6 +54,13 @@ const startupPatch = computed(() =>
     ),
   ),
 );
+const startupDescription = computed(() => {
+  if (!startupSettings.value)
+    return startupNeedsReload.value ? "暂时无法读取启动设置，请重试。" : "正在读取启动设置…";
+  return startupSettings.value.restart_required
+    ? "启动设置待重启生效；后台关闭后，重启可恢复访问。"
+    : "启动设置重启后生效；后台关闭后，重启可恢复访问。";
+});
 const backup = reactive({
   engine: "sqlite",
   url: "",
@@ -327,48 +335,46 @@ onMounted(() => Promise.all([loadSnapshots(), loadStartupSettings()]));
           </header>
           <div v-if="startupSettings" class="console-grid">
             <label v-for="field in startupFields" :key="field.key">
-              <span>{{ field.label }}</span>
-              <input
-                v-model="startupDraft[field.key]"
-                class="console-input"
-                :aria-label="field.label"
-                :type="field.type"
-                :min="field.type === 'number' ? 1 : undefined"
-                :max="field.max"
-                :readonly="lockedFields.has(field.key)"
-                :disabled="startupBusy"
-                required
-              />
-              <small v-if="lockedFields.has(field.key)">由代码配置</small>
+              <span class="console-label">{{ field.label }}</span>
+              <span class="console-field" :class="{ locked: lockedFields.has(field.key) }">
+                <input
+                  v-model="startupDraft[field.key]"
+                  class="console-input"
+                  :aria-label="field.label"
+                  :aria-description="
+                    lockedFields.has(field.key) ? '由启动代码指定，无法在后台修改' : undefined
+                  "
+                  :title="lockedFields.has(field.key) ? '由启动代码指定' : undefined"
+                  :type="field.type"
+                  :min="field.type === 'number' ? 1 : undefined"
+                  :max="field.max"
+                  :readonly="lockedFields.has(field.key)"
+                  :disabled="startupBusy"
+                  required
+                />
+                <Icon v-if="lockedFields.has(field.key)" name="lock" />
+              </span>
             </label>
           </div>
           <footer>
-            <small v-if="startupSettings" role="status">{{
-              startupSettings.restart_required ? "有启动设置待重启" : "保存后，重启服务生效"
-            }}</small>
-            <small v-else>{{
-              startupNeedsReload ? "暂时无法读取启动设置" : "正在读取启动设置…"
-            }}</small>
-            <UiButton v-if="startupNeedsReload" :busy="startupBusy" @click="loadStartupSettings">
-              重新读取
-            </UiButton>
-            <UiButton
-              v-else-if="startupSettings"
-              type="submit"
-              :busy="startupBusy"
-              :disabled="!Object.keys(startupPatch).length"
-            >
-              保存启动设置
-            </UiButton>
-          </footer>
-          <footer>
-            <div>
-              <strong>管理后台</strong>
-              <small>关闭本次运行的管理入口</small>
+            <strong>管理后台</strong>
+            <small role="status">{{ startupDescription }}</small>
+            <div class="button-row console-actions">
+              <UiButton v-if="startupNeedsReload" :busy="startupBusy" @click="loadStartupSettings">
+                重新读取
+              </UiButton>
+              <UiButton
+                v-else
+                type="submit"
+                :busy="startupBusy"
+                :disabled="!startupSettings || !Object.keys(startupPatch).length"
+              >
+                保存配置
+              </UiButton>
+              <UiButton variant="danger" :busy="closingManagement" @click="disableManagement">
+                关闭后台
+              </UiButton>
             </div>
-            <UiButton variant="danger" :busy="closingManagement" @click="disableManagement">
-              关闭后台
-            </UiButton>
           </footer>
         </form>
       </div>

@@ -283,6 +283,7 @@ code {
   background: var(--black);
 }
 .ui-button.secondary {
+  color: var(--ink);
   background: var(--white);
   border-color: var(--line-strong);
 }

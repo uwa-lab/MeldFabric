@@ -17,6 +17,7 @@ const paths = {
   diagnostics: "M3 12h4l3-8 4 16 3-8h4",
   developer: "M4 5h16v14H4z M8 9l-2 3 2 3 M16 9l2 3-2 3 M14 7l-4 10",
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4",
+  lock: "M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3",
 };
 </script>
 <template>
