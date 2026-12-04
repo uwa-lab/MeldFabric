@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import CodeExample from "../components/CodeExample.vue";
 import {
@@ -13,6 +13,7 @@ import {
 } from "../domain/developerExamples.js";
 
 const route = useRoute();
+const docsContent = ref(null);
 const sections = [
   ["tools", "工具", "输入、输出与模型描述"],
   ["plugins", "插件", "初始化、Hook 与插件工具"],
@@ -23,6 +24,10 @@ const sections = [
 const active = computed(() => {
   const requested = String(route.params.section || "tools");
   return sections.some(([id]) => id === requested) ? requested : "tools";
+});
+watch(active, async () => {
+  await nextTick();
+  docsContent.value?.scrollTo({ top: 0, behavior: "instant" });
 });
 
 const toolParameters = [
@@ -104,7 +109,7 @@ const interventionActions = [
         </RouterLink>
       </nav>
 
-      <main class="docs-content">
+      <main ref="docsContent" class="docs-content">
         <section v-if="active === 'tools'" class="docs-section">
           <header class="docs-section-copy">
             <span>01</span>

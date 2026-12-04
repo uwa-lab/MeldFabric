@@ -8,8 +8,11 @@
 .pool-navigation {
   align-self: start;
   position: sticky;
-  top: 0;
-  max-height: calc(100vh - var(--topbar-height) - 68px);
+  top: var(--main-content-padding-top);
+  max-height: calc(
+    100dvh - var(--topbar-height) - var(--main-content-padding-top) -
+      var(--main-content-padding-bottom)
+  );
   overflow: auto;
 }
 .pool-navigation header {
@@ -48,7 +51,6 @@
 }
 .directory-page {
   width: 100%;
-  min-height: 100%;
 }
 .directory-toolbar {
   display: flex;

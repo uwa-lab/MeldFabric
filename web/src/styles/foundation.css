@@ -43,6 +43,9 @@
   --shadow: 0 12px 32px rgb(15 15 15 / 14%), 0 2px 6px rgb(15 15 15 / 8%);
   --sidebar-width: 232px;
   --topbar-height: 56px;
+  --main-content-padding-top: 34px;
+  --main-content-padding-inline: 36px;
+  --main-content-padding-bottom: 64px;
   --radius-none: 0;
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -83,6 +86,14 @@
   color: var(--ink);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
+}
+
+@media (max-width: 780px) {
+  :root {
+    --main-content-padding-top: 24px;
+    --main-content-padding-inline: 18px;
+    --main-content-padding-bottom: 48px;
+  }
 }
 
 * {

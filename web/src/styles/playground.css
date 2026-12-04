@@ -1,4 +1,7 @@
 /* Endpoint Playground */
+.main-scroll[data-layout="workspace"] > .main-content {
+  min-height: calc(560px + var(--main-content-padding-top) + var(--main-content-padding-bottom));
+}
 .pool-page.playground-layout {
   min-height: 560px;
   height: 100%;
@@ -564,9 +567,19 @@
 }
 
 @media (max-width: 780px) {
+  .main-scroll[data-layout="workspace"] > .main-content {
+    height: auto;
+    min-height: 100%;
+  }
+  .main-scroll[data-layout="workspace"] > .main-content > .route-view {
+    height: auto;
+  }
   .pool-page.playground-layout {
     height: auto;
-    min-height: calc(100vh - var(--topbar-height) - 48px);
+    min-height: calc(
+      100dvh - var(--topbar-height) - var(--main-content-padding-top) -
+        var(--main-content-padding-bottom)
+    );
     display: block;
     overflow: visible;
   }

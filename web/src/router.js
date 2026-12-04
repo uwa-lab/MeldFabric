@@ -63,6 +63,7 @@ export const router = createRouter({
       path: "/playground/:conversationId?",
       name: "playground",
       component: PlaygroundView,
+      meta: { contentLayout: "workspace" },
     },
     {
       path: "/resources",
@@ -135,6 +136,7 @@ export const router = createRouter({
       path: "/developer/:section?",
       name: "developer",
       component: DeveloperDocsView,
+      meta: { contentLayout: "reference" },
     },
     { path: "/:pathMatch(.*)*", name: "not-found", component: NotFoundView },
   ],

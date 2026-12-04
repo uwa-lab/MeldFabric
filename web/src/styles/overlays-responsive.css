@@ -345,9 +345,6 @@ dialog::backdrop {
   .breadcrumb-separator {
     display: none;
   }
-  .main-content {
-    padding: 24px 18px 48px;
-  }
   .pool-page {
     display: block;
   }

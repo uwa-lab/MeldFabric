@@ -19,7 +19,7 @@ const loginError = ref("");
 const authenticating = ref(false);
 const starting = ref(true);
 const mobileMenu = ref(false);
-const mainContent = ref(null);
+const mainScroll = ref(null);
 const reconciliationOpen = ref(false);
 const reconciliationCount = computed(
   () => (state.reconciliation?.active?.total || 0) + (state.reconciliation?.latest?.total || 0),
@@ -56,13 +56,14 @@ const groups = [
 const section = computed(() => route.path.split("/")[1] || "welcome");
 const pageTitle = computed(() => titles[section.value] || "MeldFabric");
 const viewKey = computed(() => route.matched[0]?.name || route.name);
+const contentLayout = computed(() => route.meta.contentLayout || "document");
 
 watch(
   () => route.fullPath,
   async () => {
     mobileMenu.value = false;
     await nextTick();
-    mainContent.value?.scrollTo({ top: 0, behavior: "instant" });
+    mainScroll.value?.scrollTo({ top: 0, behavior: "instant" });
   },
 );
 
@@ -236,12 +237,14 @@ onUnmounted(() => {
           <UiButton variant="ghost" :disabled="state.saving" @click="reload">刷新</UiButton>
         </div>
       </header>
-      <div ref="mainContent" class="main-content">
-        <RouterView v-slot="{ Component }">
-          <MotionPresence enter-only>
-            <component :is="Component" :key="viewKey" />
-          </MotionPresence>
-        </RouterView>
+      <div ref="mainScroll" class="main-scroll" :data-layout="contentLayout">
+        <div class="main-content">
+          <RouterView v-slot="{ Component }">
+            <MotionPresence enter-only>
+              <component :is="Component" :key="viewKey" />
+            </MotionPresence>
+          </RouterView>
+        </div>
       </div>
     </main>
   </div>

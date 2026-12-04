@@ -533,7 +533,7 @@
   min-height: 0;
   display: grid;
   gap: 42px;
-  padding-right: 6px;
+  padding-bottom: var(--main-content-padding-bottom);
   overflow: auto;
   overscroll-behavior: contain;
 }
