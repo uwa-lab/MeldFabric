@@ -14,8 +14,11 @@ from meldfabric.config.structured import GENERIC_JSON_OBJECT_SCHEMA, validate_js
 from meldfabric.errors import (
     AgentNotReadyError,
     ModelCredentialMissingError,
+    ModelServiceError,
+    ModelTimeoutError,
     OptionalDependencyError,
 )
+from meldfabric.models.diagnostics import model_diagnostic_error
 
 if TYPE_CHECKING:
     from meldfabric.storage import SecretReader
@@ -188,13 +191,20 @@ class OpenAICompatibleAdapter:
         headers = dict(provider.headers)
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        async with httpx.AsyncClient(timeout=provider.timeout_seconds) as client:
-            response = await client.get(
-                f"{provider.base_url.rstrip('/')}/models",
-                headers=headers,
+        try:
+            async with httpx.AsyncClient(timeout=provider.timeout_seconds) as client:
+                response = await client.get(
+                    f"{provider.base_url.rstrip('/')}/models",
+                    headers=headers,
+                )
+                response.raise_for_status()
+                payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            error = model_diagnostic_error(exc, provider, api_key=api_key)
+            error_type = (
+                ModelTimeoutError if error["code"] == "MODEL_TIMEOUT" else ModelServiceError
             )
-            response.raise_for_status()
-            payload = response.json()
+            raise error_type(error["message"], details={"provider_id": provider.id}) from exc
         items = payload.get("data", []) if isinstance(payload, dict) else []
         return [
             DiscoveredModel(id=str(item["id"]), metadata=dict(item))

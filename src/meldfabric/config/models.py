@@ -16,6 +16,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from meldfabric.config.structured import (
     validate_database_options,
@@ -34,7 +35,7 @@ from meldfabric.domain.names import (
     model_name,
     version_name,
 )
-from meldfabric.errors import ConfigurationError, PromptRenderError
+from meldfabric.errors import ConfigurationError, PromptRenderError, format_error_message
 from meldfabric.prompts import PromptRenderer
 
 Identifier = Annotated[
@@ -111,7 +112,7 @@ class DatabaseConnection(BaseResource):
                 ),
             )
         except ConfigurationError as exc:
-            raise ValueError(exc.message) from exc
+            raise ValueError(format_error_message(exc.message, exc.details)) from exc
         object.__setattr__(self, "options", options)
         return self
 
@@ -456,7 +457,7 @@ class StructuredOutputConfig(StrictModel):
                     require_object=True,
                 )
             except ConfigurationError as exc:
-                raise ValueError(exc.message) from exc
+                raise ValueError(format_error_message(exc.message, exc.details)) from exc
         return self
 
 
@@ -736,9 +737,10 @@ class WorkspaceConfig(StrictModel):
                 if count > 1
             ]
             if duplicate_names:
-                raise ValueError(
-                    f"resource names must be unique within {collection_name}: "
-                    f"{sorted(duplicate_names)}"
+                raise PydanticCustomError(
+                    "duplicate_name",
+                    "Names already exist in {collection}: {names}",
+                    {"collection": collection_name, "names": ", ".join(sorted(duplicate_names))},
                 )
         for label, collection in (
             ("Agent", self.agents),
@@ -751,7 +753,11 @@ class WorkspaceConfig(StrictModel):
                 if count > 1
             ]
             if duplicate_names:
-                raise ValueError(f"{label} names must be unique: {sorted(duplicate_names)}")
+                raise PydanticCustomError(
+                    "duplicate_name",
+                    "{entity} names already exist: {names}",
+                    {"entity": label, "names": ", ".join(sorted(duplicate_names))},
+                )
 
         bindings = [
             binding

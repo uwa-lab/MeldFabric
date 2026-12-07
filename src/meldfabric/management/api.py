@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meldfabric._version import __version__
 from meldfabric.config.backup import ControlBackupService
@@ -44,6 +45,7 @@ from meldfabric.management.entities import (
     validate_graph_conditions,
     validate_registered_resource,
 )
+from meldfabric.management.errors import error_payload
 from meldfabric.management.mutations import deletion_patch
 from meldfabric.management.playground import (
     PlaygroundTranscriptCollector,
@@ -108,6 +110,7 @@ def create_management_app(
     """Build the combined Strands control and publication service."""
     try:
         from fastapi import Depends, FastAPI, Header, HTTPException, Request
+        from fastapi.exceptions import RequestValidationError
         from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
     except ImportError as exc:
         raise OptionalDependencyError("FastAPI is required to create the service") from exc
@@ -224,13 +227,33 @@ def create_management_app(
         }.get(exc.code, 422)
         return JSONResponse(
             status_code=status,
-            content={
-                "error": {
-                    "code": exc.code,
-                    "message": exc.message,
-                    "details": jsonable(exc.details),
-                }
-            },
+            content=jsonable(error_payload(exc.code, exc.message, exc.details)),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_error(_request: Request, exc: RequestValidationError):
+        return JSONResponse(
+            status_code=422,
+            content=error_payload(
+                "REQUEST_VALIDATION_FAILED",
+                "Request validation failed",
+                {"errors": exc.errors()},
+            ),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(_request: Request, exc: StarletteHTTPException):
+        detail = exc.detail
+        if isinstance(detail, dict):
+            code = detail.get("code", f"HTTP_{exc.status_code}")
+            message = detail.get("message") or code.replace("_", " ").capitalize()
+            details = detail.get("details")
+        else:
+            code, message, details = f"HTTP_{exc.status_code}", str(detail), None
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=error_payload(code, message, details),
+            headers=exc.headers,
         )
 
     @app.get("/health", tags=["system"])
@@ -1185,7 +1208,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        return entity.model_dump(mode="json") | {
+        return next(item for item in agent_kit.tool_catalog() if item["id"] == tool_id) | {
             "config_generation": loaded.config.config_generation
         }
 
@@ -1328,6 +1351,7 @@ def create_management_app(
         return {
             "provider_id": provider_id,
             "configured": True,
+            "resource": updated.model_dump(mode="json"),
             "config_generation": loaded.config.config_generation,
         }
 
@@ -1372,6 +1396,7 @@ def create_management_app(
         return {
             "resource_id": resource_id,
             "configured": True,
+            "resource": updated.model_dump(mode="json"),
             "config_generation": loaded.config.config_generation,
         }
 

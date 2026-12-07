@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from typing import Any
 
 from meldfabric.config.models import ModelProvider, ModelResource
-from meldfabric.errors import public_run_error
+from meldfabric.models.diagnostics import model_diagnostic_error
 from meldfabric.models.registry import ModelAdapter
 
 
@@ -59,24 +58,7 @@ async def probe_model(
                 },
             }
     except Exception as exc:
-        error = public_run_error(exc)
-        message = error.message
-        # Only this admin-only diagnostic exposes a provider's structured error
-        # message. Never return raw response bodies, request headers or traces.
-        from openai import APIStatusError
-
-        if isinstance(exc, APIStatusError) and isinstance(exc.body, dict):
-            body = exc.body.get("error", exc.body)
-            if isinstance(body, dict) and isinstance(body.get("message"), str):
-                message = body["message"]
-        if isinstance(exc, TimeoutError):
-            error.code = "MODEL_TIMEOUT"
-            message = "The configuration test timed out"
-        for value in (api_key, provider.base_url, *provider.headers.values()):
-            if value:
-                message = message.replace(value, "[REDACTED]")
-        message = re.sub(r"(?i)\bBearer\s+\S+|\bsk-[\w-]+", "[REDACTED]", message)
-        return {"ok": False, "error": {"code": error.code, "message": message[:2000]}}
+        return {"ok": False, "error": model_diagnostic_error(exc, provider, api_key=api_key)}
     return {
         "ok": True,
         "protocol": "chat_completions",

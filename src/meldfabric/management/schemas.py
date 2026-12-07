@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, SecretStr, StringConstraints, model_valid
 
 from meldfabric.config.models import ModelProvider, ModelResource, RemoteAgentAuth
 from meldfabric.config.structured import validate_database_options
-from meldfabric.errors import ConfigurationError
+from meldfabric.errors import ConfigurationError, format_error_message
 
 CatalogDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -143,7 +143,7 @@ class BackupRequest(BaseModel):
         try:
             options = validate_database_options(self.options, engine=self.engine)
         except ConfigurationError as exc:
-            raise ValueError(exc.message) from exc
+            raise ValueError(format_error_message(exc.message, exc.details)) from exc
         object.__setattr__(self, "options", options)
         return self
 

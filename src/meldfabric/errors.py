@@ -6,6 +6,26 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def format_error_message(message: str, details: Mapping[str, Any]) -> str:
+    """Include validation reasons in a readable message shared by API error paths."""
+    if errors := details.get("errors"):
+        reasons = []
+        for error in errors:
+            path = error["loc"]
+            if path and path[0] == "body":
+                path = path[1:]
+            location = ".".join(str(part) for part in path)
+            reason = error["msg"].removeprefix("Value error, ")
+            reasons.append(f"{location}: {reason}" if location else reason)
+        return f"{message}:\n" + "\n".join(dict.fromkeys(reasons))
+    if reason := details.get("message") or details.get("reason"):
+        location = ".".join(str(part) for part in details.get("path", []))
+        reason = f"{location}: {reason}" if location else str(reason)
+        if reason != message:
+            return f"{message}:\n{reason}"
+    return message
+
+
 class AgentKitError(Exception):
     """Base class for errors that are safe to map to a stable API error code."""
 
