@@ -118,7 +118,6 @@ class OpenAICompatibleAdapter:
 
         try:
             from strands.models.openai import OpenAIModel
-            from strands.models.openai_responses import OpenAIResponsesModel
             from strands.types.content import ContentBlock
         except ImportError as exc:
             raise OptionalDependencyError(
@@ -165,9 +164,15 @@ class OpenAICompatibleAdapter:
         }
         if model.max_retries is not None:
             client_args["max_retries"] = model.max_retries
-        model_class = (
-            OpenAIResponsesModel if model.protocol == "responses" else MeldFabricOpenAIModel
-        )
+        model_class: type[Any] = MeldFabricOpenAIModel
+        if model.protocol == "responses":
+            try:
+                from strands.models.openai_responses import OpenAIResponsesModel
+            except ImportError as exc:
+                raise OptionalDependencyError(
+                    f"The Strands Responses provider cannot be loaded: {exc}"
+                ) from exc
+            model_class = OpenAIResponsesModel
         return model_class(
             client_args=client_args,
             model_id=model.model_name,
