@@ -8,7 +8,6 @@ import {
   notify,
   references,
   saveEntity,
-  saveSecret,
   saveTool,
   setEditorDirty,
   state,
@@ -258,27 +257,38 @@ async function save() {
         parameter_descriptions: draft.value.parameter_descriptions,
       });
     } else {
-      result = await saveEntity(effectiveType.value, draft.value, creating.value ? null : props.id);
-      if (
-        secret.value &&
+      const credential =
         (effectiveType.value !== "remote_agents" || draft.value.auth.kind !== "none") &&
         ["model_providers", "mcp_servers", "remote_agents"].includes(effectiveType.value)
-      )
-        await saveSecret(effectiveType.value, result.id, secret.value);
+          ? secret.value
+          : null;
+      result = await saveEntity(
+        effectiveType.value,
+        draft.value,
+        creating.value ? null : props.id,
+        credential,
+      );
     }
-    setEditorDirty(false);
-    if (creating.value) {
-      const query = effectiveType.value === "model_providers" ? { entity: "model_providers" } : {};
-      await router.replace({ path: editorPath(props.type, result.id), query });
-    } else {
-      const fresh = collection(effectiveType.value).find((item) => item.id === props.id);
-      if (fresh) {
-        draft.value = clone(fresh);
-        initial.value = JSON.stringify(draft.value);
-      }
+    if (!result) return;
+    secret.value = "";
+    await showSavedEntity(result);
+  } catch (error) {
+    // A credential failure must not cause the next attempt to create a duplicate resource.
+    if (error.savedEntity && creating.value) await showSavedEntity(error.savedEntity);
+  }
+}
+
+async function showSavedEntity(result) {
+  setEditorDirty(false);
+  if (creating.value) {
+    const query = effectiveType.value === "model_providers" ? { entity: "model_providers" } : {};
+    await router.replace({ path: editorPath(props.type, result.id), query });
+  } else {
+    const fresh = collection(effectiveType.value).find((item) => item.id === props.id);
+    if (fresh) {
+      draft.value = clone(fresh);
+      initial.value = JSON.stringify(draft.value);
     }
-  } catch {
-    // Store operations already provide the user-facing error notification.
   }
 }
 
@@ -301,7 +311,11 @@ async function remove() {
 }
 
 async function showReferences() {
-  referenceData.value = await references(props.id);
+  try {
+    referenceData.value = await references(props.id);
+  } catch (error) {
+    notify(error.message, true);
+  }
 }
 
 async function showTopology() {

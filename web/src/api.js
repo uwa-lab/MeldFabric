@@ -9,16 +9,23 @@ export const credentials = {
 };
 const resolvePath = (path) =>
   path === "/admin" || path.startsWith("/admin/") ? adminBase + path.slice(6) : rootPath + path;
-export function errorMessage(body) {
-  const error = body?.error || body?.detail;
+export function errorMessage(body, status) {
   return (
-    error?.message ||
-    (Array.isArray(error)
-      ? error.map((item) => item.msg || "字段无效").join("；")
-      : typeof body === "string"
-        ? body
-        : "操作失败，请检查输入或运行诊断。")
+    body?.error?.message ||
+    (typeof body?.detail === "string" ? body.detail : null) ||
+    (typeof body === "string" && body.trim() ? body : null) ||
+    `Request failed${status ? ` (HTTP ${status})` : ""}.`
   );
+}
+
+function requestError(response, body) {
+  const error = new Error(errorMessage(body, response.status));
+  error.status = response.status;
+  error.body = body;
+  if (response.status === 401) window.dispatchEvent(new Event("meldfabric:unauthorized"));
+  if (body?.error?.code === "MANAGEMENT_DISABLED")
+    window.dispatchEvent(new Event("meldfabric:management-disabled"));
+  return error;
 }
 export async function api(path, options = {}) {
   const { key = credentials.get(), ...request } = options;
@@ -39,13 +46,7 @@ export async function api(path, options = {}) {
     body = text;
   }
   if (!response.ok) {
-    const error = new Error(errorMessage(body));
-    error.status = response.status;
-    error.body = body;
-    if (response.status === 401) window.dispatchEvent(new Event("meldfabric:unauthorized"));
-    if (body?.error?.code === "MANAGEMENT_DISABLED")
-      window.dispatchEvent(new Event("meldfabric:management-disabled"));
-    throw error;
+    throw requestError(response, body);
   }
   return body;
 }
@@ -71,11 +72,7 @@ export async function streamSSE(path, body, { signal, onEvent, onOpen } = {}) {
     } catch {
       // Keep non-JSON gateway errors readable.
     }
-    const error = new Error(errorMessage(payload));
-    error.status = response.status;
-    error.body = payload;
-    if (response.status === 401) window.dispatchEvent(new Event("meldfabric:unauthorized"));
-    throw error;
+    throw requestError(response, payload);
   }
   onOpen?.({
     runId: response.headers.get("X-MeldFabric-Playground-Run-ID"),

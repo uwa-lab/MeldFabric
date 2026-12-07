@@ -251,7 +251,10 @@ async function testCurrent(silent = false) {
     if (!silent) {
       if (props.type === "databases")
         notify(
-          `数据库连接正常${result.value?.capabilities?.length ? ` · ${result.value.capabilities.join("、")}` : ""}`,
+          result.value?.reachable
+            ? `数据库连接正常${result.value?.capabilities?.length ? ` · ${result.value.capabilities.join("、")}` : ""}`
+            : result.value?.error || "Database connection test failed",
+          !result.value?.reachable,
         );
       if (props.type === "mcp_servers")
         notify(

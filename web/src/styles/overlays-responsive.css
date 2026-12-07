@@ -271,6 +271,7 @@ dialog::backdrop {
 }
 .toast p {
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 .toast button {
   width: 28px;

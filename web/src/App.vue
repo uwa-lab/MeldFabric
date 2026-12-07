@@ -2,7 +2,15 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { credentials, rootPath } from "./api.js";
-import { state, dirty, load, logout, applyLatestConfig, dismissNotification } from "./store.js";
+import {
+  state,
+  dirty,
+  load,
+  logout,
+  notify,
+  applyLatestConfig,
+  dismissNotification,
+} from "./store.js";
 import { confirmAction, confirmation } from "./dialogs.js";
 import { titles } from "./domain/metadata.js";
 import Icon from "./components/Icon.vue";
@@ -77,7 +85,7 @@ async function login() {
     key.value = "";
   } catch (error) {
     credentials.set("");
-    loginError.value = error.status === 401 ? "管理员 Key 无效" : error.message;
+    loginError.value = error.message;
   } finally {
     authenticating.value = false;
   }
@@ -85,7 +93,11 @@ async function login() {
 
 async function reload() {
   if (dirty.value && !(await confirmAction("放弃当前页面尚未保存的修改？"))) return;
-  await load();
+  try {
+    await load();
+  } catch (error) {
+    notify(error.message, true);
+  }
 }
 
 async function exit() {
@@ -119,7 +131,7 @@ onMounted(async () => {
     if (credentials.get()) await load();
   } catch (error) {
     credentials.set("");
-    loginError.value = error.status === 401 ? "请重新输入管理员 Key" : error.message;
+    loginError.value = error.message;
   } finally {
     starting.value = false;
   }

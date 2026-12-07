@@ -51,25 +51,35 @@ async function loadKeys() {
     keys.value = (
       await api(`/admin/endpoints/${props.entityId}/keys?include_inactive=false`)
     ).items;
+  } catch (error) {
+    notify(error.message, true);
   } finally {
     loadingKeys.value = false;
   }
 }
 
 async function createKey(kind) {
-  revealed.value = await post(`/admin/endpoints/${props.entityId}/keys`, {
-    kind,
-  });
-  await loadKeys();
+  try {
+    revealed.value = await post(`/admin/endpoints/${props.entityId}/keys`, {
+      kind,
+    });
+    await loadKeys();
+  } catch (error) {
+    notify(error.message, true);
+  }
 }
 
 async function setStatus(key, status) {
-  await api(`/admin/keys/${key.id}`, {
-    method: "PATCH",
-    body: JSON.stringify({ status }),
-  });
-  notify(status === "revoked" ? "Key 已撤销" : "Key 状态已更新");
-  await loadKeys();
+  try {
+    await api(`/admin/keys/${key.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    });
+    notify(status === "revoked" ? "Key 已撤销" : "Key 状态已更新");
+    await loadKeys();
+  } catch (error) {
+    notify(error.message, true);
+  }
 }
 
 onMounted(loadKeys);

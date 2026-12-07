@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api, post } from "../api.js";
-import { load, logout, notify, state } from "../store.js";
+import { logout, notify, refreshAfterMutation, state } from "../store.js";
 import { confirmAction } from "../dialogs.js";
 import { validateFields } from "../formValidation.js";
 import StructuredSettings from "../components/StructuredSettings.vue";
@@ -83,7 +83,7 @@ async function saveSystem() {
   if (savingSystem.value || !(await validateFields(systemForm.value))) return;
   savingSystem.value = true;
   try {
-    await api("/admin/config", {
+    const result = await api("/admin/config", {
       method: "PATCH",
       body: JSON.stringify({
         patch: {
@@ -93,8 +93,8 @@ async function saveSystem() {
         expected_catalog_digest: state.features.code_catalog_digest,
       }),
     });
-    await load();
-    notify("系统设置已保存");
+    state.config.config_generation = result.config_generation;
+    await refreshAfterMutation("系统设置已保存");
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -142,7 +142,7 @@ async function saveStartupSettings() {
     notify("HTTP 启动设置已保存");
   } catch (error) {
     startupNeedsReload.value = error.status === 409;
-    notify(startupNeedsReload.value ? "请重新读取 HTTP 启动设置后再保存" : error.message, true);
+    notify(error.message, true);
   } finally {
     startupBusy.value = false;
   }
@@ -286,7 +286,13 @@ async function disableManagement() {
   }
 }
 
-onMounted(() => Promise.all([loadSnapshots(), loadStartupSettings()]));
+onMounted(async () => {
+  try {
+    await Promise.all([loadSnapshots(), loadStartupSettings()]);
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
 </script>
 
 <template>

@@ -179,7 +179,7 @@ async function loadConversation(id, { silent = false } = {}) {
     if (error.status === 404) {
       await loadDirectory();
       await router.replace("/playground");
-      notify("这条调试会话已不存在", true);
+      notify(error.message, true);
       return;
     }
     throw error;

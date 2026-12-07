@@ -137,7 +137,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         page.get_by_label("服务地址").fill("https://models.test/v1")
         page.get_by_label("API Key").fill("browser-model-key")
         page.get_by_role("button", name="保存").click()
-        expect(page.locator(".toast", has_text="凭据已加密保存")).to_be_visible()
+        expect(page.locator(".toast", has_text="配置与凭据已保存")).to_be_visible()
         provider_id = kit.config.resources.model_providers[0].id
         expect(page).to_have_url(
             origin + f"/admin/ui/resources/models/{provider_id}?entity=model_providers"
