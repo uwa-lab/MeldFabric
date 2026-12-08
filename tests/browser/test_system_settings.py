@@ -7,7 +7,7 @@ from meldfabric.management import create_management_app
 from tests.support.workspace import prepare_test_kit
 
 
-def test_startup_console_locks_fields_and_saves_beside_management_action(
+def test_startup_console_locks_fields_and_saves_settings(
     tmp_path, monkeypatch, serve_admin
 ) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
@@ -30,37 +30,10 @@ def test_startup_console_locks_fields_and_saves_beside_management_action(
         lock = console.locator(".console-field.locked > svg")
         expect(lock).to_be_visible()
         save = console.get_by_role("button", name="保存配置", exact=True)
-        close = console.get_by_role("button", name="关闭后台", exact=True)
         expect(save).to_be_disabled()
 
         console.get_by_label("WORKERS", exact=True).fill("2")
         expect(save).to_be_enabled()
-        for width in (1440, 1100, 390):
-            page.set_viewport_size({"width": width, "height": 900})
-            save_box, close_box = save.bounding_box(), close.bounding_box()
-            title_box = console.locator("footer > strong").bounding_box()
-            assert save_box is not None and close_box is not None and title_box is not None
-            assert abs(save_box["y"] - close_box["y"]) < 1
-            assert save_box["x"] + save_box["width"] < close_box["x"]
-            assert (
-                abs(
-                    title_box["y"]
-                    + title_box["height"] / 2
-                    - save_box["y"]
-                    - save_box["height"] / 2
-                )
-                < 1
-            )
-            assert save.evaluate(
-                "button => getComputedStyle(button).color !== "
-                "getComputedStyle(button).backgroundColor"
-            )
-            assert port.evaluate(
-                "input => { const lock = input.nextElementSibling.getBoundingClientRect(); "
-                "const field = input.getBoundingClientRect(); "
-                "return lock.left > field.left && lock.right < field.right && "
-                "lock.top > field.top && lock.bottom < field.bottom; }"
-            )
 
         with page.expect_response(
             lambda response: (

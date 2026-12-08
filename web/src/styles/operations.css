@@ -315,7 +315,7 @@
   background: var(--ink-control-muted);
 }
 .runtime-console header small,
-.runtime-console footer small {
+.runtime-console footer .ui-description {
   color: var(--ink-muted);
 }
 .console-grid {
@@ -363,23 +363,12 @@
   color: var(--ink-control-muted);
 }
 .runtime-console > footer {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 5px 16px;
   margin: 0 20px;
   padding: 15px 0;
   border-top: 1px solid var(--ink-chip);
 }
-.runtime-console > footer > small {
-  grid-column: 1 / -1;
-  grid-row: 2;
-}
 .console-actions {
-  grid-column: 2;
-  grid-row: 1;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-shrink: 0;
 }
 .snapshot-workbench {
   padding: 22px;

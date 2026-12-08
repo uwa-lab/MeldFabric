@@ -362,9 +362,11 @@ onMounted(async () => {
               </span>
             </label>
           </div>
-          <footer>
-            <strong>管理后台</strong>
-            <small role="status">{{ startupDescription }}</small>
+          <footer class="subsection-heading">
+            <div class="heading-copy">
+              <strong>管理后台</strong>
+              <UiDescription role="status">{{ startupDescription }}</UiDescription>
+            </div>
             <div class="button-row console-actions">
               <UiButton v-if="startupNeedsReload" :busy="startupBusy" @click="loadStartupSettings">
                 重新读取
