@@ -8,11 +8,13 @@ import {
   orchestrationKinds,
   resourceSections,
   extensionSections,
+  directoryDescriptions,
   valueLabel,
 } from "../domain/metadata.js";
 import SearchField from "../components/SearchField.vue";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 import CodeRegistrationCatalog from "../components/CodeRegistrationCatalog.vue";
+import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const props = defineProps({ type: String });
 const router = useRouter();
@@ -41,18 +43,7 @@ const title = computed(() =>
       resourceSections[props.type]?.label ||
       extensionSections[props.type]?.label,
 );
-const descriptions = {
-  endpoints: "每个端点对应一个 Agent 或编排，可独立设置协议和访问 Key。",
-  models: "先添加服务商，再通过服务商发现并注册模型。",
-  tools: "导入含 @register.tool 的 Python 模块后，可在这里编辑模型看到的工具说明。",
-  mcp_servers: "通过 Streamable HTTP 接入 MCP 工具。",
-  remote_agents: "通过 Agent Card 发现 A2A 服务，并将其挂载到本地 Agent。",
-  skill_sources: "Skill 位于包含 SKILL.md 的子目录中。",
-  hooks: "从已注册的 Hook 创建配置，再挂载到 Agent。",
-  interventions: "使用人工确认的 Agent 需要启用会话快照。",
-  graph_conditions: "在 Graph 的路径条件配置中选择条件，并为每条边填写参数。",
-};
-const description = computed(() => descriptions[props.type]);
+const description = computed(() => directoryDescriptions[props.type]);
 const source = computed(() => collection(props.type));
 const items = computed(() =>
   source.value.filter((item) => {
@@ -168,11 +159,7 @@ function summary(item, type = props.type) {
 <template>
   <div class="directory-page">
     <header class="page-heading">
-      <div>
-        <p class="eyebrow">{{ type.toUpperCase() }}</p>
-        <h1>{{ title }}</h1>
-        <UiDescription v-if="description">{{ description }}</UiDescription>
-      </div>
+      <PageHeadingCopy :eyebrow="type.toUpperCase()" :title="title" :description="description" />
       <div class="heading-actions">
         <template v-if="isModels">
           <UiButton variant="secondary" @click="create('model_providers')">添加服务商</UiButton>

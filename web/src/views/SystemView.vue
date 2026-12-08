@@ -12,6 +12,7 @@ import SettingRow from "../components/SettingRow.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 import ConfigurationModes from "../components/ConfigurationModes.vue";
 import Icon from "../components/Icon.vue";
+import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const snapshots = ref([]);
 const label = ref("");
@@ -299,12 +300,11 @@ onMounted(async () => {
   <div class="route-view">
     <div class="page system-page">
       <section class="management-hero">
-        <div>
-          <p class="eyebrow">SYSTEM CONTROL</p>
-          <h1 :title="systemDraft.workspace.name">
-            {{ systemDraft.workspace.name }}
-          </h1>
-        </div>
+        <PageHeadingCopy
+          eyebrow="SYSTEM CONTROL"
+          :title="systemDraft.workspace.name"
+          description="管理工作空间、服务启动设置、配置快照与数据库备份。"
+        />
         <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
       </section>
 

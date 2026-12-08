@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import CodeExample from "../components/CodeExample.vue";
+import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 import {
   conditionCode,
   hookGroupCode,
@@ -86,13 +87,11 @@ const interventionActions = [
 <template>
   <div class="page developer-page">
     <section class="management-hero">
-      <div>
-        <p class="eyebrow">DEVELOPER GUIDE</p>
-        <h1>从注册到运行，逐步扩展 Agent</h1>
-        <UiDescription>
-          在启动代码中导入注册模块，后台即可发现。省略 id 时，移动模块或重命名会使旧挂载失效。
-        </UiDescription>
-      </div>
+      <PageHeadingCopy
+        eyebrow="DEVELOPER GUIDE"
+        title="从注册到运行，逐步扩展 Agent"
+        description="在启动代码中导入注册模块，后台即可发现。省略 id 时，移动模块或重命名会使旧挂载失效。"
+      />
     </section>
 
     <div class="docs-layout">

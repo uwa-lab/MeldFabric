@@ -11,6 +11,22 @@ export const titles = {
   developer: "开发指南",
 };
 
+export const directoryDescriptions = {
+  agents: "配置模型、Prompt、会话记忆与工具能力。",
+  orchestrations: "通过 Agent as Tool、Swarm、Graph 或 Workflow 组织多 Agent 协作。",
+  endpoints: "每个端点对应一个 Agent 或编排，可独立设置协议和访问 Key。",
+  models: "先添加服务商，再通过服务商发现并注册模型。",
+  databases: "配置可供会话快照、长期记忆和插件复用的数据库连接。",
+  tools: "导入含 @register.tool 的 Python 模块后，可在这里编辑模型看到的工具说明。",
+  mcp_servers: "通过 Streamable HTTP 接入 MCP 工具。",
+  remote_agents: "通过 Agent Card 发现 A2A 服务，并将其挂载到本地 Agent。",
+  skill_sources: "Skill 位于包含 SKILL.md 的子目录中。",
+  plugins: "从内置模板或代码注册项创建插件，挂载到 Agent 后启用。",
+  hooks: "从已注册的 Hook 创建配置，再挂载到 Agent。",
+  interventions: "配置调用前后的放行、拒绝、引导或人工确认规则。",
+  graph_conditions: "在 Graph 的路径条件配置中选择条件，并为每条边填写参数。",
+};
+
 export const resourceSections = {
   models: { label: "模型", description: "服务商连接、能力与推理参数" },
   databases: { label: "数据库", description: "为会话、记忆和插件提供存储" },

@@ -31,12 +31,6 @@
 .management-hero > div:first-child {
   min-width: 0;
 }
-.management-hero h1 {
-  margin-top: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .management-hero > div:first-child > .ui-description {
   max-width: 760px;
   font-size: var(--font-13);

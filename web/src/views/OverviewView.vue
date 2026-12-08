@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import { state } from "../store.js";
+import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const stats = computed(() => [
   ["Agents", state.config.agents.length, "/agents"],
@@ -38,13 +39,11 @@ const steps = [
 <template>
   <div class="page welcome-page">
     <header class="welcome-heading">
-      <div>
-        <p class="eyebrow">WORKSPACE</p>
-        <h1 :title="state.config.workspace.name">
-          {{ state.config.workspace.name }}
-        </h1>
-        <UiDescription>配置修改需要先保存，再应用到运行服务。</UiDescription>
-      </div>
+      <PageHeadingCopy
+        eyebrow="WORKSPACE"
+        :title="state.config.workspace.name"
+        description="配置修改需要先保存，再应用到运行服务。"
+      />
     </header>
 
     <section class="stat-grid" aria-label="工作空间状态">

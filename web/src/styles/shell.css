@@ -252,6 +252,17 @@
   width: 100%;
   min-width: 0;
 }
+.heading-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.heading-copy h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .page-heading,
 .editor-heading,
 .welcome-heading {
@@ -266,18 +277,6 @@
   min-width: 0;
   max-width: 720px;
 }
-.welcome-heading h1 {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.page-heading h1,
-.welcome-heading h1,
 .editor-heading h1 {
   margin-top: 5px;
-}
-.page-heading p:not(.eyebrow),
-.welcome-heading p:not(.eyebrow) {
-  margin-top: 7px;
-  color: var(--muted);
 }

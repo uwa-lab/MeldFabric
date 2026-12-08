@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { api } from "../api.js";
 import { state } from "../store.js";
+import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const loading = ref(false);
 const status = computed(() => state.configStatus);
@@ -69,16 +70,11 @@ onMounted(refresh);
 <template>
   <div class="page diagnostics-page">
     <section class="management-hero diagnostic-hero" :class="health.tone">
-      <div>
-        <p class="eyebrow">RUNTIME HEALTH</p>
-        <h1>{{ health.label }}</h1>
-        <UiDescription>
-          {{ readyInstances }}/{{ instances.length }} 个实例就绪 · {{ availableAdapters }}/{{
-            adapters.length
-          }}
-          项可选能力可用
-        </UiDescription>
-      </div>
+      <PageHeadingCopy
+        eyebrow="RUNTIME HEALTH"
+        :title="health.label"
+        :description="`${readyInstances}/${instances.length} 个实例就绪 · ${availableAdapters}/${adapters.length} 项可选能力可用`"
+      />
       <UiButton variant="secondary" :busy="loading" @click="refresh"> 重新检查 </UiButton>
     </section>
 
