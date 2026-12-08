@@ -287,17 +287,8 @@
 .code-catalog > .empty-state {
   border-top: 0;
 }
-.configured-directory-head {
-  min-height: 52px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 11px;
-}
-.configured-directory-head > span {
-  color: var(--muted);
-  font-size: var(--font-12);
+.directory-section-title {
+  margin-bottom: 12px;
 }
 .template-gallery > header {
   margin-bottom: 13px;

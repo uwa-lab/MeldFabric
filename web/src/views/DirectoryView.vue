@@ -285,15 +285,12 @@ function summary(item, type = props.type) {
     </template>
 
     <template v-else-if="!isGraphConditions">
-      <header
+      <div
         v-if="['plugins', 'hooks', 'interventions'].includes(type)"
-        class="configured-directory-head"
+        class="directory-section-title"
       >
-        <div>
-          <h2>配置实例</h2>
-        </div>
-        <span>{{ source.length }}</span>
-      </header>
+        <h2>配置实例</h2>
+      </div>
       <div class="directory-toolbar">
         <SearchField v-model="search" placeholder="搜索名称…" />
         <div class="segmented-filter" aria-label="状态筛选">
