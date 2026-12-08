@@ -302,6 +302,24 @@ dialog::backdrop {
   position: absolute;
 }
 
+@container (max-width: 480px) {
+  .code-catalog-list article {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .code-catalog-actions {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .code-catalog-copy footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .code-catalog-copy footer code,
+  .code-catalog-copy footer small {
+    max-width: 100%;
+  }
+}
+
 @media (max-width: 1100px) {
   .stat-grid {
     grid-template-columns: repeat(3, 1fr);
@@ -430,24 +448,6 @@ dialog::backdrop {
   }
   .template-grid {
     grid-template-columns: 1fr;
-  }
-  .code-catalog-list article {
-    grid-template-columns: 38px minmax(0, 1fr);
-  }
-  .code-catalog-list article > .ui-button,
-  .code-catalog-usage {
-    grid-column: 2;
-    justify-self: start;
-  }
-  .code-catalog-copy footer {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .code-catalog-copy footer code {
-    max-width: 100%;
-  }
-  .code-catalog-copy footer small {
-    max-width: 100%;
   }
 }
 

@@ -183,6 +183,7 @@
   background: var(--soft);
 }
 .code-catalog {
+  container-type: inline-size;
   margin-bottom: 30px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -236,20 +237,19 @@
   display: grid;
   gap: 3px;
 }
-.code-catalog-copy > div {
+.code-catalog-name {
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.code-catalog-copy > div > strong {
-  min-width: 0;
-  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.code-catalog-copy > div > span,
+.code-catalog-actions {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.code-catalog-kind,
 .code-catalog-usage {
   padding: 2px 6px;
   border-radius: var(--radius-round);
