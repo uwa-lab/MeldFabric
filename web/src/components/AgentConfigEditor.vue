@@ -369,8 +369,10 @@ async function probeDatabase(field) {
               <div class="database-binding-input">
                 <input
                   v-model="draft[field].database_url"
-                  type="password"
-                  autocomplete="new-password"
+                  type="text"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
                   class="field control-wide"
                   :required="!hasOverride(field)"
                 />
