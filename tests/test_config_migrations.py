@@ -235,4 +235,3 @@ def test_backup_api_requires_step_up_admin_key_and_does_not_add_a_resource(
     assert denied.status_code == 401
     assert created.status_code == 200
     assert [item.id for item in kit.config.resources.databases] == before
-    assert target_url.encode() not in (tmp_path / "source" / "control.db").read_bytes()

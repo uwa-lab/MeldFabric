@@ -51,6 +51,7 @@ ResourceName = Annotated[
 ]
 PromptVersionName = Annotated[str, BeforeValidator(version_name)]
 JsonObject = Annotated[dict[str, Any], AfterValidator(validate_json_object)]
+DEFAULT_DATABASE_REF = "db_default"
 
 
 class StrictModel(BaseModel):
@@ -97,11 +98,15 @@ class BaseResource(StrictModel):
 
 class DatabaseConnection(BaseResource):
     engine: DatabaseEngine
-    url: str
+    url: str = ""
     options: JsonObject = Field(default_factory=dict)
+    database_secret_ref: Identifier | None = None
+    use_agent_database: bool = False
 
     @model_validator(mode="after")
     def options_match_engine(self) -> DatabaseConnection:
+        if self.use_agent_database and (self.options or self.url or self.database_secret_ref):
+            raise ValueError("the default Agent database uses deployment settings")
         try:
             options = validate_database_options(
                 self.options,
@@ -704,7 +709,7 @@ class RuntimeConfig(StrictModel):
 
 
 class WorkspaceConfig(StrictModel):
-    schema_version: Literal["5"] = "5"
+    schema_version: Literal["9"] = "9"
     config_generation: int = Field(default=1, ge=1)
     workspace: WorkspaceInfo
     resources: ResourcesConfig = Field(default_factory=ResourcesConfig)
@@ -712,6 +717,20 @@ class WorkspaceConfig(StrictModel):
     orchestrations: list[OrchestrationDefinition] = Field(default_factory=list)
     endpoints: list[PublishedEndpoint] = Field(default_factory=list)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    default_database_ref: Identifier = DEFAULT_DATABASE_REF
+
+    def validate_default_database(self) -> None:
+        defaults = [
+            database for database in self.resources.databases if database.use_agent_database
+        ]
+        if (
+            len(defaults) != 1
+            or defaults[0].id != self.default_database_ref
+            or not defaults[0].enabled
+        ):
+            raise ConfigurationError(
+                "the default Agent database must use the deployment connection"
+            )
 
     @model_validator(mode="after")
     def validate_identity_and_references(self) -> WorkspaceConfig:

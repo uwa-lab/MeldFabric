@@ -46,7 +46,7 @@ python app.py
 - OpenAPI：`http://127.0.0.1:8000/docs`
 - 运行诊断：`http://127.0.0.1:8000/ready`
 
-如果没有传入控制数据库，MeldFabric 会创建 `.meldfabric/control.db`。如果首次启动也没有提供管理员 Key，服务会随机生成一个并在初始化日志中显示一次。
+未配置系统库时，新工作区会使用 `.meldfabric/system.db`。如果首次启动也没有提供管理员 Key，服务会随机生成一个并在初始化日志中显示一次。
 
 进入后台后，按以下顺序完成首个端点：
 
@@ -93,26 +93,33 @@ MeldFabric 使用统一的 `register` 入口：
 
 插件、Hook 和 Intervention 的完整签名及双模式示例可在管理后台“开发指南”中查看。
 
-## 控制数据库与密钥
+## 数据库与密钥
 
-可以显式指定独立的控制数据库：
+通过 `system_db` 和 `agent_db` 分别指定系统库和 Agent 存储库的完整连接 URL：
 
 ```python
 kit = AgentKit(
-    "postgresql://user:password@database.example.com/meldfabric",
-    admin_key_env="MELDFABRIC_ADMIN_KEY",
+    system_db="postgresql://meldfabric@system-db/meldfabric_system",
+    agent_db="postgresql://meldfabric@agent-db/meldfabric_agent",
 )
+kit.run(admin_key_env="MELDFABRIC_ADMIN_KEY")
 ```
 
-控制数据库保存系统配置、配置快照、加密凭据、访问 Key 哈希和运行协调数据。Agent 的会话、长期记忆等业务数据使用后台创建的数据库资源，两者相互独立。
+系统库保存配置、快照、加密凭据和运行协调数据。Agent 存储库保存默认的会话、长期记忆和插件数据。两个库可以位于同一实例，也可以使用独立服务。MySQL 和 PostgreSQL 的目标库由部署时创建。省略 `agent_db` 时，应用按 `<系统库名>_agent` 派生同实例的存储库名。派生名超出长度限制时，须显式设置 `agent_db`。已有部署可在 `agent_db` 中填入原 Agent 存储库的连接 URL。
 
-出站凭据由工作空间密钥加密。默认密钥文件位于 `.meldfabric/keys/<workspace_id>.key`；备份或迁移控制数据库时也必须安全迁移该文件。
+SQLite 的 `AgentKit()` 默认在状态目录使用 `system.db` 和 `agent.db`。
+
+「系统设置 → 数据库」显示两个库名。同实例共用一条地址，独立服务分别显示地址，两库均可测试连接。修改部署连接后重启生效。Agent 的会话和长期记忆可以各自覆盖、测试连接。
+
+只配置系统库时，可写成 `AgentKit(system_db=url)` 或 `AgentKit(url)`。本版本使用 v9 配置。已有 v8 或更早的配置及快照须使用对应版本读取。在新路径启动会初始化独立的工作区，原有数据库文件原地保留。
+
+出站凭据由工作空间密钥加密。默认密钥文件位于 `.meldfabric/keys/<workspace_id>.key`，备份或迁移系统库时也需要保存该文件。
 
 配置“保存”只创建新的配置版本；点击“应用配置”后，新任务才使用它，正在执行的任务继续使用启动时的配置。
 
-控制库表结构在服务启动时由 Alembic 升级，内置多 Worker 模式由主进程先完成准备。涉及表结构变化时，请先备份并停止旧实例，再启动新版本。迁移支持从当前统一基线开始，此前开发版本的控制库需要重建。
+系统库表结构在服务启动时由 Alembic 升级，内置多 Worker 模式由主进程先完成准备。涉及表结构变化时，请先备份并停止旧实例，再启动新版本。迁移支持从当前统一基线开始，此前开发版本的系统库需要重建。
 
-完整备份会在指定目标库创建当前结构、复制并校验数据，完成后可将该地址作为启动连接。覆盖备份需要明确确认，目标应处于离线状态。Agent 业务数据库和工作空间密钥文件需另行备份。
+系统库备份会在指定目标库创建当前结构、复制并校验系统表。覆盖备份需要明确确认，目标应处于离线状态。Agent 数据表和工作空间密钥文件需另行备份，包括历史绑定仍在使用的库。恢复配置快照会还原绑定，两个部署库的连接由启动配置决定。
 
 ## 本地开发
 
@@ -133,7 +140,7 @@ bash scripts/build-package.sh
 
 脚本会先构建 Vue 管理后台，再执行 Python 打包。不要直接用 `uv build` 代替完整构建。
 
-修改控制库的表定义后，用独立的开发数据库生成迁移。检查列改名和历史数据回填，在 SQLite、MySQL、PostgreSQL 上验证带数据升级与重试行为。已发布的迁移保持不变，修正通过新增迁移完成。配置 JSON 的格式转换集中在 `config/documents.py`，读取时转换，历史配置原文保留。
+修改系统库的表定义后，用独立的开发数据库生成迁移。检查列改名和历史数据回填，在 SQLite、MySQL、PostgreSQL 上验证带数据升级与重试行为。已发布的迁移保持不变，修正通过新增迁移完成。配置 JSON 的格式转换集中在 `config/documents.py`，读取时转换，历史配置原文保留。
 
 ```bash
 export MELDFABRIC_MIGRATION_DATABASE=sqlite:////tmp/meldfabric-migrations.db

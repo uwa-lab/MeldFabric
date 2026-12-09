@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { post } from "../api.js";
 import { state, collection } from "../store.js";
 import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
@@ -31,7 +32,7 @@ const options = (items, empty = "不使用") => [
     })),
 ];
 const modelOptions = computed(() => options(collection("models"), "尚未选择"));
-const databaseOptions = computed(() => options(collection("databases")));
+const defaultDatabaseRef = computed(() => state.config.default_database_ref);
 const jsonObjectSchema = computed(
   () =>
     state.features?.structured_schemas?.json_object || {
@@ -59,25 +60,82 @@ function setRemoteSession(binding, value) {
   if (value === "per_call") binding.interaction_policy = "fail";
 }
 
-function enableSession(value) {
-  draft.value.session_manager = value
-    ? {
-        database_ref: collection("databases")[0]?.id || null,
-        save_latest_on: "invocation",
-        checkpointing: false,
-      }
-    : null;
+const persistenceFields = [
+  {
+    field: "session_manager",
+    title: "会话快照",
+    description: "保存会话消息和 Agent 状态，支持恢复中断。",
+    defaults: { save_latest_on: "invocation", checkpointing: false },
+  },
+  {
+    field: "memory_manager",
+    title: "长期记忆",
+    description: "每个 Agent 按用户分别保存记忆。",
+    defaults: { namespace: null, search_tool: true, add_tool: false, injection: true },
+  },
+];
+const databaseModes = [
+  { value: "default", label: "使用系统默认" },
+  { value: "custom", label: "自定义连接" },
+];
+const connectionStates = reactive({});
+for (const { field } of persistenceFields) {
+  connectionStates[field] = { custom: false, probe: null, message: "" };
+  watch(
+    [() => draft.value[field], () => draft.value[field]?.database_url],
+    ([binding], [previous]) => {
+      if (binding !== previous) connectionStates[field].custom = false;
+      clearProbe(field);
+    },
+    { flush: "sync" },
+  );
 }
-function enableMemory(value) {
-  draft.value.memory_manager = value
-    ? {
-        database_ref: collection("databases")[0]?.id || null,
-        namespace: null,
-        search_tool: true,
-        add_tool: false,
-        injection: true,
-      }
-    : null;
+onBeforeUnmount(() => persistenceFields.forEach(({ field }) => clearProbe(field)));
+
+function hasOverride(field) {
+  const reference = draft.value[field].database_ref;
+  return Boolean(reference && reference !== defaultDatabaseRef.value);
+}
+
+function selectDatabase(field, mode) {
+  connectionStates[field].custom = mode === "custom";
+  if (mode === "default") {
+    draft.value[field].database_ref = defaultDatabaseRef.value;
+    draft.value[field].database_url = "";
+  }
+  clearProbe(field);
+}
+
+function clearProbe(field) {
+  const connection = connectionStates[field];
+  connection.probe?.abort();
+  connection.probe = null;
+  connection.message = "";
+}
+
+async function probeDatabase(field) {
+  clearProbe(field);
+  const connection = connectionStates[field];
+  const probe = new AbortController();
+  connection.probe = probe;
+  try {
+    const result = await post(
+      "/admin/agents/database/test",
+      {
+        field,
+        database_url: draft.value[field].database_url?.trim() || null,
+        agent_id: draft.value.id || null,
+      },
+      { signal: probe.signal },
+    );
+    if (connection.probe === probe) {
+      connection.message = result.reachable ? "数据库连接正常" : result.error || "数据库连接失败";
+    }
+  } catch (error) {
+    if (connection.probe === probe) connection.message = error.message;
+  } finally {
+    if (connection.probe === probe) connection.probe = null;
+  }
 }
 </script>
 
@@ -259,63 +317,100 @@ function enableMemory(value) {
     </section>
 
     <section v-show="tab === 'persistence'" data-agent-tab="persistence" class="editor-panel">
-      <div class="subsection-heading">
-        <div>
-          <h3>会话快照</h3>
-          <UiDescription>保存会话消息和 Agent 状态，支持恢复中断。</UiDescription>
+      <template
+        v-for="({ field, title, description, defaults }, index) in persistenceFields"
+        :key="field"
+      >
+        <div v-if="index" class="section-divider" />
+        <div class="subsection-heading">
+          <div>
+            <h3>{{ title }}</h3>
+            <UiDescription>{{ description }}</UiDescription>
+          </div>
+          <ToggleSwitch
+            :model-value="!!draft[field]"
+            :aria-label="`启用${title}`"
+            @update:model-value="
+              (enabled) =>
+                (draft[field] = enabled ? { ...defaults, database_ref: defaultDatabaseRef } : null)
+            "
+          />
         </div>
-        <ToggleSwitch :model-value="!!draft.session_manager" @update:model-value="enableSession" />
-      </div>
-      <div v-if="draft.session_manager" class="settings-group">
-        <SettingRow title="存储数据库"
-          ><SelectControl
-            v-model="draft.session_manager.database_ref"
-            :options="databaseOptions"
-            required
-        /></SettingRow>
-        <SettingRow title="保存时机"
-          ><SelectControl
-            v-model="draft.session_manager.save_latest_on"
-            :options="[
-              { value: 'invocation', label: '调用结束' },
-              { value: 'message', label: '每条消息' },
-            ]"
-        /></SettingRow>
-        <SettingRow title="启用 Checkpoint" description="为原生干预和恢复记录中间检查点。"
-          ><ToggleSwitch v-model="draft.session_manager.checkpointing"
-        /></SettingRow>
-      </div>
-      <div class="section-divider" />
-      <div class="subsection-heading">
-        <div>
-          <h3>长期记忆</h3>
-          <UiDescription>每个 Agent 按用户分别保存记忆。</UiDescription>
+        <div v-if="draft[field]" class="settings-group persistence-settings">
+          <SettingRow :title="`${title}数据库`">
+            <SelectControl
+              :model-value="
+                connectionStates[field].custom || hasOverride(field) ? 'custom' : 'default'
+              "
+              :options="databaseModes"
+              @update:model-value="selectDatabase(field, $event)"
+            />
+          </SettingRow>
+          <SettingRow v-if="field === 'session_manager'" title="保存时机">
+            <SelectControl
+              v-model="draft[field].save_latest_on"
+              :options="[
+                { value: 'invocation', label: '调用结束' },
+                { value: 'message', label: '每条消息' },
+              ]"
+            />
+          </SettingRow>
+          <SettingRow v-else title="命名空间" description="为同一 Agent 和用户划分独立的记忆空间。">
+            <input v-model="draft[field].namespace" class="field" placeholder="default" />
+          </SettingRow>
+          <SettingRow
+            v-if="connectionStates[field].custom || hasOverride(field)"
+            class="database-binding-credentials"
+            :title="`${title}数据库连接 URL`"
+            :description="hasOverride(field) ? '连接已保存。留空保留当前连接。' : undefined"
+            :required="!hasOverride(field)"
+          >
+            <div class="database-binding-control">
+              <div class="database-binding-input">
+                <input
+                  v-model="draft[field].database_url"
+                  type="password"
+                  autocomplete="new-password"
+                  class="field control-wide"
+                  :required="!hasOverride(field)"
+                />
+                <UiButton
+                  type="button"
+                  variant="secondary"
+                  :aria-label="`测试${title}数据库连接`"
+                  :busy="!!connectionStates[field].probe"
+                  :disabled="
+                    !!connectionStates[field].probe ||
+                    !(hasOverride(field) || draft[field].database_url?.trim())
+                  "
+                  @click="probeDatabase(field)"
+                  >测试连接</UiButton
+                >
+              </div>
+              <UiDescription v-if="connectionStates[field].message" role="status">
+                {{ connectionStates[field].message }}
+              </UiDescription>
+            </div>
+          </SettingRow>
+          <SettingRow
+            v-if="field === 'session_manager'"
+            title="启用 Checkpoint"
+            description="为原生干预和恢复记录中间检查点。"
+            ><ToggleSwitch v-model="draft[field].checkpointing"
+          /></SettingRow>
+          <template v-else>
+            <SettingRow title="记忆搜索工具"
+              ><ToggleSwitch v-model="draft[field].search_tool"
+            /></SettingRow>
+            <SettingRow title="记忆写入工具"
+              ><ToggleSwitch v-model="draft[field].add_tool"
+            /></SettingRow>
+            <SettingRow title="自动注入" description="运行时自动把相关记忆注入上下文。"
+              ><ToggleSwitch v-model="draft[field].injection"
+            /></SettingRow>
+          </template>
         </div>
-        <ToggleSwitch :model-value="!!draft.memory_manager" @update:model-value="enableMemory" />
-      </div>
-      <div v-if="draft.memory_manager" class="settings-group">
-        <SettingRow title="存储数据库"
-          ><SelectControl
-            v-model="draft.memory_manager.database_ref"
-            :options="databaseOptions"
-            required
-        /></SettingRow>
-        <SettingRow title="命名空间" description="为同一 Agent 和用户划分独立的记忆空间。"
-          ><input
-            v-model="draft.memory_manager.namespace"
-            class="field compact-control"
-            placeholder="default"
-        /></SettingRow>
-        <SettingRow title="记忆搜索工具"
-          ><ToggleSwitch v-model="draft.memory_manager.search_tool"
-        /></SettingRow>
-        <SettingRow title="记忆写入工具"
-          ><ToggleSwitch v-model="draft.memory_manager.add_tool"
-        /></SettingRow>
-        <SettingRow title="自动注入" description="运行时自动把相关记忆注入上下文。"
-          ><ToggleSwitch v-model="draft.memory_manager.injection"
-        /></SettingRow>
-      </div>
+      </template>
     </section>
 
     <section v-show="tab === 'extensions'" data-agent-tab="extensions" class="editor-panel">

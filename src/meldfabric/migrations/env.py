@@ -5,7 +5,7 @@ from pathlib import Path
 
 from alembic import context
 from alembic.util.exc import CommandError
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import URL, Connection
 
 from meldfabric.config.repository import ConfigRepository
 from meldfabric.config.sql_types import UTCDateTime
@@ -25,7 +25,7 @@ def render_item(kind, item, _context):
     return False
 
 
-def run_migrations(connection: Connection | None = None, *, url: str | None = None) -> None:
+def run_migrations(connection: Connection | None = None, *, url: str | URL | None = None) -> None:
     metadata = control_metadata()
     context.configure(
         connection=connection,
@@ -49,7 +49,7 @@ def run_cli_migrations() -> None:
     repository = ConfigRepository(database, state_dir=Path.cwd())
     try:
         if context.is_offline_mode():
-            run_migrations(url=repository.database.sync_url)
+            run_migrations(url=repository.database.url)
         else:
             with (
                 repository.engine.connect() as connection,

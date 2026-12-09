@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, model_validator
 
-from meldfabric.config.models import ModelProvider, ModelResource, RemoteAgentAuth
+from meldfabric.config.models import Identifier, ModelProvider, ModelResource, RemoteAgentAuth
 from meldfabric.config.structured import validate_database_options
 from meldfabric.errors import ConfigurationError, format_error_message
 
@@ -38,6 +38,18 @@ class EntityMutationRequest(BaseModel):
     resource: dict[str, Any]
     expected_generation: int | None = None
     expected_catalog_digest: CatalogDigest
+
+
+class SystemDatabaseTestRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    target: Literal["system_db", "agent_db"]
+
+
+class AgentDatabaseTestRequest(BaseModel):
+    field: Literal["session_manager", "memory_manager"]
+    agent_id: Identifier | None = None
+    database_url: SecretStr | None = None
 
 
 class ToolOverrideRequest(BaseModel):

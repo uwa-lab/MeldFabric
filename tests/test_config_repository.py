@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from meldfabric import AgentKit
-from meldfabric.config import ConfigRepository, documents
+from meldfabric.config import ConfigRepository
 from meldfabric.config.models import ModelProvider
 from meldfabric.config.repository import _fingerprint
 from meldfabric.config.schema import (
@@ -20,52 +21,21 @@ from meldfabric.config.schema import (
 from meldfabric.errors import (
     ConfigurationConflictError,
     ConfigurationError,
+    ControlDatabaseCorruptError,
+    ControlDatabaseUnavailableError,
 )
 from meldfabric.storage.schema import SecretRecord
 from tests.support.workspace import prepare_test_kit
-
-
-def test_read_time_document_upgrade_preserves_original_generation(tmp_path, monkeypatch):
-    repository = ConfigRepository(state_dir=tmp_path)
-    repository.initialize()
-    with Session(repository.engine) as session, session.begin():
-        generation = session.scalar(select(ControlConfigGeneration))
-        document = dict(generation.document)
-        document["schema_version"] = "4"
-        document["workspace"] = {**document["workspace"], "old_name": "Historical workspace"}
-        document["workspace"].pop("name")
-        generation.document = document
-        generation.fingerprint = _fingerprint(document)
-
-    def upgrade(value):
-        value["workspace"]["name"] = value["workspace"].pop("old_name")
-        return value
-
-    monkeypatch.setitem(documents._UPGRADES, 4, upgrade)
-    try:
-        assert repository.load_active().config.workspace.name == "Historical workspace"
-        with Session(repository.engine) as session:
-            stored = session.scalar(select(ControlConfigGeneration))
-            assert stored.document == document
-            assert stored.fingerprint == _fingerprint(document)
-    finally:
-        repository.dispose()
+from tests.test_management_api import auth, catalog_digest, generation
 
 
 @pytest.mark.asyncio
-async def test_default_control_database_is_created_and_admin_key_is_hashed(
-    tmp_path: Path,
-) -> None:
+async def test_first_start_admin_key_is_hashed(tmp_path: Path) -> None:
     kit = prepare_test_kit(state_dir=tmp_path)
-    control_path = tmp_path / "control.db"
 
-    assert control_path.exists()
     assert kit.admin_key is not None
     assert kit.admin_key.startswith("meldfabric_admin_")
     assert await kit.verify_admin_key(kit.admin_key)
-    assert kit.admin_key.encode() not in control_path.read_bytes()
-    assert [item.id for item in kit.config.resources.databases] == ["db_default"]
-    assert kit.config.resources.databases[0].url == ("sqlite+aiosqlite:///resources/default.db")
 
     with Session(kit.repository.engine) as session:
         credential = session.scalar(select(ControlAdminCredential))
@@ -113,7 +83,8 @@ async def test_first_start_uses_environment_when_http_key_is_absent(
 
 def test_workspace_and_http_credentials_have_independent_lifecycles(tmp_path: Path) -> None:
     kit = AgentKit(state_dir=tmp_path)
-    assert (tmp_path / "control.db").stat().st_size == 0
+    database_path = kit.repository.database.sqlite_path
+    assert database_path is not None and database_path.stat().st_size == 0
     with TestClient(kit.create_app(management_enabled=False)) as client:
         assert client.get("/health/business").status_code == 200
         assert client.get("/admin/config").status_code == 404
@@ -142,11 +113,13 @@ def test_rebuild_unreadable_draft_from_management(tmp_path: Path) -> None:
             assert generation is not None
             generation.fingerprint = "a" * 64
 
-        assert client.get("/admin/config", headers=headers).status_code == 422
+        corrupt = client.get("/admin/config", headers=headers)
+        assert corrupt.status_code == 422
+        assert corrupt.json()["error"]["code"] == "SYSTEM_DATABASE_CORRUPT"
         assert client.get("/admin/config/snapshots", headers=headers).status_code == 200
         assert client.get("/health/business").status_code == 200
         status = client.get("/admin/runtime/config-status", headers=headers).json()
-        assert status["draft_error"]["code"] == "CONTROL_DATABASE_CORRUPT"
+        assert status["draft_error"]["code"] == "SYSTEM_DATABASE_CORRUPT"
         assert status["active_generation"] == active.config_generation
         response = client.post(
             "/admin/config/rebuild-draft",
@@ -161,6 +134,19 @@ def test_rebuild_unreadable_draft_from_management(tmp_path: Path) -> None:
         assert response.json()["config_generation"] == draft.config.config_generation + 1
         assert kit.runtime_config.config_generation == active.config_generation
         assert client.get("/admin/config", headers=headers).status_code == 200
+
+
+def test_management_reports_unavailable_system_database(tmp_path, monkeypatch):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+
+    async def fail():
+        raise ControlDatabaseUnavailableError("system database operation failed")
+
+    with TestClient(kit.create_app()) as client:
+        monkeypatch.setattr(kit, "asynchronize_management_configuration", fail)
+        response = client.get("/admin/config", headers=auth())
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "SYSTEM_DATABASE_UNAVAILABLE"
 
 
 @pytest.mark.asyncio
@@ -399,3 +385,271 @@ async def test_workspace_identity_cannot_be_changed_by_raw_patch(tmp_path: Path)
         await kit.apatch_config({"workspace": {"id": "ws_replacement"}})
 
     assert kit.config.workspace.id != "ws_replacement"
+
+
+def edit_fields(client: TestClient) -> dict[str, int | str]:
+    return {
+        "expected_generation": generation(client),
+        "expected_catalog_digest": catalog_digest(client),
+    }
+
+
+def apply(client: TestClient):
+    return client.post("/admin/runtime/apply", headers=auth(), json=edit_fields(client))
+
+
+def tables(path) -> set[str]:
+    with sqlite3.connect(path) as connection:
+        return {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [
+        (
+            {"system_db": "sqlite:///same.db", "agent_db": "sqlite:///./same.db"},
+            "use different files",
+        ),
+        (
+            {
+                "system_db": "postgresql://system@DB/same",
+                "agent_db": "postgresql://agent@db/same?host=db:5432",
+            },
+            "must have different names",
+        ),
+        (
+            {"agent_db": "postgresql://agent@db"},
+            "must include a database name",
+        ),
+        ({"system_db": f"postgresql://system@db/{'界' * 20}"}, "specify agent_db"),
+        ({"system_db": f"mysql://system@db/{'a' * 59}"}, "specify agent_db"),
+    ],
+)
+def test_conflicting_database_settings_are_rejected(tmp_path, settings, error):
+    with pytest.raises(ConfigurationError, match=error):
+        AgentKit(**settings, state_dir=tmp_path)
+
+
+def test_sqlite_url_query_is_not_part_of_the_database_filename(tmp_path):
+    prepare_test_kit(system_db="sqlite:///workspace.db?timeout=2", state_dir=tmp_path)
+    assert (tmp_path / "workspace.db").is_file()
+    assert not (tmp_path / "workspace.db?timeout=2").exists()
+
+
+def test_database_resource_api_keeps_saved_url_private(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    resource = {"name": "private", "engine": "sqlite", "url": "sqlite:///private.db"}
+    with TestClient(kit.create_app()) as client:
+        path = "/admin/resources/databases"
+        created = client.post(
+            path, headers=auth(), json={**edit_fields(client), "resource": resource}
+        )
+        assert created.status_code == 200, created.text
+        assert created.json()["url"] == ""
+        assert "private.db" not in created.text
+        assert "private.db" not in client.get(path, headers=auth()).text
+        database_path = f"{path}/{created.json()['id']}"
+        updated = client.put(
+            database_path,
+            headers=auth(),
+            json={**edit_fields(client), "resource": {**resource, "url": ""}},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["database_secret_ref"] == created.json()["database_secret_ref"]
+        probed = client.post(f"{database_path}/test", headers=auth())
+        assert probed.json()["reachable"] is True
+        assert "private.db" not in probed.text
+
+
+def test_agent_database_probe_uses_each_binding_without_persisting_changes(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    (tmp_path / "broken.db").mkdir()
+    path = "/admin/agents/database/test"
+    with TestClient(kit.create_app()) as client:
+        assert client.post(path, json={"field": "session_manager"}).status_code == 401
+
+        saved = client.post(
+            "/admin/agents",
+            headers=auth(),
+            json={
+                **edit_fields(client),
+                "resource": {
+                    "name": "support",
+                    "session_manager": {"database_url": "sqlite:///sessions.db"},
+                    "memory_manager": {"database_url": "sqlite:///broken.db"},
+                },
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        agent_id = saved.json()["id"]
+        before = kit.repository.generation_state()
+        with Session(kit.repository.engine) as session:
+            secrets = select(ControlSecretVersion.secret_id, ControlSecretVersion.version)
+            secret_versions = session.execute(secrets).all()
+
+        def probe(field: str, **payload):
+            return client.post(path, headers=auth(), json={"field": field, **payload})
+
+        assert probe("session_manager", agent_id=agent_id).json()["reachable"] is True
+        failed = probe("memory_manager", agent_id=agent_id)
+        assert failed.status_code == 200
+        assert failed.json()["reachable"] is False
+        assert "broken.db" not in failed.text
+
+        unsaved = probe("memory_manager", agent_id=agent_id, database_url="sqlite:///unsaved.db")
+        assert unsaved.json()["reachable"] is True
+        invalid = probe("memory_manager", database_url="invalid://user:private@example.invalid/db")
+        assert invalid.status_code == 422
+        assert "private" not in invalid.text
+        assert kit.repository.generation_state() == before
+        with Session(kit.repository.engine) as session:
+            assert session.execute(secrets).all() == secret_versions
+
+
+def test_default_and_override_use_expected_database_and_keep_pinned_generations(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    with TestClient(kit.create_app()) as client:
+        default_ref = kit.config.default_database_ref
+        blocked = client.patch(
+            "/admin/config",
+            headers=auth(),
+            json={
+                **edit_fields(client),
+                "patch": {"resources": {"databases": []}},
+            },
+        )
+        assert blocked.status_code == 422
+
+        response = client.post(
+            "/admin/agents",
+            headers=auth(),
+            json={
+                **edit_fields(client),
+                "resource": {
+                    "name": "support",
+                    "session_manager": {},
+                    "memory_manager": {"database_url": "sqlite:///memory.db"},
+                },
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert "memory.db" not in response.text
+        assert "memory.db" not in client.get("/admin/config", headers=auth()).text
+        assert not (tmp_path / "memory.db").exists()
+        published = apply(client)
+        assert published.status_code == 200, published.text
+        agent = kit.runtime_config.agents[0]
+        memory_key = agent.memory_manager.database_ref
+        assert memory_key is not None
+        agent_database_path = kit.agent_database.sqlite_path
+        assert agent_database_path is not None
+        assert "meldfabric_strands_storage" not in inspect(kit.repository.engine).get_table_names()
+        assert "meldfabric_strands_storage" in tables(agent_database_path)
+        assert "meldfabric_strands_memory" in tables(tmp_path / "memory.db")
+
+        def update_session(**fields):
+            resource = kit.config.agents[0].model_dump(mode="json")
+            resource["session_manager"].update(fields)
+            return client.put(
+                f"/admin/agents/{agent.id}",
+                headers=auth(),
+                json={**edit_fields(client), "resource": resource},
+            )
+
+        with kit.snapshots.pin_current() as pinned:
+            old_storage = kit.persistence.for_revision(pinned.revision).strands_storages[
+                default_ref
+            ]
+            client.portal.call(old_storage.write, "old-session", b"from original database")
+            saved = update_session(database_url="sqlite:///new-sessions.db")
+            assert saved.status_code == 200, saved.text
+            published = apply(client)
+            assert published.status_code == 200, published.text
+            agent = kit.runtime_config.agents[0]
+            assert agent.memory_manager.database_ref == memory_key
+            current = kit.persistence.current
+            new_storage = current.strands_storages[agent.session_manager.database_ref]
+            assert client.portal.call(new_storage.read, "old-session") is None
+            assert client.portal.call(old_storage.read, "old-session") == b"from original database"
+            client.portal.call(new_storage.write, "new-session", b"from new database")
+        snapshot = kit.repository.create_snapshot(label="Custom Agent storage")
+
+        assert update_session(database_ref=default_ref).status_code == 200
+        assert apply(client).status_code == 200
+        assert kit.runtime_config.agents[0].session_manager.database_ref == default_ref
+
+        restored = client.post(
+            f"/admin/config/snapshots/{snapshot.version}/restore",
+            headers=auth(),
+            json={**edit_fields(client), "confirm": True},
+        )
+        assert restored.status_code == 200, restored.text
+        assert "new-sessions.db" not in restored.text
+        assert restored.json()["schema_version"] == "9"
+        assert apply(client).status_code == 200
+        restored_ref = kit.runtime_config.agents[0].session_manager.database_ref
+        assert restored_ref == agent.session_manager.database_ref
+        restored_storage = kit.persistence.current.strands_storages[restored_ref]
+        assert client.portal.call(restored_storage.read, "new-session") == b"from new database"
+
+
+def test_failed_database_apply_can_retry_the_same_generation(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    target = kit.agent_database.sqlite_path
+    assert target is not None
+    target.mkdir()
+    with TestClient(kit.create_app()) as client:
+        path = "/admin/system/database/test"
+        assert client.post(path, headers=auth(), json={"target": "system_db"}).json()["reachable"]
+        assert not client.post(path, headers=auth(), json={"target": "agent_db"}).json()[
+            "reachable"
+        ]
+        saved = client.post(
+            "/admin/agents",
+            headers=auth(),
+            json={**edit_fields(client), "resource": {"name": "support", "session_manager": {}}},
+        )
+        assert saved.status_code == 200, saved.text
+        failed = apply(client)
+        assert failed.status_code == 422
+        assert "session_manager" in failed.text
+        assert kit.runtime_config.config_generation == 1
+        assert not kit.last_reload_error
+        draft = generation(client)
+        target.rmdir()
+        applied = apply(client)
+        assert applied.status_code == 200, applied.text
+        assert kit.runtime_config.config_generation == draft
+        assert "meldfabric_strands_storage" in tables(target)
+        assert client.post(path, headers=auth(), json={"target": "agent_db"}).json()["reachable"]
+
+
+def test_older_configuration_and_snapshot_are_rejected_without_rewriting(tmp_path):
+    repository = ConfigRepository(state_dir=tmp_path)
+    try:
+        config = repository.initialize().config
+        snapshot = repository.create_snapshot(label="Earlier configuration")
+        with Session(repository.engine) as session, session.begin():
+            generation = session.get(ControlConfigGeneration, (config.workspace.id, 1))
+            document = {**generation.document, "schema_version": "8"}
+            generation.document = document
+            generation.fingerprint = _fingerprint(document)
+
+        with pytest.raises(
+            ControlDatabaseCorruptError, match="stored configuration format is unsupported"
+        ) as error:
+            repository.load_active()
+        assert error.value.details == {"schema_version": "8", "expected_version": "9"}
+
+        with pytest.raises(
+            ControlDatabaseCorruptError, match="stored configuration format is unsupported"
+        ):
+            repository.restore_snapshot(snapshot.version, expected_generation=1)
+
+        with Session(repository.engine) as session:
+            generation = session.get(ControlConfigGeneration, (config.workspace.id, 1))
+            assert generation.document == document
+            assert generation.fingerprint == _fingerprint(document)
+        assert repository.generation_state().latest_generation == 1
+    finally:
+        repository.dispose()

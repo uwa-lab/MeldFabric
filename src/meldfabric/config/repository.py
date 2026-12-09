@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from meldfabric.config.connections import create_control_engine
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.defaults import create_default_config
-from meldfabric.config.documents import upgrade_document
+from meldfabric.config.documents import DATABASE_SECRET_KIND, workspace_secret_cipher
 from meldfabric.config.http_startup import HTTPStartupSettings, StoredHTTPStartupSettings
 from meldfabric.config.models import WorkspaceConfig
 from meldfabric.config.schema import (
@@ -50,6 +50,7 @@ from meldfabric.errors import (
 )
 from meldfabric.migrations.control import migration_transaction, upgrade_locked_schema
 from meldfabric.security import hash_inbound_key, verify_inbound_key
+from meldfabric.security.crypto import SecretDecryptionError
 from meldfabric.storage.schema import SecretRecord
 
 logger = logging.getLogger(__name__)
@@ -80,13 +81,17 @@ class ConfigRepository:
 
     def __init__(
         self,
-        database: str | None = None,
+        database: str | ControlDatabaseSpec | None = None,
         *,
         state_dir: str | Path = ".meldfabric",
         database_options: dict[str, Any] | None = None,
     ) -> None:
-        self.database = ControlDatabaseSpec.resolve(
-            database, state_dir=state_dir, options=database_options
+        self.database = (
+            database
+            if isinstance(database, ControlDatabaseSpec)
+            else ControlDatabaseSpec.resolve(
+                database, state_dir=state_dir, options=database_options
+            )
         )
         self.state_dir = self.database.state_dir
         self._process_lock = threading.RLock()
@@ -94,7 +99,7 @@ class ConfigRepository:
             self.engine = create_control_engine(self.database)
         except (SQLAlchemyError, OSError, ImportError) as exc:
             raise ControlDatabaseUnavailableError(
-                "cannot initialize the MeldFabric control database",
+                "cannot initialize the MeldFabric system database",
                 details={
                     "database": self.database.display,
                     "exception_type": type(exc).__name__,
@@ -131,7 +136,7 @@ class ConfigRepository:
                         ).scalar_one()
                         if acquired != 1:
                             raise ControlDatabaseUnavailableError(
-                                "timed out waiting for the control database write lock"
+                                "timed out waiting for the system database write lock"
                             )
                         mysql_lock = True
                 yield connection
@@ -166,7 +171,7 @@ class ConfigRepository:
                 )
         except (SQLAlchemyError, OSError) as exc:
             raise ControlDatabaseUnavailableError(
-                "cannot initialize the MeldFabric control database",
+                "cannot initialize the MeldFabric system database",
                 details={"database": self.database.display},
             ) from exc
         return self._loaded_workspace(config)
@@ -349,6 +354,13 @@ class ConfigRepository:
             expected_next = expected_generation + 1
             if candidate.config_generation != expected_next:
                 candidate = candidate.model_copy(update={"config_generation": expected_next})
+            candidate, secret_writes = self._prepare_database_secret_writes(
+                session,
+                workspace,
+                candidate,
+                secret_source_generation or latest_generation,
+                secret_writes,
+            )
             document = candidate.model_dump(mode="json")
             fingerprint = _fingerprint(document)
             self._write_generation(
@@ -365,10 +377,85 @@ class ConfigRepository:
                 candidate,
                 source_generation=secret_source_generation,
                 restore_current=secret_source_generation is not None,
+                written_ids={write.secret_id for write in secret_writes},
             )
             workspace.config_schema_version = candidate.schema_version
             session.flush()
             return self._loaded_workspace(candidate)
+
+    def _prepare_database_secret_writes(
+        self,
+        session: Session,
+        workspace: ControlWorkspace,
+        candidate: WorkspaceConfig,
+        source_generation: int,
+        writes: Sequence[EncryptedSecretWrite],
+    ) -> tuple[WorkspaceConfig, Sequence[EncryptedSecretWrite]]:
+        candidate.validate_default_database()
+        pending_values: dict[str, str] = {}
+        databases = []
+        for database in candidate.resources.databases:
+            if database.url:
+                ref = f"database_{uuid.uuid4().hex}"
+                pending_values[ref] = database.model_dump_json(include={"url", "engine", "options"})
+                database = database.model_copy(update={"url": "", "database_secret_ref": ref})
+            databases.append(database)
+        if pending_values:
+            candidate = candidate.model_copy(
+                update={
+                    "resources": candidate.resources.model_copy(update={"databases": databases})
+                }
+            )
+
+        refs = {
+            database.database_secret_ref for database in databases if database.database_secret_ref
+        }
+        supplied = {write.secret_id for write in writes if write.kind == DATABASE_SECRET_KIND}
+        pending = refs - supplied - pending_values.keys()
+        if pending:
+            pinned = session.scalars(
+                select(ControlGenerationSecretRef.secret_id)
+                .join(
+                    ControlSecretVersion,
+                    (
+                        (ControlSecretVersion.secret_id == ControlGenerationSecretRef.secret_id)
+                        & (
+                            ControlSecretVersion.version
+                            == ControlGenerationSecretRef.secret_version
+                        )
+                    ),
+                )
+                .where(
+                    ControlGenerationSecretRef.workspace_id == workspace.id,
+                    ControlGenerationSecretRef.generation == source_generation,
+                    ControlGenerationSecretRef.secret_id.in_(pending),
+                    ControlSecretVersion.kind == DATABASE_SECRET_KIND,
+                )
+            )
+            pending.difference_update(pinned)
+        if pending:
+            raise ConfigurationError("database connection must be configured with a connection URL")
+        if not pending_values:
+            return candidate, writes
+        cipher = workspace_secret_cipher(self.state_dir, workspace.id)
+        if workspace.encryption_key_fingerprint not in (None, cipher.fingerprint):
+            raise SecretDecryptionError(
+                "the configured encryption key does not belong to this workspace"
+            )
+        workspace.encryption_key_fingerprint = cipher.fingerprint
+        return candidate, (
+            *writes,
+            *(
+                EncryptedSecretWrite(
+                    secret_id=ref,
+                    kind=DATABASE_SECRET_KIND,
+                    encrypted_value=cipher.encrypt(
+                        value, associated_data=f"{ref}:{DATABASE_SECRET_KIND}"
+                    ),
+                )
+                for ref, value in sorted(pending_values.items())
+            ),
+        )
 
     @staticmethod
     def _write_secrets(
@@ -603,12 +690,26 @@ class ConfigRepository:
     @staticmethod
     def _validate(document: dict[str, Any], *, source: str) -> WorkspaceConfig:
         try:
-            return WorkspaceConfig.model_validate(upgrade_document(document))
+            stored_version = document.get("schema_version")
+            expected_version = WorkspaceConfig.model_fields["schema_version"].default
+            if stored_version != expected_version:
+                raise ControlDatabaseCorruptError(
+                    "stored configuration format is unsupported",
+                    details={
+                        "schema_version": stored_version,
+                        "expected_version": expected_version,
+                    },
+                )
+            config = WorkspaceConfig.model_validate(document)
+            config.validate_default_database()
+            return config
         except ValidationError as exc:
             raise ControlDatabaseCorruptError(
                 f"stored configuration {source} is invalid",
                 details={"errors": exc.errors(include_url=False)},
             ) from exc
+        except (AttributeError, ConfigurationError, KeyError, TypeError) as exc:
+            raise ControlDatabaseCorruptError(f"stored configuration {source} is invalid") from exc
 
     @staticmethod
     def _write_generation(
@@ -657,12 +758,14 @@ class ConfigRepository:
         *,
         source_generation: int | None = None,
         restore_current: bool = False,
+        written_ids: set[str] | None = None,
     ) -> None:
         secret_ids = ConfigRepository._secret_ids(config.model_dump(mode="json"))
         if not secret_ids:
             return
-        if source_generation is None:
-            for secret_id in sorted(secret_ids):
+        new_ids = secret_ids if source_generation is None else secret_ids & (written_ids or set())
+        if new_ids:
+            for secret_id in sorted(new_ids):
                 latest_version = session.scalar(
                     select(ControlSecretVersion.version)
                     .where(ControlSecretVersion.secret_id == secret_id)
@@ -678,6 +781,7 @@ class ConfigRepository:
                             secret_version=latest_version,
                         )
                     )
+        if source_generation is None:
             return
 
         refs = list(
@@ -685,7 +789,7 @@ class ConfigRepository:
                 select(ControlGenerationSecretRef).where(
                     ControlGenerationSecretRef.workspace_id == config.workspace.id,
                     ControlGenerationSecretRef.generation == source_generation,
-                    ControlGenerationSecretRef.secret_id.in_(secret_ids),
+                    ControlGenerationSecretRef.secret_id.in_(secret_ids - new_ids),
                 )
             ).all()
         )

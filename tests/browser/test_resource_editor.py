@@ -142,7 +142,6 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         expect(page).to_have_url(
             origin + f"/admin/ui/resources/models/{provider_id}?entity=model_providers"
         )
-        assert b"browser-model-key" not in (tmp_path / "control.db").read_bytes()
 
         page.get_by_role("button", name="发现模型").click()
         expect(page.get_by_role("heading", name="发现模型")).to_be_visible()

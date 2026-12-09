@@ -18,7 +18,8 @@ if TYPE_CHECKING:
     from meldfabric.app import AgentKit
 
 
-BOOTSTRAP_CONTROL_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_CONTROL_DATABASE"
+BOOTSTRAP_SYSTEM_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_SYSTEM_DATABASE"
+BOOTSTRAP_AGENT_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_AGENT_DATABASE"
 BOOTSTRAP_STATE_DIR_ENV = "MELDFABRIC_BOOTSTRAP_STATE_DIR"
 BOOTSTRAP_DATABASE_OPTIONS_ENV = "MELDFABRIC_BOOTSTRAP_DATABASE_OPTIONS"
 BOOTSTRAP_IDENTITY_RESOLVER_ENV = "MELDFABRIC_BOOTSTRAP_IDENTITY_RESOLVER"
@@ -142,10 +143,17 @@ def _temporary_environment(values: dict[str, str]) -> Iterator[None]:
 
 
 def bootstrap_environment(agent_kit: AgentKit) -> dict[str, str]:
-    """Return non-secret coordinates needed to reconstruct one worker."""
+    """Return the deployment configuration needed to reconstruct one worker."""
 
     environment = {
-        BOOTSTRAP_CONTROL_DATABASE_ENV: agent_kit.repository.database.sync_url,
+        BOOTSTRAP_SYSTEM_DATABASE_ENV: agent_kit.repository.database.url.render_as_string(
+            hide_password=False
+        ),
+        BOOTSTRAP_AGENT_DATABASE_ENV: (
+            agent_kit.agent_database.url.render_as_string(hide_password=False)
+            if agent_kit._agent_db_explicit
+            else ""
+        ),
         BOOTSTRAP_STATE_DIR_ENV: str(agent_kit.repository.state_dir),
         BOOTSTRAP_DATABASE_OPTIONS_ENV: json.dumps(agent_kit.repository.database.options),
     }

@@ -18,7 +18,7 @@ def create_control_engine(spec: ControlDatabaseSpec) -> Engine:
         arguments = dict(options.pop("connect_args", {}))
         arguments.setdefault("timeout", 30)
         options["connect_args"] = arguments
-    engine = create_engine(spec.sync_url, **options)
+    engine = create_engine(spec.url, **options)
     if spec.engine == "sqlite":
         event.listen(engine, "connect", _configure_sqlite)
     return engine
