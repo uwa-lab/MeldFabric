@@ -222,7 +222,7 @@ async function runBackup(event) {
   try {
     backupResult.value = await post("/admin/system/backups", backup);
     backup.admin_key = "";
-    notify("完整控制数据库备份已验证");
+    notify("系统库备份已验证");
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -287,9 +287,44 @@ async function disableManagement() {
   }
 }
 
+const databasePath = "/admin/system/database";
+const databaseTargets = [
+  { key: "system_db", label: "系统库" },
+  { key: "agent_db", label: "Agent 存储库" },
+];
+const databaseSettings = ref(null);
+const databaseBusy = ref("");
+
+async function loadDatabase() {
+  databaseBusy.value = "load";
+  try {
+    databaseSettings.value = await api(databasePath);
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    databaseBusy.value = "";
+  }
+}
+
+async function testDatabaseConnection({ key, label }) {
+  if (databaseBusy.value) return;
+  databaseBusy.value = key;
+  try {
+    const result = await post(`${databasePath}/test`, { target: key });
+    notify(
+      result.reachable ? `${label}连接正常` : `${label}连接失败（${result.error}）`,
+      !result.reachable,
+    );
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    databaseBusy.value = "";
+  }
+}
+
 onMounted(async () => {
   try {
-    await Promise.all([loadSnapshots(), loadStartupSettings()]);
+    await Promise.all([loadSnapshots(), loadStartupSettings(), loadDatabase()]);
   } catch (error) {
     notify(error.message, true);
   }
@@ -387,6 +422,48 @@ onMounted(async () => {
         </form>
       </div>
 
+      <section id="database" class="workspace-card">
+        <header>
+          <div>
+            <h2>数据库</h2>
+            <UiDescription>连接由部署配置指定，修改后重启生效。</UiDescription>
+          </div>
+        </header>
+        <div v-if="databaseSettings" class="workspace-fields">
+          <div class="settings-group">
+            <SettingRow
+              v-if="databaseSettings.service"
+              :title="databaseSettings.service.engine === 'sqlite' ? '状态目录' : '数据库服务'"
+            >
+              <code>{{ databaseSettings.service.address }}</code>
+            </SettingRow>
+            <SettingRow
+              v-for="target in databaseTargets"
+              :key="target.key"
+              :title="target.label"
+              :description="databaseSettings[target.key].address"
+            >
+              <code>{{ databaseSettings[target.key].name }}</code>
+            </SettingRow>
+          </div>
+          <div class="action-strip">
+            <UiButton
+              v-for="target in databaseTargets"
+              :key="target.key"
+              type="button"
+              variant="secondary"
+              :busy="databaseBusy === target.key"
+              :disabled="Boolean(databaseBusy)"
+              @click="testDatabaseConnection(target)"
+              >测试{{ target.label }}连接</UiButton
+            >
+          </div>
+        </div>
+        <UiButton v-else variant="secondary" :busy="databaseBusy === 'load'" @click="loadDatabase"
+          >读取数据库设置</UiButton
+        >
+      </section>
+
       <section class="snapshot-workbench">
         <header>
           <div>
@@ -422,7 +499,7 @@ onMounted(async () => {
       <section class="system-actions">
         <article class="backup-action">
           <div>
-            <h3>控制数据库备份</h3>
+            <h3>系统库备份</h3>
             <UiDescription>将配置历史、快照和加密凭据复制到另一个数据库。</UiDescription>
           </div>
           <UiButton variant="secondary" @click="openBackup">创建备份</UiButton>
@@ -438,7 +515,7 @@ onMounted(async () => {
 
     <ModalFrame
       v-if="backupOpen"
-      title="备份控制数据库"
+      title="备份系统库"
       description="使用另一个数据库保存备份。连接信息仅用于本次操作。"
       @dismiss="backupOpen = false"
     >

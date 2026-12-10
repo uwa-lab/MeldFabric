@@ -9,7 +9,6 @@ const stats = computed(() => [
   ["发布端点", state.config.endpoints.length, "/endpoints"],
   ["模型", state.config.resources.models.length, "/resources/models"],
   ["工具", state.toolCatalog.length, "/resources/tools"],
-  ["数据库", state.config.resources.databases.length, "/resources/databases"],
 ]);
 
 const steps = [

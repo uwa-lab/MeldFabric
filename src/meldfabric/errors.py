@@ -63,15 +63,15 @@ class HTTPStartupFieldsLockedError(ConfigurationConflictError):
 
 
 class ControlDatabaseError(AgentKitError):
-    code = "CONTROL_DATABASE_ERROR"
+    code = "SYSTEM_DATABASE_ERROR"
 
 
 class ControlDatabaseUnavailableError(ControlDatabaseError):
-    code = "CONTROL_DATABASE_UNAVAILABLE"
+    code = "SYSTEM_DATABASE_UNAVAILABLE"
 
 
 class ControlDatabaseCorruptError(ControlDatabaseError):
-    code = "CONTROL_DATABASE_CORRUPT"
+    code = "SYSTEM_DATABASE_CORRUPT"
 
 
 class ResourceNotFoundError(ConfigurationError):

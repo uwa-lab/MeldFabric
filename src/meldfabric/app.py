@@ -19,10 +19,15 @@ from meldfabric.config import (
     WorkspaceConfig,
     reconcile_workspace,
 )
+from meldfabric.config.database import resolve_database_service
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
 from meldfabric.config.types import EncryptedSecretWrite
-from meldfabric.errors import AgentKitError, CodeCatalogConflictError, ConfigurationConflictError
+from meldfabric.errors import (
+    AgentKitError,
+    CodeCatalogConflictError,
+    ConfigurationConflictError,
+)
 from meldfabric.identity import (
     ClaimedIdentityResolver,
     IdentityResolver,
@@ -50,8 +55,9 @@ class AgentKit:
 
     def __init__(
         self,
-        control_database: str | None = None,
+        system_db: str | None = None,
         *,
+        agent_db: str | None = None,
         state_dir: str | Path = ".meldfabric",
         database_options: dict[str, Any] | None = None,
         capability_registry: CapabilityRegistry | None = None,
@@ -69,19 +75,22 @@ class AgentKit:
         )
         self.model_adapters = ModelAdapterRegistry()
         self.registrations = RegistrationRuntime()
-        self.repository = ConfigRepository(
-            control_database,
+        system_database, agent_database = resolve_database_service(
+            system_db,
+            agent_url=agent_db,
             state_dir=state_dir,
-            database_options=database_options,
+            options=database_options,
         )
-        if self.repository.database.engine == "sqlite":
-            path = Path(self.repository.database.sync_url.removeprefix("sqlite:///"))
-            if not path.is_file():
-                try:
-                    path.touch(exist_ok=False)
-                except FileExistsError:
-                    if not path.is_file():
-                        raise
+        self.repository = ConfigRepository(system_database)
+        self.agent_database = agent_database
+        self._agent_db_explicit = agent_db is not None
+        path = system_database.sqlite_path
+        if path is not None and not path.is_file():
+            try:
+                path.touch(exist_ok=False)
+            except FileExistsError:
+                if not path.is_file():
+                    raise
         self.tool_registry = WorkspaceToolRegistry()
         self.config_store = ConfigStore(self.repository, capabilities=self.capabilities)
         self.snapshots = SnapshotRegistry()
@@ -102,6 +111,8 @@ class AgentKit:
         )
         self.persistence = PersistenceManager(
             config_dir=self.repository.state_dir,
+            agent_database=agent_database,
+            secrets_getter=self.storage.secrets_for,
         )
         self._async_patch_lock = asyncio.Lock()
         self._last_reload_error: Exception | None = None
@@ -372,7 +383,13 @@ class AgentKit:
                     )
             prepared, report = self._reconcile_loaded(candidate)
             if not already_applied:
-                await self._prepare_runtime(prepared.config)
+                previous = self.runtime_config
+                if previous.config_generation != state.active_generation:
+                    previous = await asyncio.to_thread(
+                        self.repository.load_generation, state.workspace_id, state.active_generation
+                    )
+                required = self.persistence.changed_references(previous, prepared.config)
+                await self._prepare_runtime(prepared.config, required_storage=required)
             await asyncio.to_thread(
                 self.repository.activate_latest, expected_generation=expected_generation
             )
@@ -545,9 +562,13 @@ class AgentKit:
                 },
             )
 
-    async def _prepare_runtime(self, config: WorkspaceConfig) -> None:
+    async def _prepare_runtime(
+        self, config: WorkspaceConfig, *, required_storage: set[str] | None = None
+    ) -> None:
         await self.storage.initialize_revision(config, make_current=False)
-        await self.persistence.initialize_revision(config, make_current=False)
+        await self.persistence.initialize_revision(
+            config, make_current=False, required=required_storage
+        )
 
     async def _activate_runtime(self, loaded: LoadedWorkspace) -> None:
         revision = loaded.config.config_generation

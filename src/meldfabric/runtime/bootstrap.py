@@ -11,22 +11,23 @@ from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.errors import ConfigurationError
 from meldfabric.management import create_management_app
 from meldfabric.runtime.drivers import (
-    BOOTSTRAP_CONTROL_DATABASE_ENV,
+    BOOTSTRAP_AGENT_DATABASE_ENV,
     BOOTSTRAP_DATABASE_OPTIONS_ENV,
     BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_IDENTITY_RESOLVER_ENV,
     BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
     BOOTSTRAP_REGISTRATION_MODULES_ENV,
     BOOTSTRAP_STATE_DIR_ENV,
+    BOOTSTRAP_SYSTEM_DATABASE_ENV,
 )
 from meldfabric.runtime.management_access import ManagementAccess
 
 
 def agent_kit_from_environment() -> AgentKit:
-    database = os.getenv(BOOTSTRAP_CONTROL_DATABASE_ENV)
-    if not database:
+    system_db = os.getenv(BOOTSTRAP_SYSTEM_DATABASE_ENV)
+    if not system_db:
         raise ConfigurationError(
-            f"{BOOTSTRAP_CONTROL_DATABASE_ENV} must identify the MeldFabric control database"
+            f"{BOOTSTRAP_SYSTEM_DATABASE_ENV} must identify the MeldFabric system database"
         )
     raw_modules = os.getenv(BOOTSTRAP_REGISTRATION_MODULES_ENV, "[]")
     try:
@@ -41,7 +42,8 @@ def agent_kit_from_environment() -> AgentKit:
             details={"reason": str(exc)},
         ) from exc
     return AgentKit(
-        database,
+        system_db=system_db,
+        agent_db=os.getenv(BOOTSTRAP_AGENT_DATABASE_ENV) or None,
         state_dir=os.getenv(BOOTSTRAP_STATE_DIR_ENV, ".meldfabric"),
         database_options=json.loads(os.getenv(BOOTSTRAP_DATABASE_OPTIONS_ENV, "{}")),
         identity_resolver_path=os.getenv(BOOTSTRAP_IDENTITY_RESOLVER_ENV),

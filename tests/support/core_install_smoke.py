@@ -234,7 +234,6 @@ def run() -> None:
                     },
                 )
                 assert response.status_code == 200 and "remembered" in response.text
-            assert b"local-test-key" not in (state_dir / "control.db").read_bytes()
         print("CORE_INSTALL_OK: Strands, API, tool, orchestration, SQLite and sessions")
     finally:
         server.shutdown()

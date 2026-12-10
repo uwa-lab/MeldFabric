@@ -6,8 +6,8 @@ import asyncio
 import multiprocessing
 import sqlite3
 import tempfile
-from pathlib import Path
 
+from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.errors import AgentKitError
 from tests.support.workspace import prepare_test_kit
 
@@ -244,7 +244,8 @@ def main() -> int:
         rejected = [item for item in observations if item.get("outcome") == "rejected"]
         process_ok = all(process.exitcode == 0 for process in processes)
 
-        database_path = Path(directory) / "control.db"
+        database_path = ControlDatabaseSpec.resolve(None, state_dir=directory).sqlite_path
+        assert database_path is not None
         with sqlite3.connect(database_path) as connection:
             workspace_count = connection.execute(
                 "SELECT COUNT(*) FROM meldfabric_control_workspaces"

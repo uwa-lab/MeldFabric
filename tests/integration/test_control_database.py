@@ -25,6 +25,7 @@ from meldfabric.migrations.control import (
 )
 from meldfabric.storage.schema import PlaygroundConversationRecord, PlaygroundMessageRecord
 from tests.support.workspace import prepare_test_kit
+from tests.test_management_api import auth, catalog_digest, generation
 
 
 @pytest.fixture(params=["MELDFABRIC_TEST_POSTGRES", "MELDFABRIC_TEST_MYSQL"])
@@ -57,6 +58,97 @@ def test_control_migration_serializes_competing_server_connections(server_databa
     with server_database.connect() as connection:
         assert revisions == [control_revision(connection)] * 2
         command.check(migration_config(connection))
+
+
+@pytest.fixture
+def agent_database_target(request, server_database):
+    base_url = server_database.url
+    separate_service = request.param is not None
+    if separate_service:
+        raw = os.getenv(request.param)
+        if not raw:
+            pytest.skip(f"{request.param} is not configured")
+        base_url = make_url(raw)
+    name = f"{server_database.url.database}_agent"
+    admin = create_engine(base_url, isolation_level="AUTOCOMMIT")
+    database = create_engine(base_url.set(database=name))
+    try:
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"CREATE DATABASE {name}")
+        yield database, separate_service
+    finally:
+        database.dispose()
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {name}")
+        admin.dispose()
+
+
+@pytest.mark.parametrize(
+    ("server_database", "agent_database_target"),
+    [
+        ("MELDFABRIC_TEST_POSTGRES", None),
+        ("MELDFABRIC_TEST_MYSQL", None),
+        ("MELDFABRIC_TEST_POSTGRES", "MELDFABRIC_TEST_MYSQL"),
+    ],
+    indirect=True,
+    ids=["postgresql", "mysql", "postgresql-system-mysql-agent"],
+)
+def test_system_and_agent_storage_use_separate_databases(
+    server_database, agent_database_target, tmp_path
+) -> None:
+    agent_database, separate_service = agent_database_target
+    kit = prepare_test_kit(
+        system_db=server_database.url.render_as_string(hide_password=False),
+        agent_db=agent_database.url.render_as_string(hide_password=False)
+        if separate_service
+        else None,
+        state_dir=tmp_path,
+        admin_key="test-admin-key",
+    )
+    with TestClient(kit.create_app()) as client:
+        settings = client.get("/admin/system/database", headers=auth()).json()
+        assert settings["system_db"]["name"] == server_database.url.database
+        assert settings["agent_db"]["name"] == agent_database.url.database
+        if separate_service:
+            assert settings["service"] is None
+            assert settings["system_db"]["address"].startswith("postgresql://")
+            assert settings["agent_db"]["address"].startswith("mysql://")
+        else:
+            assert settings["service"]["engine"] == server_database.url.get_backend_name()
+        for target in ("system_db", "agent_db"):
+            response = client.post(
+                "/admin/system/database/test", headers=auth(), json={"target": target}
+            )
+            assert response.json()["reachable"] is True
+        response = client.post(
+            "/admin/agents",
+            headers=auth(),
+            json={
+                "resource": {"name": "server_agent", "session_manager": {}, "memory_manager": {}},
+                "expected_generation": generation(client),
+                "expected_catalog_digest": catalog_digest(client),
+            },
+        )
+        assert response.status_code == 200, response.text
+        applied = client.post(
+            "/admin/runtime/apply",
+            headers=auth(),
+            json={
+                "expected_generation": generation(client),
+                "expected_catalog_digest": catalog_digest(client),
+            },
+        )
+        assert applied.status_code == 200, applied.text
+        storage = kit.persistence.current.strands_storages[kit.runtime_config.default_database_ref]
+        client.portal.call(storage.write, "server-session", b"persisted")
+        assert client.portal.call(storage.read, "server-session") == b"persisted"
+        system_tables = set(inspect(server_database).get_table_names())
+        agent_tables = set(inspect(agent_database).get_table_names())
+        strands_tables = {"meldfabric_strands_storage", "meldfabric_strands_memory"}
+        assert "meldfabric_control_workspaces" in system_tables
+        assert "meldfabric_control_workspaces" not in agent_tables
+        assert not system_tables & strands_tables
+        assert strands_tables <= agent_tables
 
 
 def test_server_database_retries_an_interrupted_baseline(server_database) -> None:
@@ -177,7 +269,7 @@ def test_cross_engine_backup_upgrades_target_and_preserves_message_sequence(
             restore_backup = ControlBackupService(
                 restored.repository.engine, restored.repository.database
             )
-            result = restore_backup.backup(round_trip.database.sync_url)
+            result = restore_backup.backup(round_trip.database)
             assert result.table_counts["meldfabric_playground_messages"] == 2
             with round_trip.engine.connect() as connection:
                 select_message = select(PlaygroundMessageRecord.created_at).where(

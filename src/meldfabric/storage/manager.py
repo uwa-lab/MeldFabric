@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from meldfabric.config.database import ControlDatabaseSpec
+from meldfabric.config.documents import workspace_secret_cipher
 from meldfabric.config.models import DatabaseConnection, WorkspaceConfig
 from meldfabric.config.schema import ControlWorkspace
 from meldfabric.errors import ConfigurationError
@@ -71,10 +72,7 @@ class StorageManager:
 
     def validate_secret_storage(self, config: WorkspaceConfig) -> SecretCipher:
         """Check storage selection and resolve the workspace encryption key."""
-        return SecretCipher.from_environment(
-            "MELDFABRIC_MASTER_KEY",
-            default_path=self.config_dir / "keys" / f"{config.workspace.id}.key",
-        )
+        return workspace_secret_cipher(self.config_dir, config.workspace.id)
 
     async def require_secrets(self, config: WorkspaceConfig) -> SecretRepository:
         """Return a ready repository or report the actual missing prerequisite.
@@ -211,7 +209,9 @@ class StorageManager:
             self._control_secrets = None
             await self._control.close()
 
-    async def test_database(self, connection: DatabaseConnection) -> dict[str, Any]:
+    async def test_database(
+        self, connection: DatabaseConnection | ControlDatabaseSpec
+    ) -> dict[str, Any]:
         """Open an isolated connection and execute a side-effect-free health query."""
 
         from sqlalchemy import text
@@ -228,7 +228,7 @@ class StorageManager:
             return {
                 "reachable": False,
                 "latency_ms": round((time.perf_counter() - started) * 1000, 2),
-                "error": f"{type(exc).__name__}: {exc}",
+                "error": f"Database connection failed ({type(exc).__name__})",
             }
         finally:
             if database is not None:

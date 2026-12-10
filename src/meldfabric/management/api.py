@@ -19,6 +19,7 @@ from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.config.models import (
+    DatabaseConnection,
     ToolResource,
     WorkspaceConfig,
 )
@@ -30,6 +31,7 @@ from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentKitError,
     ConfigurationError,
+    ControlDatabaseUnavailableError,
     HTTPStartupFieldsLockedError,
     OptionalDependencyError,
 )
@@ -57,6 +59,7 @@ from meldfabric.management.playground import (
 from meldfabric.management.references import resource_references
 from meldfabric.management.schemas import (
     AdminKeyUpdateRequest,
+    AgentDatabaseTestRequest,
     BackupRequest,
     CatalogDigest,
     ConfigApplyRequest,
@@ -76,6 +79,7 @@ from meldfabric.management.schemas import (
     SecretRequest,
     SnapshotCreateRequest,
     SnapshotRestoreRequest,
+    SystemDatabaseTestRequest,
     ToolOverrideRequest,
 )
 from meldfabric.management.web import admin_asset, admin_html
@@ -90,6 +94,7 @@ from meldfabric.protocols.ag_ui import (
 )
 from meldfabric.remote import A2ARemoteClient
 from meldfabric.runtime.management_access import ManagementAccess
+from meldfabric.storage.persistence import parse_storage_database_url
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -223,7 +228,7 @@ def create_management_app(
             "RUN_NOT_FOUND": 404,
             "MODEL_SERVICE_ERROR": 502,
             "MODEL_TIMEOUT": 504,
-            "CONTROL_DATABASE_UNAVAILABLE": 503,
+            ControlDatabaseUnavailableError.code: 503,
         }.get(exc.code, 422)
         return JSONResponse(
             status_code=status,
@@ -344,6 +349,49 @@ def create_management_app(
     admin = [Depends(require_admin_key)]
     draft_admin = [Depends(require_draft)]
 
+    def database_resource(config: WorkspaceConfig, reference: str) -> DatabaseConnection:
+        database = next((item for item in config.resources.databases if item.id == reference), None)
+        if database is None:
+            raise HTTPException(status_code=404, detail={"code": "DATABASE_NOT_FOUND"})
+        return database
+
+    async def probe_database(config: WorkspaceConfig, url: str, reference: str | None):
+        connection: DatabaseConnection | ControlDatabaseSpec
+        if url.strip():
+            connection = parse_storage_database_url(url, reference="database_probe")
+        elif reference is None:
+            raise ConfigurationError("enter a storage database connection URL")
+        else:
+            connection = await agent_kit.persistence.resolve(config, reference)
+        return await agent_kit.storage.test_database(connection)
+
+    @app.get("/admin/system/database", dependencies=admin, tags=["system"])
+    def get_system_database():
+        system = agent_kit.repository.database
+        agent_storage = agent_kit.agent_database
+        system_address = system.service_address
+        agent_address = agent_storage.service_address
+        if system_address == agent_address:
+            return {
+                "service": {"engine": system.engine, "address": system_address},
+                "system_db": {"name": system.name},
+                "agent_db": {"name": agent_storage.name},
+            }
+        return {
+            "service": None,
+            "system_db": {"name": system.name, "address": system_address},
+            "agent_db": {"name": agent_storage.name, "address": agent_address},
+        }
+
+    @app.post("/admin/system/database/test", dependencies=admin, tags=["system"])
+    async def test_system_database(payload: SystemDatabaseTestRequest):
+        database = (
+            agent_kit.repository.database
+            if payload.target == "system_db"
+            else agent_kit.agent_database
+        )
+        return await agent_kit.storage.test_database(database)
+
     @app.get("/admin/system/startup-settings", dependencies=admin, tags=["system"])
     async def get_http_startup_settings():
         saved = await asyncio.to_thread(
@@ -388,7 +436,11 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             base_config=agent_kit.config,
         )
-        return preview.model_dump(mode="json")
+        preview.validate_default_database()
+        document = preview.model_dump(mode="json")
+        for database in document["resources"]["databases"]:
+            database["url"] = ""
+        return document
 
     @app.patch("/admin/config", dependencies=draft_admin, tags=["configuration"])
     async def patch_config(payload: ConfigPatchRequest):
@@ -895,10 +947,38 @@ def create_management_app(
     def list_agents():
         return {"items": [item.model_dump(mode="json") for item in agent_kit.config.agents]}
 
-    @app.post("/admin/agents", dependencies=draft_admin, tags=["agents"])
-    async def create_agent(payload: EntityMutationRequest):
-        raw = {key: value for key, value in payload.resource.items() if key != "id"}
-        raw["id"] = new_entity_id("agents")
+    @app.post("/admin/agents/database/test", dependencies=draft_admin, tags=["agents"])
+    async def test_agent_database(payload: AgentDatabaseTestRequest):
+        config = agent_kit.config
+        url = payload.database_url.get_secret_value() if payload.database_url else ""
+        reference = None
+        if not url.strip() and payload.agent_id is not None:
+            agent = next((item for item in config.agents if item.id == payload.agent_id), None)
+            if agent is None:
+                raise HTTPException(status_code=404, detail={"code": "AGENT_NOT_FOUND"})
+            binding = getattr(agent, payload.field)
+            if binding is not None and binding.database_ref != config.default_database_ref:
+                reference = binding.database_ref
+        return await probe_database(config, url, reference)
+
+    async def save_agent(payload: EntityMutationRequest, entity_id: str | None = None):
+        raw = {**payload.resource, "id": entity_id or new_entity_id("agents")}
+        databases = []
+        for field in ("session_manager", "memory_manager"):
+            value = raw.get(field)
+            if not isinstance(value, dict):
+                continue
+            binding = dict(value)
+            raw[field] = binding
+            url = binding.pop("database_url", "")
+            if not isinstance(url, str):
+                raise ConfigurationError("enter a storage database connection URL")
+            if url.strip():
+                database = parse_storage_database_url(url, reference=new_entity_id("databases"))
+                databases.append(database)
+                binding["database_ref"] = database.id
+            else:
+                binding.setdefault("database_ref", agent_kit.config.default_database_ref)
         try:
             entity = AGENT_ADAPTER.validate_python(raw)
         except ValidationError as exc:
@@ -906,8 +986,16 @@ def create_management_app(
                 "Agent configuration is invalid",
                 details={"errors": exc.errors(include_url=False)},
             ) from exc
+        agents = agent_kit.config.agents
+        patch = entity_patch(
+            "agents", [*agents, entity] if entity_id is None else replace_entity(agents, entity)
+        )
+        if databases:
+            patch.update(
+                entity_patch("databases", [*agent_kit.config.resources.databases, *databases])
+            )
         loaded = await agent_kit.apatch_config(
-            entity_patch("agents", [*agent_kit.config.agents, entity]),
+            patch,
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
@@ -915,24 +1003,13 @@ def create_management_app(
             "config_generation": loaded.config.config_generation
         }
 
+    @app.post("/admin/agents", dependencies=draft_admin, tags=["agents"])
+    async def create_agent(payload: EntityMutationRequest):
+        return await save_agent(payload)
+
     @app.put("/admin/agents/{entity_id}", dependencies=draft_admin, tags=["agents"])
     async def put_agent(entity_id: str, payload: EntityMutationRequest):
-        raw = {**payload.resource, "id": entity_id}
-        try:
-            entity = AGENT_ADAPTER.validate_python(raw)
-        except ValidationError as exc:
-            raise ConfigurationError(
-                "Agent configuration is invalid",
-                details={"errors": exc.errors(include_url=False)},
-            ) from exc
-        loaded = await agent_kit.apatch_config(
-            entity_patch("agents", replace_entity(agent_kit.config.agents, entity)),
-            expected_generation=payload.expected_generation,
-            expected_catalog_digest=payload.expected_catalog_digest,
-        )
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return await save_agent(payload, entity_id)
 
     @app.delete("/admin/agents/{entity_id}", dependencies=draft_admin, tags=["agents"])
     async def delete_agent(
@@ -1105,8 +1182,20 @@ def create_management_app(
         adapter = RESOURCE_ADAPTERS.get(collection)
         if adapter is None:
             raise HTTPException(status_code=404, detail={"code": "RESOURCE_TYPE_NOT_FOUND"})
+        raw = {**payload.resource, "id": entity_id}
+        if collection == "databases":
+            if entity_id == agent_kit.config.default_database_ref:
+                raise ConfigurationError("the default Agent database uses deployment settings")
+            existing = database_resource(agent_kit.config, entity_id)
+            if raw.get("url"):
+                raw["database_secret_ref"] = None
+            else:
+                raw.update(
+                    url="",
+                    database_secret_ref=existing.database_secret_ref,
+                )
         try:
-            entity = adapter.validate_python({**payload.resource, "id": entity_id})
+            entity = adapter.validate_python(raw)
         except ValidationError as exc:
             raise ConfigurationError(
                 "resource configuration is invalid",
@@ -1119,6 +1208,8 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
+        if collection == "databases":
+            entity = database_resource(loaded.config, entity.id)
         return entity.model_dump(mode="json") | {
             "config_generation": loaded.config.config_generation
         }
@@ -1139,6 +1230,8 @@ def create_management_app(
                 "resource configuration is invalid",
                 details={"errors": exc.errors(include_url=False)},
             ) from exc
+        if collection == "databases" and not entity.url:
+            raise ConfigurationError("enter a storage database connection URL")
         validate_registered_resource(agent_kit, entity)
         values = list(getattr(agent_kit.config.resources, collection))
         loaded = await agent_kit.apatch_config(
@@ -1146,6 +1239,8 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
+        if collection == "databases":
+            entity = database_resource(loaded.config, entity.id)
         return entity.model_dump(mode="json") | {
             "config_generation": loaded.config.config_generation
         }
@@ -1161,6 +1256,8 @@ def create_management_app(
         expected_catalog_digest: CatalogDigest,
         expected_generation: int | None = None,
     ):
+        if collection == "databases" and entity_id == agent_kit.config.default_database_ref:
+            raise ConfigurationError("the default Agent database uses deployment settings")
         patch, removed_endpoints = deletion_patch(agent_kit.config, collection, entity_id)
         loaded = await agent_kit.apatch_config(
             patch,
@@ -1424,13 +1521,9 @@ def create_management_app(
         tags=["resources"],
     )
     async def test_database(database_id: str):
-        resource = next(
-            (item for item in agent_kit.config.resources.databases if item.id == database_id),
-            None,
-        )
-        if resource is None:
-            raise HTTPException(status_code=404, detail={"code": "DATABASE_NOT_FOUND"})
-        result = await agent_kit.storage.test_database(resource)
+        config = agent_kit.config
+        resource = database_resource(config, database_id)
+        result = await probe_database(config, "", database_id)
         return {
             **result,
             "database_id": database_id,

@@ -6,17 +6,18 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import make_url
 
 from meldfabric import register
 from meldfabric.runtime import EmbeddedFastAPIDriver
 from meldfabric.runtime.bootstrap import agent_kit_from_environment, create_embedded_app
 from meldfabric.runtime.drivers import (
-    BOOTSTRAP_CONTROL_DATABASE_ENV,
-    BOOTSTRAP_DATABASE_OPTIONS_ENV,
     BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
     BOOTSTRAP_REGISTRATION_MODULES_ENV,
     BOOTSTRAP_STATE_DIR_ENV,
+    BOOTSTRAP_SYSTEM_DATABASE_ENV,
+    bootstrap_environment,
 )
 from tests.support.workspace import prepare_test_kit
 
@@ -39,7 +40,7 @@ def test_embedded_driver_uses_import_factory_for_multiple_workers(
 
     def run(app, **kwargs):
         calls.append((app, kwargs))
-        assert os.environ[BOOTSTRAP_CONTROL_DATABASE_ENV] == kit.repository.database.sync_url
+        assert make_url(os.environ[BOOTSTRAP_SYSTEM_DATABASE_ENV]) == kit.repository.database.url
         assert os.environ[BOOTSTRAP_STATE_DIR_ENV] == str(kit.repository.state_dir)
         assert json.loads(os.environ[BOOTSTRAP_HTTP_STARTUP_ENV])["locked_fields"] == ["port"]
         assert os.environ[BOOTSTRAP_MANAGEMENT_ACCESS_ENV]
@@ -81,10 +82,15 @@ def test_replacement_worker_inherits_closed_management_state(tmp_path, monkeypat
 def test_bootstrap_reconstructs_workspace_and_decorated_registrations(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    original = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
-    monkeypatch.setenv(BOOTSTRAP_CONTROL_DATABASE_ENV, original.repository.database.sync_url)
-    monkeypatch.setenv(BOOTSTRAP_STATE_DIR_ENV, str(original.repository.state_dir))
-    monkeypatch.setenv(BOOTSTRAP_DATABASE_OPTIONS_ENV, '{"pool_size": 2}')
+    original = prepare_test_kit(
+        state_dir=tmp_path,
+        system_db="sqlite:///settings.db",
+        agent_db="sqlite:///agents.db",
+        database_options={"pool_size": 2},
+        admin_key="test-admin-key",
+    )
+    for key, value in bootstrap_environment(original).items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setenv(
         BOOTSTRAP_REGISTRATION_MODULES_ENV,
         json.dumps(["tests.test_runtime_drivers"]),
@@ -92,6 +98,8 @@ def test_bootstrap_reconstructs_workspace_and_decorated_registrations(
 
     reconstructed = agent_kit_from_environment()
     reconstructed._prepare_workspace()
+    assert reconstructed.repository.database.url == original.repository.database.url
+    assert reconstructed.agent_database.url == original.agent_database.url
     assert reconstructed.config.workspace.id == original.config.workspace.id
     assert reconstructed.repository.database.options["pool_size"] == 2
     assert any(
