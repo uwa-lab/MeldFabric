@@ -108,7 +108,9 @@ class AgentKit:
         self.config_store = ConfigStore(self.repository, capabilities=self.capabilities)
         self.snapshots = SnapshotRegistry()
         self.storage = StorageManager(self.repository.database)
-        self.skills = SkillManager(config_dir=self.repository.state_dir)
+        self.skills = SkillManager(
+            config_dir=self.repository.state_dir, read_package=self.repository.read_skill_package
+        )
         self.features = FeatureRegistry(
             self.capabilities,
             registrations=self.registrations.names,
@@ -400,6 +402,7 @@ class AgentKit:
         expected_generation: int | None = None,
         expected_catalog_digest: str | None = None,
         secret_writes: tuple[EncryptedSecretWrite, ...] = (),
+        skill_packages: tuple[bytes, ...] = (),
     ) -> LoadedWorkspace:
         """Persist a new management generation without changing the runtime."""
 
@@ -412,6 +415,7 @@ class AgentKit:
                 expected_generation=expected_generation,
                 base_config=self.config,
                 secret_writes=secret_writes,
+                skill_packages=skill_packages,
             )
             self._publish_latest(loaded)
             return self._loaded

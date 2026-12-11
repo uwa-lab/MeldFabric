@@ -7,12 +7,15 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from pydantic import ValidationError
+from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from meldfabric._version import __version__
 from meldfabric.config.backup import ControlBackupService
@@ -21,6 +24,7 @@ from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.config.models import (
     DatabaseConnection,
     ModelResource,
+    SkillSource,
     ToolResource,
     WorkspaceConfig,
 )
@@ -31,6 +35,7 @@ from meldfabric.config.structured import (
 from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentKitError,
+    ConfigurationConflictError,
     ConfigurationError,
     ControlDatabaseUnavailableError,
     HTTPStartupFieldsLockedError,
@@ -96,6 +101,11 @@ from meldfabric.protocols.ag_ui import (
 )
 from meldfabric.remote import A2ARemoteClient
 from meldfabric.runtime.management_access import ManagementAccess
+from meldfabric.skills.manager import (
+    MAX_SKILL_UPLOAD_BYTES,
+    SkillImportPackage,
+    uploaded_skills,
+)
 from meldfabric.storage.persistence import parse_storage_database_url
 
 if TYPE_CHECKING:
@@ -1637,13 +1647,161 @@ def create_management_app(
         tags=["extensions"],
     )
     def scan_skill_source(source_id: str):
+        config = agent_kit.config
         source = next(
-            (item for item in agent_kit.config.resources.skill_sources if item.id == source_id),
+            (item for item in config.resources.skill_sources if item.id == source_id),
             None,
         )
         if source is None:
             raise HTTPException(status_code=404, detail={"code": "SKILL_SOURCE_NOT_FOUND"})
-        return agent_kit.skills.scan_source(source).as_dict()
+        return agent_kit.skills.scan_source(source, workspace_id=config.workspace.id).as_dict()
+
+    async def read_skill_import(
+        request: Request,
+    ) -> tuple[str, list[tuple[str, bytes]], set[str]]:
+        if request.headers.get("content-type", "").partition(";")[0] != "multipart/form-data":
+            raise HTTPException(status_code=415, detail="Submit a Skill import form")
+
+        async def upload_stream() -> AsyncGenerator[bytes, None]:
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                # Allow multipart headers and selection fields beside the file contents.
+                if size > MAX_SKILL_UPLOAD_BYTES + 64 * 1024:
+                    raise HTTPException(
+                        status_code=413, detail="Skill uploads are limited to 10 MiB"
+                    )
+                yield chunk
+
+        try:
+            form = await MultiPartParser(request.headers, upload_stream()).parse()
+        except MultiPartException as exc:
+            raise ConfigurationError(exc.message) from exc
+        try:
+            path = form.get("path", "")
+            files = form.getlist("files")
+            if not isinstance(path, str) or bool(path.strip()) == bool(files):
+                raise ConfigurationError("Enter a server path or upload Skill files")
+            selected = form.getlist("selected")
+            if not all(isinstance(item, str) and len(item) == 64 for item in selected):
+                raise ConfigurationError("Invalid Skill selection")
+            uploads = []
+            remaining = MAX_SKILL_UPLOAD_BYTES
+            for file in files:
+                if not isinstance(file, UploadFile) or not file.filename:
+                    raise ConfigurationError("Choose Markdown or ZIP files")
+                content = await file.read(remaining + 1)
+                remaining -= len(content)
+                if remaining < 0:
+                    raise HTTPException(
+                        status_code=413, detail="Skill uploads are limited to 10 MiB"
+                    )
+                uploads.append((file.filename, content))
+            return path.strip(), uploads, {item for item in selected if isinstance(item, str)}
+        finally:
+            await form.close()
+
+    def skill_import_candidates(
+        path: str, uploads: list[tuple[str, bytes]]
+    ) -> Iterator[tuple[SkillImportPackage | str, int | None]]:
+        if path:
+            for candidate in agent_kit.skills.local_skills(path):
+                yield candidate, None
+        for index, (filename, content) in enumerate(uploads):
+            for candidate in uploaded_skills(content, filename):
+                yield candidate, index
+
+    def skill_source_names() -> set[str]:
+        names = set()
+        for source in agent_kit.config.resources.skill_sources:
+            names.add(source.name)
+            name = source.metadata.get("skill_name")
+            if source.package_digest and isinstance(name, str):
+                names.add(name)
+        return names
+
+    @app.post(
+        "/admin/resources/skill-sources/import-preview",
+        dependencies=draft_admin,
+        tags=["extensions"],
+    )
+    async def preview_skill_import(request: Request):
+        path, uploads, _ = await read_skill_import(request)
+        names = skill_source_names()
+
+        def preview():
+            items: dict[str, dict[str, Any]] = {}
+            errors = []
+            for candidate, file_index in skill_import_candidates(path, uploads):
+                if isinstance(candidate, str):
+                    errors.append(candidate)
+                    continue
+                digest = candidate.digest
+                items.setdefault(
+                    digest,
+                    {
+                        "id": digest,
+                        "name": candidate.name,
+                        "description": candidate.description,
+                        "origin": candidate.origin,
+                        "file_index": file_index,
+                        "registered": candidate.name in names,
+                    },
+                )
+            return {"items": list(items.values()), "errors": errors}
+
+        return await asyncio.to_thread(preview)
+
+    @app.post(
+        "/admin/resources/skill-sources/import", dependencies=draft_admin, tags=["extensions"]
+    )
+    async def import_skill_packages(
+        request: Request, expected_generation: int, expected_catalog_digest: CatalogDigest
+    ):
+        path, uploads, selected = await read_skill_import(request)
+        if not selected:
+            raise ConfigurationError("Select at least one Skill to import")
+
+        def selected_packages() -> dict[str, SkillImportPackage]:
+            packages = {}
+            for candidate, _ in skill_import_candidates(path, uploads):
+                if isinstance(candidate, SkillImportPackage):
+                    digest = candidate.digest
+                    if digest in selected:
+                        packages[digest] = candidate
+                    if packages.keys() == selected:
+                        break
+            if packages.keys() != selected:
+                raise ConfigurationConflictError(
+                    "Selected Skills changed. Preview the source again."
+                )
+            return packages
+
+        packages = await asyncio.to_thread(selected_packages)
+        names = skill_source_names()
+        items = []
+        for digest, candidate in packages.items():
+            if candidate.name in names:
+                raise ConfigurationConflictError(f"A Skill named {candidate.name!r} already exists")
+            names.add(candidate.name)
+            items.append(
+                SkillSource(
+                    id=new_entity_id("skill_sources"),
+                    name=candidate.name,
+                    package_digest=digest,
+                    metadata={"skill_name": candidate.name, "description": candidate.description},
+                )
+            )
+        loaded = await agent_kit.apatch_config(
+            entity_patch("skill_sources", [*agent_kit.config.resources.skill_sources, *items]),
+            expected_generation=expected_generation,
+            expected_catalog_digest=expected_catalog_digest,
+            skill_packages=tuple(package.archive for package in packages.values()),
+        )
+        return {
+            "items": [item.model_dump(mode="json") for item in items],
+            "config_generation": loaded.config.config_generation,
+        }
 
     @app.post(
         "/admin/resources/mcp-servers/{server_id}/test",

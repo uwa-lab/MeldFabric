@@ -38,28 +38,11 @@ def deletion_patch(
     removed: set[str] = {entity_id}
     values[:] = [item for item in values if item["id"] != entity_id]
 
-    # A provider owns its discovered model registrations. An AgentSkills or context
-    # offloader plugin becomes invalid when its final source or database disappears.
+    # A provider owns its discovered model registrations.
     if collection == "model_providers":
         owned = {item["id"] for item in resources["models"] if item["provider_ref"] == entity_id}
         removed.update(owned)
         resources["models"][:] = [item for item in resources["models"] if item["id"] not in owned]
-
-    if collection == "skill_sources":
-        for plugin in resources["plugins"]:
-            if plugin.get("kind") == "agent_skills":
-                plugin["skill_source_refs"] = [
-                    ref for ref in plugin["skill_source_refs"] if ref != entity_id
-                ]
-        empty_plugins = {
-            item["id"]
-            for item in resources["plugins"]
-            if item.get("kind") == "agent_skills" and not item["skill_source_refs"]
-        }
-        removed.update(empty_plugins)
-        resources["plugins"][:] = [
-            item for item in resources["plugins"] if item["id"] not in empty_plugins
-        ]
 
     if collection == "databases":
         invalid_plugins = {
@@ -118,6 +101,7 @@ def _detach_agent_resources(agents: list[dict[str, Any]], removed: set[str]) -> 
         "tool_bindings": "tool_ref",
         "mcp_bindings": "mcp_ref",
         "remote_tool_bindings": "remote_agent_ref",
+        "skill_source_refs": "skill_source_ref",
         "plugin_bindings": "plugin_ref",
         "hook_bindings": "hook_ref",
         "intervention_bindings": "intervention_ref",

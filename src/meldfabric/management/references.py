@@ -30,7 +30,7 @@ USAGES = {
     "plugin_ref": ("插件绑定", "extensions"),
     "hook_ref": ("Hook 绑定", "extensions"),
     "intervention_ref": ("Intervention 绑定", "extensions"),
-    "skill_source_refs": ("Skill 来源", "extensions"),
+    "skill_source_refs": ("Skill 来源", "capabilities"),
     "database_ref": ("持久化数据库", "persistence"),
     "agent_ref": ("编排成员", "members"),
     "agent_refs": ("Swarm 成员", "members"),
@@ -69,7 +69,13 @@ def resource_references(document: dict[str, Any], target_id: str) -> dict[str, A
         effective = active and value.get("enabled", True)
         for field, child in value.items():
             metadata = USAGES.get(field)
-            matches = child == target_id or (isinstance(child, list) and target_id in child)
+            if field == "skill_source_refs" and isinstance(child, list):
+                matches = any(
+                    isinstance(binding, dict) and binding.get("skill_source_ref") == target_id
+                    for binding in child
+                )
+            else:
+                matches = child == target_id or (isinstance(child, list) and target_id in child)
             if metadata and matches:
                 usage, section = metadata
                 target = href
