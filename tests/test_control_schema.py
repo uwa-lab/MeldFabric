@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import shutil
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
 from alembic import command
@@ -14,50 +12,27 @@ from meldfabric.migrations import control
 from meldfabric.migrations.versions import r0001_baseline
 
 
-def test_packaged_baseline_matches_live_models(tmp_path) -> None:
+def test_packaged_schema_matches_live_models(tmp_path) -> None:
     repository = ConfigRepository(state_dir=tmp_path)
     repository.initialize()
     with repository.engine.connect() as connection:
-        assert control.control_revision(connection) == r0001_baseline.revision
+        assert control.current_revisions(connection) == (control.head_revision(),)
         command.check(control.migration_config(connection))
         assert not inspect(connection).get_foreign_keys("meldfabric_playground_messages")
     repository.dispose()
 
 
-def test_upgrade_preserves_existing_generations(tmp_path, monkeypatch) -> None:
+def test_upgrade_preserves_existing_generations(tmp_path) -> None:
     repository = ConfigRepository(state_dir=tmp_path / "state")
     loaded = repository.initialize()
-    scripts = tmp_path / "migrations"
-    shutil.copytree(Path(control.__file__).parent, scripts)
-    (scripts / "versions" / "r0002_example.py").write_text(
-        '"""Example of a future published upgrade."""\n'
-        "import sqlalchemy as sa\nfrom alembic import op\n"
-        'revision = "0002_example"\ndown_revision = "0001_baseline"\n'
-        "branch_labels = None\ndepends_on = None\n"
-        "def upgrade():\n"
-        "    op.add_column('meldfabric_control_workspaces', "
-        "sa.Column('example_label', sa.String(128), nullable=True))\n"
-        '    op.execute("UPDATE meldfabric_control_workspaces SET example_label = id")\n'
-    )
-    original_config = control.migration_config
-
-    def migration_config(connection=None):
-        config = original_config(connection)
-        config.set_main_option("script_location", str(scripts))
-        return config
-
-    monkeypatch.setattr(control, "migration_config", migration_config)
-    control.head_revision.cache_clear()
     try:
+        with repository.engine.begin() as connection:
+            command.downgrade(control.migration_config(connection), r0001_baseline.revision)
         with repository.engine.connect() as connection:
-            assert control.upgrade_control_schema(connection) == "0002_example"
-            assert (
-                connection.scalar(text("SELECT example_label FROM meldfabric_control_workspaces"))
-                == loaded.config.workspace.id
-            )
+            assert control.upgrade_control_schema(connection) == control.head_revision()
+            assert inspect(connection).has_table("meldfabric_control_model_discoveries")
         assert repository.load().config == loaded.config
     finally:
-        control.head_revision.cache_clear()
         repository.dispose()
 
 

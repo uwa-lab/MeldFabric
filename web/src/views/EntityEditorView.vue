@@ -6,7 +6,6 @@ import {
   collection,
   deleteEntity,
   notify,
-  references,
   saveEntity,
   saveTool,
   setEditorDirty,
@@ -14,12 +13,13 @@ import {
 } from "../store.js";
 import { confirmAction } from "../dialogs.js";
 import { validateFields } from "../formValidation.js";
-import { editorPath, listPath } from "../router.js";
-import { labels } from "../domain/metadata.js";
+import { editorPath, listPath, modelProviderRoute } from "../router.js";
+import { createModelDraft, labels } from "../domain/metadata.js";
 import AgentConfigEditor from "../components/AgentConfigEditor.vue";
 import OrchestrationConfigEditor from "../components/OrchestrationConfigEditor.vue";
 import EndpointConfigEditor from "../components/EndpointConfigEditor.vue";
 import ResourceConfigEditor from "../components/ResourceConfigEditor.vue";
+import ResourceReferences from "../components/ResourceReferences.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 
@@ -33,7 +33,6 @@ const effectiveType = computed(() =>
 );
 const creating = computed(() => props.id === "new");
 const secret = ref("");
-const referenceData = ref(null);
 const topologyData = ref(null);
 const form = ref();
 
@@ -41,13 +40,20 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 
 function defaultEntity(type) {
   const firstAgent = collection("agents").find((item) => item.enabled !== false);
-  const firstProvider = route.query.provider || collection("model_providers")[0]?.id || null;
+  const providers = collection("model_providers");
+  const firstModel = collection("models").find(
+    (item) =>
+      item.category === "llm" &&
+      item.enabled !== false &&
+      providers.some((provider) => provider.id === item.provider_ref && provider.enabled !== false),
+  );
+  const firstProvider = providers.find((item) => item.id === route.query.provider) || providers[0];
   const defaults = {
     agents: {
       name: "new_agent",
       description: "",
       enabled: true,
-      model_ref: collection("models")[0]?.id || null,
+      model_ref: firstModel?.id || null,
       prompt: {
         selected_version: "v1",
         versions: [{ version: "v1", content: "" }],
@@ -113,25 +119,7 @@ function defaultEntity(type) {
       timeout_seconds: 30,
       headers: {},
     },
-    models: {
-      name: "model",
-      enabled: true,
-      provider_ref: firstProvider,
-      model_name: route.query.model_name || "",
-      protocol: "chat_completions",
-      capabilities: {
-        tool_calling: null,
-        image_inputs: null,
-        audio_inputs: null,
-        video_inputs: null,
-        pdf_inputs: null,
-      },
-      timeout_seconds: null,
-      temperature: null,
-      top_p: null,
-      max_retries: null,
-      parameters: {},
-    },
+    models: createModelDraft(firstProvider, route.query.model_name || ""),
     databases: {
       name: "agent_data",
       enabled: true,
@@ -236,6 +224,11 @@ const existing = creating.value
   ? null
   : collection(effectiveType.value).find((item) => item.id === props.id);
 const draft = ref(existing ? clone(existing) : defaultEntity(effectiveType.value));
+const returnTo = computed(() => {
+  if (props.type !== "models") return listPath(props.type);
+  if (effectiveType.value === "model_providers") return modelProviderRoute();
+  return modelProviderRoute(draft.value?.provider_ref || route.query.provider);
+});
 const initial = ref(JSON.stringify(draft.value));
 watch(draft, (value) => setEditorDirty(JSON.stringify(value) !== initial.value), { deep: true });
 
@@ -281,8 +274,11 @@ async function save() {
 async function showSavedEntity(result) {
   setEditorDirty(false);
   if (creating.value) {
-    const query = effectiveType.value === "model_providers" ? { entity: "model_providers" } : {};
-    await router.replace({ path: editorPath(props.type, result.id), query });
+    await router.replace(
+      effectiveType.value === "model_providers"
+        ? modelProviderRoute(result.id)
+        : editorPath(props.type, result.id),
+    );
   } else {
     const fresh = collection(effectiveType.value).find((item) => item.id === props.id);
     if (fresh) {
@@ -310,14 +306,6 @@ async function remove() {
   }
 }
 
-async function showReferences() {
-  try {
-    referenceData.value = await references(props.id);
-  } catch (error) {
-    notify(error.message, true);
-  }
-}
-
 async function showTopology() {
   try {
     topologyData.value = await api(`/admin/agents/${encodeURIComponent(props.id)}/remote-topology`);
@@ -333,8 +321,8 @@ onBeforeUnmount(() => setEditorDirty(false));
   <div class="route-view">
     <div v-if="draft" class="entity-editor-page">
       <header class="editor-heading">
-        <button type="button" class="back-link" @click="router.push(listPath(type))">
-          ← 返回列表
+        <button type="button" class="back-link" @click="router.push(returnTo)">
+          ← {{ type === "models" ? "返回模型提供商" : "返回列表" }}
         </button>
         <div class="editor-title-row">
           <div>
@@ -355,9 +343,7 @@ onBeforeUnmount(() => setEditorDirty(false));
               @click="showTopology"
               >查看拓扑</UiButton
             >
-            <UiButton v-if="!creating" variant="secondary" @click="showReferences"
-              >查看引用</UiButton
-            >
+            <ResourceReferences v-if="!creating" :key="id" :entity-id="id" />
             <UiButton
               v-if="!creating && effectiveType !== 'tools'"
               variant="danger"
@@ -396,29 +382,6 @@ onBeforeUnmount(() => setEditorDirty(false));
       <strong>配置不存在</strong
       ><UiButton variant="secondary" @click="router.push(listPath(type))">返回列表</UiButton>
     </div>
-
-    <ModalFrame v-if="referenceData" title="资源引用" @dismiss="referenceData = null">
-      <div v-if="referenceData.total" class="reference-groups">
-        <section v-for="group in referenceData.groups" :key="group.module">
-          <h3>{{ group.label }}</h3>
-          <button
-            v-for="item in group.items"
-            :key="item.owner_id + item.usage"
-            type="button"
-            @click="
-              referenceData = null;
-              router.push(item.href);
-            "
-          >
-            <span
-              ><strong>{{ item.owner_name }}</strong
-              ><small>{{ item.usage }}</small></span
-            ><span>前往 →</span>
-          </button>
-        </section>
-      </div>
-      <p v-else class="empty-state">当前没有其他配置引用此项。</p>
-    </ModalFrame>
 
     <ModalFrame v-if="topologyData" title="远程 Agent 调用拓扑" @dismiss="topologyData = null">
       <div v-if="topologyData.bindings.length" class="topology-list">

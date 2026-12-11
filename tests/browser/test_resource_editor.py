@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
 from playwright.sync_api import expect, sync_playwright
 from pydantic import BaseModel, Field
 
@@ -90,80 +89,224 @@ def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
         browser.close()
 
 
-@pytest.mark.parametrize("missing_master_key", [False, True])
 def test_provider_is_saved_then_discovers_and_registers_models(
-    tmp_path, monkeypatch, serve_admin, missing_master_key
+    tmp_path, monkeypatch, serve_admin
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-
-    @register.tool(name="browser_catalog_tool", description="catalog tool")
-    def browser_catalog_tool(value: str) -> str:
-        return value
-
-    if missing_master_key:
-        monkeypatch.delenv("MELDFABRIC_MASTER_KEY", raising=False)
+    monkeypatch.delenv("MELDFABRIC_MASTER_KEY", raising=False)
     kit = prepare_test_kit(state_dir=tmp_path)
-    calls: list[str | None] = []
+    alpha_name = "anthropic/claude-chat-alpha"
 
     class Adapter:
         name = "openai_compatible"
         requires_api_key = True
 
         async def discover(self, provider, *, api_key):
-            calls.append(api_key)
+            assert api_key == "browser-model-key"
             return [
-                DiscoveredModel(
-                    id=name,
-                    metadata={"capabilities": {"image_inputs": True}},
-                )
-                for name in ["chat-alpha", "chat-beta", "vision"]
+                DiscoveredModel(id="chat-beta", metadata={}),
+                DiscoveredModel(id=alpha_name, metadata={"owned_by": "anthropic"}),
+                DiscoveredModel(id="vision", metadata={}),
             ]
 
     kit.model_adapters.register(Adapter())
     origin = serve_admin(kit)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page()
+        page = browser.new_page(reduced_motion="reduce")
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto(origin + "/admin/ui/resources/models/new?entity=model_providers")
+        page.goto(origin + "/admin/ui/resources/models")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("link", name="模型提供商", exact=True).click()
+        page.get_by_role("link", name="添加提供商").click()
 
         page.get_by_role("tab", name="自定义 Header").click()
         expect(page.get_by_text("自定义请求 Header", exact=True)).to_have_count(0)
         page.get_by_role("tab", name="基本配置").click()
         page.get_by_label("名称").fill("公司服务")
-        page.get_by_label("服务地址").fill("https://models.test/v1")
+        page.get_by_label("服务地址").fill("https://openrouter.ai/api/v1")
         page.get_by_label("API Key").fill("browser-model-key")
         page.get_by_role("button", name="保存").click()
-        expect(page.locator(".toast", has_text="配置与凭据已保存")).to_be_visible()
+        overview = page.get_by_role("region", name="连接概览")
+        expect(overview.get_by_text("https://openrouter.ai/api/v1", exact=True)).to_be_visible()
+        expect(overview.get_by_text("0 / 待探测", exact=True)).to_be_visible()
         provider_id = kit.config.resources.model_providers[0].id
-        expect(page).to_have_url(
-            origin + f"/admin/ui/resources/models/{provider_id}?entity=model_providers"
-        )
+        detail_url = f"{origin}/admin/ui/resources/models?tab=providers&provider={provider_id}"
+        page.goto(f"{origin}/admin/ui/resources/models/{provider_id}?entity=model_providers")
+        expect(page).to_have_url(detail_url)
+        expect(overview.get_by_title("复制 模型提供商 ID")).to_contain_text(provider_id)
 
-        page.get_by_role("button", name="发现模型").click()
-        expect(page.get_by_role("heading", name="发现模型")).to_be_visible()
-        expect(page.locator(".model-discovery-list article")).to_have_count(3)
-        page.get_by_placeholder("检索模型…").fill("chat-")
-        expect(page.locator(".model-discovery-list article")).to_have_count(2)
-        alpha = page.locator(".model-discovery-list article").filter(has_text="chat-alpha")
-        alpha.get_by_role("button", name="注册").click()
-        expect(alpha).to_contain_text("已注册")
-        beta = page.locator(".model-discovery-list article").filter(has_text="chat-beta")
-        beta.get_by_role("button", name="注册").click()
-        expect(beta).to_contain_text("已注册")
-        expect(page).to_have_url(
-            origin + f"/admin/ui/resources/models/{provider_id}?entity=model_providers"
-        )
+        edit_button = overview.get_by_role("button", name="编辑提供商")
+        provider_editor = page.get_by_role("dialog", name="编辑提供商")
+        edit_button.click()
+        provider_editor.get_by_label("请求超时").fill("45")
+        provider_editor.get_by_role("button", name="取消").click()
+        expect(overview).to_contain_text("30 秒")
+        edit_button.click()
+        provider_editor.get_by_label("请求超时").fill("45")
+        provider_editor.get_by_role("button", name="保存").click()
+        expect(overview).to_contain_text("45 秒")
+        expect(page).to_have_url(detail_url)
 
-        assert [model.model_name for model in kit.config.resources.models] == [
-            "chat-alpha",
-            "chat-beta",
-        ]
-        assert kit.config.resources.models[0].capabilities.image_inputs is True
-        assert calls == ["browser-model-key"]
+        model_list = page.get_by_role("region", name="模型列表")
+        model_list.get_by_role("button", name="添加模型").click()
+        model_editor = page.get_by_role("dialog", name="添加模型")
+        model_editor.get_by_label("服务商模型 ID").fill("custom-chat")
+        model_editor.get_by_role("button", name="保存").click()
+        manual_model = model_list.get_by_role("article").filter(has_text="custom-chat")
+        expect(manual_model).to_contain_text("LLM")
+        expect(page).to_have_url(detail_url)
+
+        page.get_by_role("button", name="查看引用").click()
+        references = page.get_by_role("dialog", name="资源引用")
+        references.get_by_role("button", name="公司服务/custom-chat").click()
+        model_edit = page.get_by_role("dialog", name="编辑模型")
+        model_name_field = model_edit.get_by_label("服务商模型 ID")
+        expect(model_name_field).to_have_value("custom-chat")
+        model_name_field.fill("discarded-name")
+        model_edit.get_by_role("button", name="取消").click()
+        expect(manual_model).to_be_visible()
+        expect(page).to_have_url(detail_url)
+
+        model_list.get_by_role("button", name="探测模型").click()
+        discovery = page.get_by_role("dialog", name="探测模型")
+        alpha = discovery.get_by_role("article").filter(has_text=alpha_name)
+        expect(alpha.get_by_role("img", name="Anthropic")).to_be_visible()
+        expect(alpha).to_contain_text("归属 anthropic")
+        search_models = discovery.get_by_role("searchbox", name="检索模型")
+        search_models.fill("chat-")
+        select_all = discovery.get_by_role("checkbox", name="全选当前结果")
+        select_all.check()
+        discovery.get_by_role("combobox", name="chat-beta 的模型类别").click()
+        page.get_by_role("option", name="EMBEDDING").click()
+        search_models.fill("vision")
+        discovery.get_by_role("button", name="注册 2 个模型").click()
+        expect(discovery).to_be_hidden()
+        expect(model_list.get_by_role("article").filter(has_text="chat-beta")).to_contain_text(
+            "EMBEDDING"
+        )
+        expect(overview.get_by_text("3 / 4", exact=True)).to_be_visible()
+
+        registered_alpha = model_list.get_by_role("article").filter(has_text=alpha_name)
+        registered_alpha.get_by_role("button", name="删除", exact=True).click()
+        page.get_by_role("dialog", name="删除模型注册").get_by_role(
+            "button", name="删除", exact=True
+        ).click()
+        expect(registered_alpha).to_have_count(0)
+        expect(overview.get_by_text("2 / 4", exact=True)).to_be_visible()
+        model_list.get_by_role("button", name="探测模型").click()
+        expect(discovery.get_by_role("article").first).to_contain_text(alpha_name)
+        search_models.fill("chat-beta")
+        expect(select_all).to_be_disabled()
+        search_models.fill("")
+        discovery.get_by_role("checkbox", name=f"选择 {alpha_name}").check()
+        discovery.get_by_role("button", name="注册 1 个模型").click()
+        expect(registered_alpha).to_be_visible()
+        expect(overview.get_by_text("3 / 4", exact=True)).to_be_visible()
+
+        page.get_by_role("link", name="模型广场", exact=True).click()
+        alpha_switch = page.get_by_role("switch", name=f"{alpha_name} 启用状态")
+        beta_switch = page.get_by_role("switch", name="chat-beta 启用状态")
+        models = {model.model_name: model.id for model in kit.config.resources.models}
+        beta_id = models["chat-beta"]
+        alpha_test = page.get_by_role("button", name=f"测试 公司服务/{alpha_name}")
+        beta_test = page.get_by_role("button", name="测试 公司服务/chat-beta")
+        list_view = page.get_by_role("radio", name="列表")
+        expect(beta_test).to_have_css("opacity", "0")
+        page.get_by_role("article").filter(has=beta_test).hover()
+        expect(beta_test).to_have_css("opacity", "1")
+        expect(alpha_test).to_have_css("opacity", "0")
+        test_url = f"{origin}/admin/resources/model-providers/test-preview"
+        pending_test = []
+        page.route(test_url, lambda route: pending_test.append(route), times=1)
+        with page.expect_request(test_url) as request:
+            beta_test.click()
+        try:
+            payload = request.value.post_data_json
+            assert payload["model"]["id"] == beta_id
+            assert payload["resource"]["id"] == kit.config.resources.model_providers[0].id
+            expect(beta_test).to_be_disabled()
+            list_view.hover()
+            expect(beta_test).not_to_have_css("opacity", "0")
+            list_view.click()
+            expect(beta_test).to_have_text("测试中")
+        finally:
+            pending_test.pop().fulfill(json={"ok": True, "dimensions": 768})
+        expect(page.get_by_text("「公司服务/chat-beta」测试通过 · 向量维度 768")).to_be_visible()
+        expect(beta_test).to_be_enabled()
+
+        save_url = f"{origin}/admin/resources/models/{beta_id}"
+        pending_save = []
+        page.route(save_url, lambda route: pending_save.append(route), times=1)
+        with page.expect_request(save_url):
+            beta_switch.click()
+        try:
+            expect(beta_switch).to_be_disabled()
+            expect(alpha_switch).to_be_enabled()
+            expect(alpha_switch).to_be_checked()
+        finally:
+            pending_save.pop().continue_()
+        expect(beta_switch).not_to_be_checked()
+        beta_switch.click()
+        expect(beta_switch).to_be_checked()
+
+        created_agent = page.request.post(
+            origin + "/admin/agents",
+            headers={"Authorization": "Bearer browser-admin"},
+            data={
+                "resource": {"name": "模型助手", "model_ref": models[alpha_name]},
+                "expected_generation": kit.config.config_generation,
+                "expected_catalog_digest": kit.catalog_digest,
+            },
+        )
+        assert created_agent.ok, created_agent.text()
+        page.reload()
+        alpha_switch.click()
+        confirmation = page.get_by_role("dialog", name=f"停用「{alpha_name}」")
+        expect(confirmation).to_contain_text("模型助手")
+        confirmation.get_by_role("button", name="停用", exact=True).click()
+        expect(alpha_switch).not_to_be_checked()
+
+        page.get_by_role("link", name="模型提供商", exact=True).click()
+        provider_link = page.get_by_role("link", name="公司服务", exact=True)
+        provider_switch = page.get_by_role("switch", name="公司服务 启用状态")
+        provider_switch.click()
+        expect(provider_switch).not_to_be_checked()
+        page.locator(".entity-card").filter(has=provider_link).click(position={"x": 6, "y": 6})
+        expect(model_list).to_be_visible()
+        expect(overview.get_by_text("3 / 4", exact=True)).to_be_visible()
+        page.get_by_role("link", name="模型广场", exact=True).click()
+        expect(beta_switch).to_be_disabled()
+        expect(beta_switch).not_to_be_checked()
+        expect(beta_test).to_be_disabled()
+
+        page.go_back()
+        provider_switch.press("Space")
+        expect(provider_switch).to_be_checked()
+        expect(alpha_switch).not_to_be_checked()
+        expect(beta_switch).to_be_checked()
+        model_list.get_by_role("radio", name="列表").click()
+        page.set_viewport_size({"width": 390, "height": 600})
+        model_list.get_by_role("article").filter(has_text="chat-beta").get_by_role(
+            "button", name="编辑"
+        ).click()
+        expect(model_name_field).to_have_value("chat-beta")
+        expect(model_edit.get_by_role("combobox", name="模型服务商")).to_have_count(0)
+        model_name_field.fill("chat-beta-updated")
+        save_model = model_edit.get_by_role("button", name="保存")
+        expect(save_model).to_be_in_viewport()
+        save_model.click()
+        expect(model_list.get_by_text("chat-beta-updated", exact=True)).to_be_visible()
+        expect(page).to_have_url(detail_url)
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.get_by_role("button", name="删除提供商").click()
+        deletion = page.get_by_role("dialog", name="永久删除提供商")
+        expect(deletion).to_contain_text("3 个已注册模型")
+        deletion.get_by_role("button", name="删除", exact=True).click()
+        expect(page).to_have_url(origin + "/admin/ui/resources/models?tab=providers")
+        expect(provider_link).to_have_count(0)
         assert not errors
         browser.close()
 

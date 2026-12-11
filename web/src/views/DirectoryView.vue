@@ -22,7 +22,6 @@ const search = ref("");
 const status = ref("all");
 const toggling = ref("");
 
-const isModels = computed(() => props.type === "models");
 const isGraphConditions = computed(() => props.type === "graph_conditions");
 const registrationKind = computed(
   () =>
@@ -36,12 +35,11 @@ const registrationKind = computed(
 const registeredDefinitions = computed(
   () => state.features?.code_registrations?.[registrationKind.value] || [],
 );
-const title = computed(() =>
-  isModels.value
-    ? "模型"
-    : labels[props.type] ||
-      resourceSections[props.type]?.label ||
-      extensionSections[props.type]?.label,
+const title = computed(
+  () =>
+    labels[props.type] ||
+    resourceSections[props.type]?.label ||
+    extensionSections[props.type]?.label,
 );
 const description = computed(() => directoryDescriptions[props.type]);
 const source = computed(() => collection(props.type));
@@ -56,7 +54,6 @@ const items = computed(() =>
     );
   }),
 );
-const providers = computed(() => state.config.resources.model_providers);
 const pluginTemplates = [
   {
     key: "agent_skills",
@@ -79,17 +76,11 @@ const pluginTemplates = [
 ];
 
 function open(type, id) {
-  if (props.type === "models" && type === "model_providers") {
-    router.push({ path: editorPath("models", id), query: { entity: type } });
-  } else router.push(editorPath(type, id));
+  router.push(editorPath(type, id));
 }
 
 function create(type = props.type, query = {}) {
-  const path =
-    props.type === "models" && type === "model_providers"
-      ? { path: editorPath("models", "new"), query: { entity: type, ...query } }
-      : { path: editorPath(type, "new"), query };
-  router.push(path);
+  router.push({ path: editorPath(type, "new"), query });
 }
 
 function createFromRegistration(item) {
@@ -135,8 +126,6 @@ function summary(item, type = props.type) {
     const target = pool.find((entry) => entry.id === item.target_ref);
     return `${item.target_type === "agent" ? "Agent" : "编排"} · ${target?.name || "目标不可用"}`;
   }
-  if (type === "model_providers") return item.base_url;
-  if (type === "models") return `${valueLabel(item.protocol)} · ${item.model_name}`;
   if (type === "databases") return valueLabel(item.engine);
   if (type === "tools") return item.description || item.python_path || "未填写模型可见描述";
   if (type === "skill_sources") return item.path;
@@ -161,14 +150,8 @@ function summary(item, type = props.type) {
     <header class="page-heading">
       <PageHeadingCopy :eyebrow="type.toUpperCase()" :title="title" :description="description" />
       <div class="heading-actions">
-        <template v-if="isModels">
-          <UiButton variant="secondary" @click="create('model_providers')">添加服务商</UiButton>
-          <UiButton variant="primary" :disabled="!providers.length" @click="create('models')"
-            >注册模型</UiButton
-          >
-        </template>
         <UiButton
-          v-else-if="!['tools', 'plugins', 'graph_conditions'].includes(type)"
+          v-if="!['tools', 'plugins', 'graph_conditions'].includes(type)"
           variant="primary"
           @click="create()"
           >创建{{ title }}</UiButton
@@ -221,70 +204,7 @@ function summary(item, type = props.type) {
       @create="createFromRegistration"
     />
 
-    <template v-if="isModels">
-      <section class="directory-section">
-        <header>
-          <div>
-            <h2>模型服务商</h2>
-          </div>
-          <span>{{ providers.length }}</span>
-        </header>
-        <div v-if="providers.length" class="entity-list">
-          <article v-for="item in providers" :key="item.id" class="entity-row">
-            <button type="button" class="entity-open" @click="open('model_providers', item.id)">
-              <span class="entity-symbol">P</span
-              ><span class="entity-main"
-                ><strong>{{ item.display_name || item.name }}</strong
-                ><small>{{ summary(item, "model_providers") }}</small></span
-              >
-              <span class="entity-meta"
-                >{{
-                  state.config.resources.models.filter((m) => m.provider_ref === item.id).length
-                }}
-                个模型</span
-              >
-            </button>
-            <span class="entity-status">{{ item.enabled === false ? "已禁用" : "已启用" }}</span>
-            <ToggleSwitch
-              :model-value="item.enabled !== false"
-              :disabled="Boolean(toggling) || state.saving"
-              :aria-label="`${item.name} 启用状态`"
-              @update:model-value="toggle('model_providers', item, $event)"
-            />
-          </article>
-        </div>
-        <p v-else class="empty-state">还没有模型服务商。</p>
-      </section>
-      <section class="directory-section">
-        <header>
-          <div>
-            <h2>已注册模型</h2>
-          </div>
-          <span>{{ source.length }}</span>
-        </header>
-        <div v-if="source.length" class="entity-list">
-          <article v-for="item in source" :key="item.id" class="entity-row">
-            <button type="button" class="entity-open" @click="open('models', item.id)">
-              <span class="entity-symbol">M</span
-              ><span class="entity-main"
-                ><strong>{{ item.display_name || item.name }}</strong
-                ><small>{{ summary(item) }}</small></span
-              >
-            </button>
-            <span class="entity-status">{{ item.enabled === false ? "已禁用" : "已启用" }}</span>
-            <ToggleSwitch
-              :model-value="item.enabled !== false"
-              :disabled="Boolean(toggling) || state.saving"
-              :aria-label="`${item.name} 启用状态`"
-              @update:model-value="toggle('models', item, $event)"
-            />
-          </article>
-        </div>
-        <p v-else class="empty-state">还没有注册模型。</p>
-      </section>
-    </template>
-
-    <template v-else-if="!isGraphConditions">
+    <template v-if="!isGraphConditions">
       <div
         v-if="['plugins', 'hooks', 'interventions'].includes(type)"
         class="directory-section-title"

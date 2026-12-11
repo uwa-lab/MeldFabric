@@ -133,49 +133,6 @@ dialog::backdrop {
 .context-menu-leave-active {
   pointer-events: none;
 }
-.model-discovery-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.model-discovery-toolbar .search-control {
-  flex: 1;
-}
-.model-discovery-toolbar > span {
-  flex: none;
-  color: var(--muted);
-  font-size: var(--font-12);
-}
-.model-discovery-list {
-  max-height: 480px;
-  overflow: auto;
-  border-top: 1px solid var(--line);
-}
-.model-discovery-list article {
-  min-height: 58px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 4px;
-  border-bottom: 1px solid var(--line);
-}
-.model-discovery-list article > div {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-.model-discovery-list article > div > :is(strong, small) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.registered-mark {
-  color: var(--success);
-  font-size: var(--font-12);
-  font-weight: 500;
-}
 .modal-loading {
   min-height: 200px;
   display: grid;

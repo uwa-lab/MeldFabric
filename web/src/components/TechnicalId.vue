@@ -6,6 +6,7 @@ const props = defineProps({
   label: { type: String, default: "ID" },
   value: { type: String, required: true },
   detail: String,
+  plain: Boolean,
 });
 
 const copied = ref(false);
@@ -25,14 +26,14 @@ async function copy() {
 <template>
   <button
     type="button"
-    class="technical-id"
-    :class="{ 'has-detail': detail }"
+    :class="plain ? 'code-button' : ['technical-id', { 'has-detail': detail }]"
     :title="`复制 ${label}`"
+    :aria-label="plain ? `复制 ${label} ${value}` : undefined"
     @click="copy"
   >
-    <span>{{ label }}</span>
+    <span v-if="!plain">{{ label }}</span>
     <code>{{ value }}</code>
-    <small v-if="detail">{{ detail }}</small>
-    <em>{{ copied ? "已复制" : "复制" }}</em>
+    <small v-if="!plain && detail">{{ detail }}</small>
+    <em v-if="!plain">{{ copied ? "已复制" : "复制" }}</em>
   </button>
 </template>

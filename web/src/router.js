@@ -3,6 +3,7 @@ import { adminBase } from "./api.js";
 import OverviewView from "./views/OverviewView.vue";
 import DirectoryView from "./views/DirectoryView.vue";
 import EntityEditorView from "./views/EntityEditorView.vue";
+import ModelCatalogView from "./views/ModelCatalogView.vue";
 import PoolLayout from "./views/PoolLayout.vue";
 import DiagnosticsView from "./views/DiagnosticsView.vue";
 import SystemView from "./views/SystemView.vue";
@@ -77,6 +78,11 @@ export const router = createRouter({
           redirect: "/resources/models",
         },
         {
+          path: "models",
+          name: "model-catalog",
+          component: ModelCatalogView,
+        },
+        {
           path: ":type",
           name: "resource-directory",
           component: DirectoryView,
@@ -142,6 +148,12 @@ export const router = createRouter({
   ],
 });
 
+router.beforeEach(({ name, params, query }) => {
+  if (name !== "resource-editor" || params.type !== "models" || params.id === "new") return;
+  if (query.entity === "model_providers") return modelProviderRoute(params.id);
+  return { name: "model-catalog", query: { tab: "providers", edit_model: params.id } };
+});
+
 export function listPath(type) {
   if (["agents", "orchestrations", "endpoints"].includes(type)) return `/${type}`;
   if (["plugins", "hooks", "interventions", "graph_conditions"].includes(type))
@@ -150,3 +162,7 @@ export function listPath(type) {
 }
 
 export const editorPath = (type, id) => `${listPath(type)}/${encodeURIComponent(id)}`;
+
+export function modelProviderRoute(id) {
+  return { name: "model-catalog", query: { tab: "providers", provider: id } };
+}

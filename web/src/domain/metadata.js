@@ -15,7 +15,6 @@ export const directoryDescriptions = {
   agents: "配置模型、Prompt、会话记忆与工具能力。",
   orchestrations: "通过 Agent as Tool、Swarm、Graph 或 Workflow 组织多 Agent 协作。",
   endpoints: "每个端点对应一个 Agent 或编排，可独立设置协议和访问 Key。",
-  models: "先添加服务商，再通过服务商发现并注册模型。",
   databases: "配置可供会话快照、长期记忆和插件复用的数据库连接。",
   tools: "导入含 @register.tool 的 Python 模块后，可在这里编辑模型看到的工具说明。",
   mcp_servers: "通过 Streamable HTTP 接入 MCP 工具。",
@@ -28,7 +27,7 @@ export const directoryDescriptions = {
 };
 
 export const resourceSections = {
-  models: { label: "模型", description: "服务商连接、能力与推理参数" },
+  models: { label: "模型", description: "浏览模型和管理提供商" },
   databases: { label: "数据库", description: "为会话、记忆和插件提供存储" },
   tools: { label: "工具", description: "当前进程已导入的代码工具" },
   skill_sources: {
@@ -56,7 +55,7 @@ export const labels = {
   agents: "Agent",
   orchestrations: "编排",
   endpoints: "发布端点",
-  model_providers: "模型服务商",
+  model_providers: "模型提供商",
   models: "模型",
   databases: "数据库",
   tools: "工具",
@@ -76,13 +75,39 @@ export const orchestrationKinds = {
   workflow: "Workflow",
 };
 
+export const modelCategories = ["llm", "embedding", "rerank"].map((value) => ({
+  value,
+  label: value.toUpperCase(),
+}));
+
+export function createModelDraft(provider, modelName = "") {
+  return {
+    name: "model",
+    enabled: provider?.enabled !== false,
+    provider_ref: provider?.id || null,
+    model_name: modelName,
+    category: "llm",
+    protocol: "chat_completions",
+    capabilities: {
+      tool_calling: null,
+      image_inputs: null,
+      audio_inputs: null,
+      video_inputs: null,
+      pdf_inputs: null,
+    },
+    timeout_seconds: null,
+    temperature: null,
+    top_p: null,
+    max_retries: null,
+    parameters: {},
+  };
+}
+
 export const valueLabel = (value) =>
   ({
     sqlite: "SQLite",
     postgresql: "PostgreSQL",
     mysql: "MySQL",
-    chat_completions: "Chat Completions",
-    responses: "Responses API",
     agent_as_tool: "Agent as Tool",
     swarm: "Swarm",
     graph: "Graph",

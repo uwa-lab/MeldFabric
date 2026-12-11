@@ -191,6 +191,21 @@ code {
     monospace;
   overflow-wrap: anywhere;
 }
+.code-button {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+}
+.code-button:hover {
+  text-decoration: underline;
+}
+.code-button:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
 .technical-id {
   min-width: 0;
   min-height: 30px;

@@ -7,18 +7,40 @@ from typing import Any
 
 from meldfabric.config.models import ModelProvider, ModelResource
 from meldfabric.models.diagnostics import model_diagnostic_error
-from meldfabric.models.registry import ModelAdapter
+from meldfabric.models.registry import ModelAdapterRegistry
 
 
 async def probe_model(
-    adapter: ModelAdapter,
+    adapters: ModelAdapterRegistry,
     provider: ModelProvider,
     model: ModelResource,
     *,
     api_key: str | None,
 ) -> dict[str, Any]:
+    adapter = adapters.get(provider.adapter)
     tools_enabled = model.capabilities.tool_calling is not False
     try:
+        if model.category == "embedding":
+            result = await adapters.invoke(
+                provider, model, {"input": "Model connection check"}, api_key=api_key
+            )
+            return {
+                "ok": True,
+                "protocol": "embeddings",
+                "dimensions": len(result["data"][0]["embedding"]),
+            }
+        if model.category == "rerank":
+            result = await adapters.invoke(
+                provider,
+                model,
+                {
+                    "query": "What is the capital of France?",
+                    "documents": ["Paris is the capital of France.", "Ice melts when heated."],
+                },
+                api_key=api_key,
+            )
+            return {"ok": True, "protocol": "rerank", "ranked_documents": len(result["results"])}
+
         from strands import Agent, tool
 
         native_model = await asyncio.to_thread(
@@ -61,6 +83,6 @@ async def probe_model(
         return {"ok": False, "error": model_diagnostic_error(exc, provider, api_key=api_key)}
     return {
         "ok": True,
-        "protocol": "chat_completions",
+        "protocol": model.protocol,
         "tools": tools_enabled,
     }

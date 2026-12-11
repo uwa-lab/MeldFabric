@@ -5,6 +5,8 @@ import time
 from functools import partial
 from pathlib import Path
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
@@ -85,6 +87,216 @@ def create_minimal_agent_stack(client: TestClient) -> tuple[dict, dict, dict, di
     return provider, model, agent, endpoint.json()
 
 
+def test_model_batch_rejects_duplicates_without_a_partial_save(tmp_path) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    provider = {
+        "id": "provider_test",
+        "name": "Test service",
+        "base_url": "https://model.invalid/v1",
+    }
+    model = {"id": "model_existing", "provider_ref": provider["id"], "model_name": "existing-model"}
+    with TestClient(kit.create_app()) as client:
+        loaded = client.portal.call(
+            kit.apatch_config, {"resources": {"model_providers": [provider], "models": [model]}}
+        )
+        before = loaded.config.config_generation
+        response = client.post(
+            f"/admin/resources/model-providers/{provider['id']}/models",
+            headers=auth(),
+            json={
+                "models": [
+                    {"model_name": "new-model", "category": "llm"},
+                    {"model_name": model["model_name"], "category": "llm"},
+                ],
+                "expected_generation": before,
+                "expected_catalog_digest": catalog_digest(client),
+            },
+        )
+        assert response.status_code == 422, response.text
+        assert "Names already exist in models" in response.text
+        assert generation(client) == before
+        assert [item.id for item in kit.config.resources.models] == [model["id"]]
+
+
+def test_model_discovery_survives_restart_for_the_same_connection(tmp_path, monkeypatch) -> None:
+    unavailable = False
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        if unavailable:
+            return httpx.Response(503)
+        ids = (
+            ["preview-chat"]
+            if request.headers["Authorization"] == "Bearer preview-key"
+            else ["chat", "embedding", "chat"]
+        )
+        return httpx.Response(200, json={"data": [{"id": name} for name in ids]})
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(upstream))
+    )
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    provider = {"id": "provider_test", "name": "Test", "base_url": "https://model.invalid/v1"}
+    base = "/admin/resources/model-providers"
+    snapshot_url = f"{base}/provider_test/discovery"
+    secret_url = f"{base}/provider_test/secret"
+    with TestClient(kit.create_app()) as client:
+        client.portal.call(kit.apatch_config, {"resources": {"model_providers": [provider]}})
+        credential = client.put(
+            secret_url,
+            headers=auth(),
+            json={"value": "model-key", "expected_catalog_digest": catalog_digest(client)},
+        )
+        assert credential.is_success, credential.text
+        saved_provider = credential.json()["resource"]
+        probe = {"resource": saved_provider}
+        before = generation(client)
+
+        response = client.post(f"{base}/discover-preview", headers=auth(), json=probe)
+        assert response.is_success, response.text
+        snapshot = response.json()["discovery"]
+        assert snapshot["model_ids"] == ["chat", "embedding"]
+        assert generation(client) == before
+
+        preview = client.post(
+            f"{base}/discover-preview", headers=auth(), json={**probe, "api_key": "preview-key"}
+        )
+        assert preview.json()["items"][0]["id"] == "preview-chat"
+        unavailable = True
+        failed = client.post(f"{base}/discover-preview", headers=auth(), json=probe)
+        assert failed.status_code == 502
+
+    restarted = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    with TestClient(restarted.create_app()) as client:
+        assert client.get(snapshot_url, headers=auth()).json() == snapshot
+        rotated = client.put(
+            secret_url,
+            headers=auth(),
+            json={"value": "new-model-key", "expected_catalog_digest": catalog_digest(client)},
+        )
+        assert rotated.is_success, rotated.text
+        assert (
+            rotated.json()["resource"]["api_key_secret_ref"] == saved_provider["api_key_secret_ref"]
+        )
+        assert client.get(snapshot_url, headers=auth()).json() is None
+
+
+def test_auxiliary_models_preview_and_invoke_configured_provider(tmp_path, monkeypatch) -> None:
+    def upstream(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer model-key"
+        body = json.loads(request.content)
+        if request.url.path == "/v1/embeddings":
+            data = [{"index": 0, "embedding": [0, 0.5]}]
+            if isinstance(body["input"], list):
+                assert body["input"] == ["first", "second"]
+                data.insert(0, {"index": 1, "embedding": [1, 0.5]})
+            return httpx.Response(200, json={"data": data})
+        assert request.url.path == "/v1/rerank"
+        if body["query"] == "query":
+            assert body["top_n"] == 1
+        return httpx.Response(200, json={"results": [{"index": 1, "relevance_score": 0.9}]})
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(upstream))
+    )
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    provider = {
+        "id": "provider_test",
+        "name": "Test service",
+        "base_url": "https://model.invalid/v1/",
+    }
+    models = [
+        {
+            "id": f"model_{category}",
+            "provider_ref": provider["id"],
+            "model_name": f"{category}-test",
+            "category": category,
+        }
+        for category in ("embedding", "rerank")
+    ]
+    with TestClient(kit.create_app()) as client:
+        client.portal.call(
+            kit.apatch_config, {"resources": {"model_providers": [provider], "models": models}}
+        )
+        saved = client.put(
+            "/admin/resources/model-providers/provider_test/secret",
+            headers=auth(),
+            json={"value": "model-key", "expected_catalog_digest": catalog_digest(client)},
+        )
+        assert saved.status_code == 200, saved.text
+        provider = saved.json()["resource"]
+        for model, (field, value) in zip(
+            models, (("dimensions", 2), ("ranked_documents", 1)), strict=True
+        ):
+            result = client.post(
+                "/admin/resources/model-providers/test-preview",
+                headers=auth(),
+                json={"resource": provider, "model": model},
+            ).json()
+            assert result["ok"] and result[field] == value, result
+
+        client.portal.call(
+            partial(kit.aapply_latest_config, expected_generation=kit.config.config_generation)
+        )
+        assert client.portal.call(kit.aembed, "model_embedding", ["first", "second"]) == [
+            [0, 0.5],
+            [1, 0.5],
+        ]
+        ranked = client.portal.call(
+            partial(kit.arerank, "model_rerank", "query", ["first", "second"], top_n=1)
+        )
+        assert ranked == [{"index": 1, "relevance_score": 0.9}]
+
+
+@pytest.mark.parametrize("collection", ["models", "model_providers"])
+def test_referenced_model_availability_can_be_changed(tmp_path, collection) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
+    with TestClient(kit.create_app()) as client:
+        provider, model, _, endpoint = create_minimal_agent_stack(client)
+        endpoint_path = f"/api/endpoints/{endpoint['id']}/runs"
+        key = client.post(
+            f"/admin/endpoints/{endpoint['id']}/keys", headers=auth(), json={"kind": "agent_api"}
+        )
+        assert key.status_code == 200, key.text
+
+        entity = model if collection == "models" else provider
+        resource = {name: value for name, value in entity.items() if name != "config_generation"}
+        for enabled in (False, True):
+            saved = client.put(
+                f"/admin/resources/{collection}/{entity['id']}",
+                headers=auth(),
+                json={
+                    "resource": {**resource, "enabled": enabled},
+                    "expected_generation": generation(client),
+                    "expected_catalog_digest": catalog_digest(client),
+                },
+            )
+            assert saved.status_code == 200, saved.text
+            applied = client.post(
+                "/admin/runtime/apply",
+                headers=auth(),
+                json={
+                    "expected_generation": generation(client),
+                    "expected_catalog_digest": catalog_digest(client),
+                },
+            )
+            assert applied.status_code == 200, applied.text
+            result = client.post(
+                endpoint_path,
+                headers={"Authorization": f"Bearer {key.json()['value']}"},
+                json={
+                    "user_id": "user",
+                    "thread_id": "conversation",
+                    "messages": [{"role": "user", "content": [{"text": "hello"}]}],
+                },
+            )
+            if enabled:
+                assert result.status_code == 200, result.text
+            else:
+                assert result.json()["error"]["code"] == "MODEL_NOT_CONFIGURED", result.text
+
+
 def test_management_crud_uses_server_ids_generations_and_cascade_delete(tmp_path) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     kit.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
@@ -94,6 +306,19 @@ def test_management_crud_uses_server_ids_generations_and_cascade_delete(tmp_path
         assert model["id"].startswith("model_")
         assert agent["id"].startswith("agent_")
         assert endpoint["id"].startswith("endpoint_")
+
+        resource = {name: value for name, value in model.items() if name != "config_generation"}
+        response = client.put(
+            f"/admin/resources/models/{model['id']}",
+            headers=auth(),
+            json={
+                "resource": {**resource, "category": "embedding"},
+                "expected_generation": generation(client),
+                "expected_catalog_digest": catalog_digest(client),
+            },
+        )
+        assert response.status_code == 422, response.text
+        assert "must reference an LLM model" in response.text
 
         status = client.get("/admin/runtime/config-status", headers=auth()).json()
         assert status["latest_generation"] > status["active_generation"]

@@ -183,6 +183,23 @@ export async function saveEntity(type, draft, id = null, secret = null) {
   );
 }
 
+export async function importModels(providerId, models) {
+  return mutateAndRefresh(async () => {
+    const result = await post(
+      `/admin/resources/model-providers/${encodeURIComponent(providerId)}/models`,
+      {
+        models,
+        expected_generation: state.config.config_generation,
+        expected_catalog_digest: state.features.code_catalog_digest,
+      },
+    );
+    for (const model of result.items) {
+      rememberEntity("models", { ...model, config_generation: result.config_generation });
+    }
+    return result;
+  }, `已注册 ${models.length} 个模型`);
+}
+
 export async function saveTool(id, patch) {
   return mutateAndRefresh(async () => {
     const result = await api(`/admin/resources/tools/${encodeURIComponent(id)}`, {

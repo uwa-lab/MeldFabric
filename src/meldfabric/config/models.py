@@ -51,6 +51,7 @@ ResourceName = Annotated[
 ]
 PromptVersionName = Annotated[str, BeforeValidator(version_name)]
 JsonObject = Annotated[dict[str, Any], AfterValidator(validate_json_object)]
+ModelCategory = Literal["llm", "embedding", "rerank"]
 DEFAULT_DATABASE_REF = "db_default"
 
 
@@ -150,13 +151,20 @@ class ModelResource(BaseResource):
     name: str = Field(default="model", min_length=1, max_length=512)
     provider_ref: Identifier
     model_name: str
-    protocol: Literal["chat_completions", "responses"] = "chat_completions"
+    category: ModelCategory = "llm"
+    protocol: Literal["chat_completions", "responses"] | None = None
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
     timeout_seconds: float | None = Field(default=None, gt=0)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
     max_retries: int | None = Field(default=None, ge=0)
     parameters: JsonObject = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def normalize_protocol(self) -> ModelResource:
+        protocol = (self.protocol or "chat_completions") if self.category == "llm" else None
+        object.__setattr__(self, "protocol", protocol)
+        return self
 
     @field_validator("parameters")
     @classmethod
@@ -807,8 +815,6 @@ class WorkspaceConfig(StrictModel):
             self._require_ref(by_id, model.provider_ref, f"model {model.id}.provider_ref")
             if model.provider_ref not in providers:
                 raise ValueError(f"model {model.id}.provider_ref must reference a model provider")
-            if model.enabled and not by_id[model.provider_ref].enabled:
-                raise ValueError(f"model {model.id}.provider_ref references a disabled provider")
 
         pools = {
             name: {item.id for item in getattr(self.resources, name)}
@@ -821,7 +827,10 @@ class WorkspaceConfig(StrictModel):
                 raise ValueError(f"{path} references disabled resource {reference!r}")
 
         def validate_agent(agent: AgentDefinition) -> None:
-            active_ref(agent.model_ref, "models", f"agent {agent.id}.model_ref")
+            if agent.model_ref is not None:
+                model = by_id.get(agent.model_ref)
+                if not isinstance(model, ModelResource) or model.category != "llm":
+                    raise ValueError(f"agent {agent.id}.model_ref must reference an LLM model")
             for name in ("session_manager", "memory_manager"):
                 storage = getattr(agent, name)
                 if storage is not None:

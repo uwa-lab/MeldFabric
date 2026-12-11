@@ -91,6 +91,15 @@
 .endpoint-editor > .editor-panel + .editor-panel {
   border-top: 1px solid var(--line);
 }
+.dialog-body .resource-editor-form > .editor-panel {
+  padding-block: 12px;
+}
+.dialog-body .resource-editor-form > .editor-panel:first-child {
+  padding-block-start: 0;
+}
+.dialog-body .resource-editor-form > .editor-panel:last-child {
+  padding-block-end: 0;
+}
 .stacked-fields {
   display: grid;
   gap: 17px;
@@ -104,6 +113,10 @@
   gap: 26px 32px;
   margin-top: 0;
   margin-bottom: 24px;
+}
+.dialog-body .resource-editor-form .settings-group {
+  row-gap: 16px;
+  margin-bottom: 16px;
 }
 .stacked-fields + .settings-group {
   margin-top: 24px;
@@ -512,11 +525,6 @@
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: var(--font-12);
-}
-.provider-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 18px;
 }
 .skill-catalog {
   display: grid;
