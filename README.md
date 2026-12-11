@@ -56,6 +56,46 @@ python app.py
 1. 创建发布端点并生成访问 Key；
 1. 保存并应用最新配置，然后在“端点测试”中对话。
 
+## CLI 启动
+
+不需要启动脚本时，可以直接运行：
+
+```bash
+meldfabric serve
+# 也可以使用同一个 Python 环境：
+python -m meldfabric serve
+```
+
+加载自定义工具、插件、Hook、Intervention 和 Graph 条件时，使用模块名，不是文件路径：
+
+```bash
+meldfabric serve --load search_orders_example
+meldfabric serve --load my_project.tools --load my_project.plugins --workers 4
+```
+
+`--load` 等同于启动前执行 import，不扫描目录。包中的能力可由一个聚合模块导入；导入失败会停止启动，显式入口也会在每个 Worker 中重新加载。业务模块只声明能力，不应在导入时启动服务。
+
+CLI 支持 `AgentKit` 初始化参数和 `run()` 启动参数：
+
+```bash
+meldfabric serve \
+  --app-dir ./src \
+  --load my_project.capabilities \
+  --system-db "$SYSTEM_DATABASE_URL" \
+  --agent-db "$AGENT_DATABASE_URL" \
+  --state-dir /data/meldfabric \
+  --host 0.0.0.0 --port 8000 --workers 4 \
+  --admin-key-env MELDFABRIC_ADMIN_KEY
+```
+
+`--app-dir` 只添加 Python 模块搜索路径，不改变工作目录。数据库连接选项使用 `--database-options '{"pool_size": 5}'`。对象参数使用 `--identity-resolver module:attribute`、`--capability-registry module:attribute`，入口可以是实例、类或无参数工厂，并支持多 Worker。也支持与 Python 参数同名的 `--identity-resolver-path`、`--capability-registry-path`。
+
+`--management-path` 设置**管理后台**路径，`--no-management` 关闭本次启动的**管理后台**，业务接口保留；`--management` 可显式开启。管理员 Key 可用 `--admin-key` 初始化，但更推荐已有的管理员 Key 环境变量。
+
+未传参数沿用 Python API 的默认和数据库读取逻辑；显式传入的 HTTP 启动字段会在**管理后台**锁定，不覆盖数据库保存值。管理员凭据的首次初始化规则也保持不变。CLI 不额外读取一套启动环境变量，数据库 URL 等可像上例一样由 shell 环境变量传入。
+
+完整参数见 `meldfabric serve --help`，版本查看使用 `meldfabric --version`。
+
 ## 调用 AG-UI
 
 使用发布端点生成的访问 Key，而不是管理员 Key：
