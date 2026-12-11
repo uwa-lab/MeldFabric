@@ -20,6 +20,7 @@ from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.config.models import (
     DatabaseConnection,
+    ModelResource,
     ToolResource,
     WorkspaceConfig,
 )
@@ -69,6 +70,7 @@ from meldfabric.management.schemas import (
     HTTPStartupPatchRequest,
     InvokeRequest,
     KeyStatusRequest,
+    ModelImportRequest,
     ModelPreviewRequest,
     PlaygroundConversationCreateRequest,
     PlaygroundResumeRequest,
@@ -1538,24 +1540,96 @@ def create_management_app(
         tags=["models"],
     )
     async def discover_models(payload: ProviderPreviewRequest):
-        adapter = agent_kit.model_adapters.get(payload.resource.adapter)
+        config = agent_kit.config
+        provider = payload.resource
+        persist = payload.api_key is None and provider in config.resources.model_providers
+        adapter = agent_kit.model_adapters.get(provider.adapter)
         api_key = payload.api_key.get_secret_value() if payload.api_key else None
-        if api_key is None and payload.resource.api_key_secret_ref:
-            repository = await agent_kit.storage.require_secrets(agent_kit.config)
-            api_key = await repository.get_secret(payload.resource.api_key_secret_ref)
-        items = await adapter.discover(payload.resource, api_key=api_key)
-        return {"items": [jsonable(item) for item in items]}
+        if api_key is None and provider.api_key_secret_ref:
+            repository = await agent_kit.storage.require_secrets(config)
+            if persist:
+                api_key = await repository.get_secret_for_generation(
+                    provider.api_key_secret_ref,
+                    workspace_id=config.workspace.id,
+                    generation=config.config_generation,
+                )
+            else:
+                api_key = await repository.get_secret(provider.api_key_secret_ref)
+        items = await adapter.discover(provider, api_key=api_key)
+        result: dict[str, Any] = {"items": [jsonable(item) for item in items]}
+        if persist:
+            result["discovery"] = await asyncio.to_thread(
+                agent_kit.repository.save_model_discovery,
+                config,
+                provider,
+                [item.id for item in items],
+            )
+        return result
+
+    @app.get(
+        "/admin/resources/model-providers/{provider_id}/discovery",
+        dependencies=draft_admin,
+        tags=["models"],
+    )
+    def get_model_discovery(provider_id: str):
+        config = agent_kit.config
+        provider = next(
+            (item for item in config.resources.model_providers if item.id == provider_id), None
+        )
+        if provider is None:
+            raise HTTPException(status_code=404, detail={"code": "MODEL_PROVIDER_NOT_FOUND"})
+        return agent_kit.repository.load_model_discovery(config, provider)
+
+    @app.post(
+        "/admin/resources/model-providers/{provider_id}/models",
+        dependencies=draft_admin,
+        tags=["models"],
+    )
+    async def import_models(provider_id: str, payload: ModelImportRequest):
+        resources = agent_kit.config.resources
+        provider = next(
+            (item for item in resources.model_providers if item.id == provider_id), None
+        )
+        if provider is None:
+            raise HTTPException(status_code=404, detail={"code": "MODEL_PROVIDER_NOT_FOUND"})
+        additions = [
+            ModelResource(
+                id=new_entity_id("models"),
+                name=item.model_name,
+                enabled=provider.enabled,
+                provider_ref=provider.id,
+                model_name=item.model_name,
+                category=item.category,
+                capabilities=item.capabilities,
+            )
+            for item in payload.models
+        ]
+        loaded = await agent_kit.apatch_config(
+            entity_patch("models", [*resources.models, *additions]),
+            expected_generation=payload.expected_generation,
+            expected_catalog_digest=payload.expected_catalog_digest,
+        )
+        added_ids = {model.id for model in additions}
+        return {
+            "items": [
+                model.model_dump(mode="json")
+                for model in loaded.config.resources.models
+                if model.id in added_ids
+            ],
+            "config_generation": loaded.config.config_generation,
+        }
 
     @app.post(
         "/admin/resources/model-providers/test-preview", dependencies=draft_admin, tags=["models"]
     )
     async def test_model(payload: ModelPreviewRequest):
-        adapter = agent_kit.model_adapters.get(payload.resource.adapter)
         api_key = payload.api_key.get_secret_value() if payload.api_key else None
         if api_key is None and payload.resource.api_key_secret_ref:
             repository = await agent_kit.storage.require_secrets(agent_kit.config)
             api_key = await repository.get_secret(payload.resource.api_key_secret_ref)
-        return await probe_model(adapter, payload.resource, payload.model, api_key=api_key)
+        return await probe_model(
+            agent_kit.model_adapters, payload.resource, payload.model, api_key=api_key
+        )
 
     @app.post(
         "/admin/resources/skill-sources/{source_id}/scan",

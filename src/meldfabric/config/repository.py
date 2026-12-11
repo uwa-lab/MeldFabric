@@ -25,16 +25,18 @@ from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.defaults import create_default_config
 from meldfabric.config.documents import DATABASE_SECRET_KIND, workspace_secret_cipher
 from meldfabric.config.http_startup import HTTPStartupSettings, StoredHTTPStartupSettings
-from meldfabric.config.models import WorkspaceConfig
+from meldfabric.config.models import ModelProvider, WorkspaceConfig
 from meldfabric.config.schema import (
     ControlAdminCredential,
     ControlConfigGeneration,
     ControlConfigSnapshot,
     ControlGenerationSecretRef,
     ControlHTTPStartupSettings,
+    ControlModelDiscovery,
     ControlSecretVersion,
     ControlWorkspace,
 )
+from meldfabric.config.sql_types import utc_now
 from meldfabric.config.types import (
     ConfigSnapshot,
     EncryptedSecretWrite,
@@ -70,6 +72,29 @@ def _canonical(document: dict[str, Any]) -> bytes:
 
 def _fingerprint(document: dict[str, Any]) -> str:
     return hashlib.sha256(_canonical(document)).hexdigest()
+
+
+def _discovery_fingerprint(
+    session: Session, config: WorkspaceConfig, provider: ModelProvider
+) -> str:
+    reference = (
+        session.get(
+            ControlGenerationSecretRef,
+            (config.workspace.id, config.config_generation, provider.api_key_secret_ref),
+        )
+        if provider.api_key_secret_ref
+        else None
+    )
+    return _fingerprint(
+        {
+            "adapter": provider.adapter,
+            "base_url": provider.base_url,
+            "timeout_seconds": provider.timeout_seconds,
+            "headers": provider.headers,
+            "secret_ref": provider.api_key_secret_ref,
+            "secret_version": reference.secret_version if reference is not None else None,
+        }
+    )
 
 
 def _prefix(value: str) -> str:
@@ -319,6 +344,42 @@ class ConfigRepository:
     def load_generation(self, workspace_id: str, generation: int) -> WorkspaceConfig:
         with Session(self.engine) as session:
             return self._load_generation(session, workspace_id, generation)
+
+    def load_model_discovery(
+        self, config: WorkspaceConfig, provider: ModelProvider
+    ) -> dict[str, Any] | None:
+        with Session(self.engine) as session:
+            record = session.get(ControlModelDiscovery, (config.workspace.id, provider.id))
+            if record is None or record.connection_fingerprint != _discovery_fingerprint(
+                session, config, provider
+            ):
+                return None
+            return {"model_ids": record.model_ids, "discovered_at": record.discovered_at}
+
+    def save_model_discovery(
+        self, config: WorkspaceConfig, provider: ModelProvider, model_ids: Sequence[str]
+    ) -> dict[str, Any] | None:
+        with self._write_connection() as connection, Session(bind=connection) as session:
+            workspace = session.get(ControlWorkspace, config.workspace.id)
+            if workspace is None:
+                raise ControlDatabaseCorruptError("workspace record is missing")
+            latest = self._load_latest(session, workspace)
+            current = next(
+                (item for item in latest.resources.model_providers if item.id == provider.id), None
+            )
+            fingerprint = _discovery_fingerprint(session, config, provider)
+            if current is None or fingerprint != _discovery_fingerprint(session, latest, current):
+                return None
+
+            record = session.get(ControlModelDiscovery, (workspace.id, provider.id))
+            if record is None:
+                record = ControlModelDiscovery(workspace_id=workspace.id, provider_id=provider.id)
+                session.add(record)
+            record.connection_fingerprint = fingerprint
+            record.model_ids = list(dict.fromkeys(model_ids))
+            record.discovered_at = utc_now()
+            session.flush()
+            return {"model_ids": record.model_ids, "discovered_at": record.discovered_at}
 
     def save(
         self,

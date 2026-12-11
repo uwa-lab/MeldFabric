@@ -20,6 +20,7 @@ from meldfabric.config import (
     reconcile_workspace,
 )
 from meldfabric.config.database import resolve_database_service
+from meldfabric.config.models import ModelCategory
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
 from meldfabric.config.types import EncryptedSecretWrite
@@ -28,6 +29,8 @@ from meldfabric.errors import (
     AgentKitError,
     CodeCatalogConflictError,
     ConfigurationConflictError,
+    ModelInputUnsupportedError,
+    ModelNotConfiguredError,
 )
 from meldfabric.identity import (
     ClaimedIdentityResolver,
@@ -215,6 +218,58 @@ class AgentKit:
         """Return the explicitly applied configuration used by new Agent runs."""
 
         return self.snapshots.current.config
+
+    async def aembed(self, model_ref: str, texts: str | list[str]) -> list[list[float]]:
+        """Generate one embedding per text using an applied model, in input order."""
+        inputs = [texts] if isinstance(texts, str) else texts
+        if not inputs or any(not text.strip() for text in inputs):
+            raise ModelInputUnsupportedError("Embedding requires non-empty text")
+        response = await self._invoke_model(model_ref, "embedding", {"input": inputs})
+        rows = sorted(response["data"], key=lambda item: item["index"])
+        return [row["embedding"] for row in rows]
+
+    async def arerank(
+        self,
+        model_ref: str,
+        query: str,
+        documents: list[str],
+        *,
+        top_n: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return ranked results with each document's original index and relevance score."""
+        if not query.strip() or not documents or any(not text.strip() for text in documents):
+            raise ModelInputUnsupportedError("Rerank requires a query and non-empty documents")
+        arguments: dict[str, Any] = {"query": query, "documents": documents}
+        if top_n is not None:
+            if type(top_n) is not int or top_n < 1:
+                raise ModelInputUnsupportedError("top_n must be a positive integer")
+            arguments["top_n"] = top_n
+        response = await self._invoke_model(model_ref, "rerank", arguments)
+        results: list[dict[str, Any]] = response["results"]
+        return results
+
+    async def _invoke_model(
+        self, model_ref: str, category: ModelCategory, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        await asyncio.to_thread(self._prepare_workspace)
+        config = self.runtime_config
+        model = next((item for item in config.resources.models if item.id == model_ref), None)
+        if model is None or not model.enabled:
+            raise ModelNotConfiguredError(f"model resource {model_ref!r} is unavailable")
+        if model.category != category:
+            raise ModelInputUnsupportedError(f"model resource {model_ref!r} must be {category}")
+        provider = next(
+            (item for item in config.resources.model_providers if item.id == model.provider_ref),
+            None,
+        )
+        if provider is None or not provider.enabled:
+            raise ModelNotConfiguredError(f"model provider {model.provider_ref!r} is unavailable")
+        secrets = self.storage.secrets_for(config.config_generation)
+        if secrets is None and provider.api_key_secret_ref:
+            await self.storage.require_secrets(config)
+            secrets = self.storage.secrets_for(config.config_generation)
+        api_key = await self.model_adapters.resolve_api_key(provider, secrets=secrets)
+        return await self.model_adapters.invoke(provider, model, arguments, api_key=api_key)
 
     @property
     def admin_key(self) -> str | None:

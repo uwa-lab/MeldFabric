@@ -278,6 +278,21 @@
   align-items: center;
   gap: 12px;
 }
+.workspace-card > dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: 0;
+}
+.workspace-card > dl > div {
+  flex: 1 1 auto;
+  min-width: min(120px, 100%);
+}
+.workspace-card > dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
 .workspace-fields {
   display: grid;
   gap: 16px;

@@ -58,11 +58,29 @@
   gap: 10px;
   margin-bottom: 14px;
 }
+.directory-toolbar:has(> :is(.button-row, .choice-control, .select-control)) {
+  flex-wrap: wrap;
+}
 .directory-toolbar .search-control {
   width: min(360px, 50%);
 }
-.directory-toolbar > span {
+.directory-toolbar:has(> .button-row) > .search-control {
+  flex: 1 1 min(240px, 100%);
+  min-width: 0;
+}
+.directory-toolbar > .select-control {
+  width: min(180px, 34%);
+}
+.directory-toolbar > .choice-control {
+  width: max-content;
+}
+.directory-toolbar > :is(.button-row, .choice-control, span) {
   margin-left: auto;
+}
+.directory-toolbar > label.button-row {
+  margin-left: 8px;
+}
+.directory-toolbar > span {
   color: var(--muted);
   font-size: var(--font-12);
 }
@@ -85,7 +103,7 @@
   border-radius: var(--radius-md);
   background: var(--soft);
 }
-.segmented-filter button {
+.segmented-filter :is(button, a) {
   height: 28px;
   padding: 0 9px;
   border: 0;
@@ -94,7 +112,11 @@
   color: var(--muted);
   font-size: var(--font-12);
 }
-.segmented-filter button.active {
+.segmented-filter a {
+  display: inline-flex;
+  align-items: center;
+}
+.segmented-filter .active {
   color: var(--ink);
   background: var(--selected);
   box-shadow: none;
@@ -110,6 +132,9 @@
   border-bottom: 1px solid var(--line);
   background: var(--white);
 }
+.entity-row:has(> .button-row, > .entity-open > input[type="checkbox"]) {
+  flex-wrap: wrap;
+}
 .entity-open {
   min-width: 0;
   min-height: 63px;
@@ -123,12 +148,46 @@
   background: transparent;
   text-align: left;
 }
+:is(.entity-row, .entity-card):has(> a.entity-open) {
+  position: relative;
+}
+a.entity-open::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+a.entity-open:focus-visible::after {
+  outline: 2px solid var(--control-focus);
+  outline-offset: -2px;
+}
+a.entity-open + .toggle-switch {
+  z-index: 1;
+}
+.entity-row:has(> .button-row) > .entity-open {
+  flex-basis: 140px;
+}
+.entity-open:has(> input[type="checkbox"]) {
+  flex-basis: min(220px, 100%);
+  grid-template-columns: auto 30px minmax(0, 1fr);
+}
+:is(.directory-toolbar, .entity-open) input[type="checkbox"] {
+  accent-color: var(--accent);
+}
 .entity-row:hover {
   background: var(--soft);
 }
 .entity-row > .toggle-switch {
   flex: none;
   margin: 0 12px;
+}
+.entity-row > .button-row {
+  flex: none;
+  margin-left: auto;
+  padding: 8px;
+}
+.entity-row > .select-control {
+  width: min(180px, 50%);
+  margin: 4px 8px 4px auto;
 }
 .entity-status {
   flex: none;
@@ -140,6 +199,7 @@
 .entity-symbol {
   width: 30px;
   height: 30px;
+  flex: none;
   display: grid;
   place-items: center;
   border: 1px solid var(--line);
@@ -160,12 +220,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+:is(.entity-card, .entity-row):has(> .button-row) > .entity-open .entity-main strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .entity-main small {
   color: var(--muted);
 }
-.entity-meta {
-  color: var(--muted);
-  font-size: var(--font-12);
+.entity-meta > .text-button {
+  flex: none;
+  min-inline-size: 3em;
+  padding: 0;
+  color: var(--ink);
+  text-align: start;
+  white-space: nowrap;
+}
+.entity-open:has(> input[type="checkbox"]) .entity-main :is(strong, small) {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .row-chevron {
   color: var(--faint);
@@ -293,16 +368,22 @@
 .template-gallery > header {
   margin-bottom: 13px;
 }
+.directory-grid,
 .template-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
+.directory-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+}
+.template-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.entity-card,
 .template-grid button {
   min-width: 0;
   min-height: 84px;
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 12px;
@@ -311,8 +392,48 @@
   background: var(--white);
   text-align: left;
 }
+.entity-card:hover,
 .template-grid button:hover {
   border-color: var(--line-strong);
+}
+.entity-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.entity-card > .entity-open {
+  min-height: 0;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 10px;
+  padding: 0;
+}
+.entity-card:has(.entity-meta > .text-button) {
+  position: relative;
+}
+.entity-card .entity-meta > .text-button {
+  position: absolute;
+  inset-block-end: 8px;
+  inset-inline-end: 12px;
+  text-align: end;
+}
+@media (hover: hover) and (pointer: fine) {
+  .entity-card .entity-meta > .text-button {
+    transition: opacity var(--motion-fast) var(--ease-standard);
+  }
+  .entity-card:not(:hover, :has(:focus-visible))
+    .entity-meta
+    > .text-button:not([aria-busy="true"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.entity-card:has(> .button-row) {
+  grid-template-rows: 1fr auto;
+}
+.entity-card > .button-row {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+.template-grid button {
+  grid-template-columns: 34px minmax(0, 1fr) auto;
 }
 .template-grid button > span:nth-child(2) {
   min-width: 0;
@@ -361,20 +482,6 @@
 }
 .state-pill.off::before {
   background: var(--faint);
-}
-.directory-section {
-  margin-bottom: 32px;
-}
-.directory-section > header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 11px;
-}
-.directory-section > header > span {
-  color: var(--muted);
-  font-size: var(--font-12);
 }
 .empty-state {
   padding: 22px 8px;

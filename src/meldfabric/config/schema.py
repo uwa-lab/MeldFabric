@@ -52,6 +52,16 @@ class ControlHTTPStartupSettings(ControlBase):
     revision: Mapped[int] = mapped_column(BigInteger, default=1)
 
 
+class ControlModelDiscovery(ControlBase):
+    __tablename__ = "meldfabric_control_model_discoveries"
+
+    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    connection_fingerprint: Mapped[str] = mapped_column(String(64))
+    model_ids: Mapped[list[str]] = mapped_column(JSON)
+    discovered_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
 class ControlConfigGeneration(ControlBase):
     __tablename__ = "meldfabric_control_config_generations"
 

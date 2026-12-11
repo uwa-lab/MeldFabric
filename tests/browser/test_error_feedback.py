@@ -95,12 +95,14 @@ def test_credential_failure_has_no_success_toast_and_retry_updates_saved_provide
             )
             provider_id = kit.config.resources.model_providers[0].id
             expect(page).to_have_url(
-                origin + f"/admin/ui/resources/models/{provider_id}?entity=model_providers"
+                origin + f"/admin/ui/resources/models?tab=providers&provider={provider_id}"
             )
             expect(page.locator(".toast:not(.bad)")).to_have_count(0)
 
-        page.get_by_label("API Key").fill("browser-credential")
-        page.get_by_role("button", name="保存", exact=True).click()
+        page.get_by_role("button", name="编辑提供商").click()
+        editor = page.get_by_role("dialog", name="编辑提供商")
+        editor.get_by_label("API Key").fill("browser-credential")
+        editor.get_by_role("button", name="保存", exact=True).click()
         expect(page.locator(".toast:not(.bad)")).to_contain_text("配置与凭据已保存")
         assert len(kit.config.resources.model_providers) == 1
         assert kit.config.resources.model_providers[0].api_key_secret_ref is not None
@@ -129,9 +131,12 @@ def test_refresh_failure_is_distinguished_from_successful_write(
         expect(toast).to_contain_text("Cannot read configuration")
         provider_id = kit.config.resources.model_providers[0].id
         expect(page).to_have_url(
-            origin + f"/admin/ui/resources/models/{provider_id}?entity=model_providers"
+            origin + f"/admin/ui/resources/models?tab=providers&provider={provider_id}"
         )
-        page.get_by_role("button", name="保存", exact=True).click()
+        page.get_by_role("button", name="编辑提供商").click()
+        page.get_by_role("dialog", name="编辑提供商").get_by_role(
+            "button", name="保存", exact=True
+        ).click()
         expect(page.locator(".toast:not(.bad)")).to_contain_text("配置已保存")
         assert len(kit.config.resources.model_providers) == 1
         if with_credential:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass
+from math import isfinite
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 import httpx
@@ -14,6 +15,7 @@ from meldfabric.config.structured import GENERIC_JSON_OBJECT_SCHEMA, validate_js
 from meldfabric.errors import (
     AgentNotReadyError,
     ModelCredentialMissingError,
+    ModelInputUnsupportedError,
     ModelServiceError,
     ModelTimeoutError,
     OptionalDependencyError,
@@ -182,6 +184,70 @@ class OpenAICompatibleAdapter:
             params=params,
         )
 
+    async def invoke(
+        self,
+        provider: ModelProvider,
+        model: ModelResource,
+        arguments: dict[str, Any],
+        *,
+        api_key: str | None,
+    ) -> dict[str, Any]:
+        request = {**model.parameters, **arguments, "model": model.model_name}
+        if model.category == "embedding":
+            endpoint, result_key = "embeddings", "data"
+            inputs = request.get("input")
+            input_count = 1 if isinstance(inputs, str) else len(inputs or [])
+            request["encoding_format"] = "float"
+        elif model.category == "rerank":
+            endpoint, result_key = "rerank", "results"
+            input_count = len(request.get("documents", []))
+        else:
+            raise ModelInputUnsupportedError("Only embedding and rerank models support this call")
+
+        headers = httpx.Headers(provider.headers)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        timeout = model.timeout_seconds or provider.timeout_seconds
+        try:
+            async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"{provider.base_url.rstrip('/')}/{endpoint}",
+                    headers=headers,
+                    json=request,
+                )
+                response.raise_for_status()
+                payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("The model service did not return a JSON object")
+            rows = payload.get(result_key)
+            if not isinstance(rows, list) or not rows:
+                raise ValueError(f"No {result_key} returned by the model service")
+            indices: set[int] = set()
+            for row in rows:
+                index = row.get("index") if isinstance(row, dict) else None
+                if type(index) is not int or not 0 <= index < input_count or index in indices:
+                    raise ValueError("Invalid result index returned by the model service")
+                indices.add(index)
+                if model.category == "embedding":
+                    vector = row.get("embedding")
+                    if not isinstance(vector, list) or not vector:
+                        raise ValueError("Invalid embedding vector returned by the model service")
+                    if not all(type(value) in (int, float) and isfinite(value) for value in vector):
+                        raise ValueError("The embedding vector contains an invalid number")
+                else:
+                    score = row.get("relevance_score")
+                    if type(score) not in (int, float) or not isfinite(score):
+                        raise ValueError("Invalid relevance score returned by the model service")
+            if model.category == "embedding" and len(rows) != input_count:
+                raise ValueError("The model service did not return one embedding per input")
+        except (httpx.HTTPError, TimeoutError, ValueError, OverflowError) as exc:
+            error = model_diagnostic_error(exc, provider, api_key=api_key)
+            error_type = (
+                ModelTimeoutError if error["code"] == "MODEL_TIMEOUT" else ModelServiceError
+            )
+            raise error_type(error["message"], details={"provider_id": provider.id}) from exc
+        return payload
+
     async def discover(
         self,
         provider: ModelProvider,
@@ -291,6 +357,23 @@ class ModelAdapterRegistry:
             model,
             api_key=api_key,
         )
+
+    async def invoke(
+        self,
+        provider: ModelProvider,
+        model: ModelResource,
+        arguments: dict[str, Any],
+        *,
+        api_key: str | None,
+    ) -> dict[str, Any]:
+        adapter = self.get(provider.adapter)
+        invoke = getattr(adapter, "invoke", None)
+        if not callable(invoke):
+            raise ModelInputUnsupportedError(
+                f"Model adapter {provider.adapter!r} does not support {model.category} calls"
+            )
+        result: dict[str, Any] = await invoke(provider, model, arguments, api_key=api_key)
+        return result
 
     async def discover(
         self,

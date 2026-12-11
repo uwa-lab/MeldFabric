@@ -12,7 +12,7 @@ const stats = computed(() => [
 ]);
 
 const steps = [
-  ["连接模型", "配置服务商凭据，发现并注册一个模型。", "/resources/models", "配置模型"],
+  ["连接模型", "配置提供商凭据，探测并注册模型。", "/resources/models?tab=providers", "配置模型"],
   [
     "检查工具",
     "先在 Python 代码中使用 @register.tool，启动后在这里确认注册结果。",

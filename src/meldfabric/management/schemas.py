@@ -7,7 +7,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, model_validator
 
-from meldfabric.config.models import Identifier, ModelProvider, ModelResource, RemoteAgentAuth
+from meldfabric.config.models import (
+    Identifier,
+    ModelCapabilities,
+    ModelCategory,
+    ModelProvider,
+    ModelResource,
+    RemoteAgentAuth,
+)
 from meldfabric.config.structured import validate_database_options
 from meldfabric.errors import ConfigurationError, format_error_message
 
@@ -84,6 +91,20 @@ class ProviderPreviewRequest(BaseModel):
 
 class ModelPreviewRequest(ProviderPreviewRequest):
     model: ModelResource
+
+
+class ModelImportItem(BaseModel):
+    model_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
+    ]
+    category: ModelCategory
+    capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
+
+
+class ModelImportRequest(BaseModel):
+    models: list[ModelImportItem] = Field(min_length=1)
+    expected_generation: int = Field(ge=1)
+    expected_catalog_digest: CatalogDigest
 
 
 class RemoteDiscoveryRequest(BaseModel):

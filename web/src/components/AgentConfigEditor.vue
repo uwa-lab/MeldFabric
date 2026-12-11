@@ -31,7 +31,29 @@ const options = (items, empty = "不使用") => [
       label: item.display_name || item.name,
     })),
 ];
-const modelOptions = computed(() => options(collection("models"), "尚未选择"));
+const modelOptions = computed(() => {
+  const providers = new Set(
+    collection("model_providers")
+      .filter((item) => item.enabled !== false)
+      .map((item) => item.id),
+  );
+  const models = collection("models").filter((item) => item.category === "llm");
+  const available = models.filter(
+    (item) => item.enabled !== false && providers.has(item.provider_ref),
+  );
+  const choices = options(available, "尚未选择");
+  const stopped = models.find(
+    (item) => item.id === draft.value.model_ref && !available.includes(item),
+  );
+  if (stopped) {
+    choices.push({
+      value: stopped.id,
+      label: `${stopped.display_name || stopped.name}（已停用）`,
+      disabled: true,
+    });
+  }
+  return choices;
+});
 const defaultDatabaseRef = computed(() => state.config.default_database_ref);
 const jsonObjectSchema = computed(
   () =>

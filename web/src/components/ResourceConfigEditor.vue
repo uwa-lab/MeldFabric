@@ -2,12 +2,11 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { post } from "../api.js";
-import { collection, notify, saveEntity, state } from "../store.js";
+import { modelCategories } from "../domain/metadata.js";
+import { collection, notify, state } from "../store.js";
 import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import SelectControl from "./SelectControl.vue";
-import ModalFrame from "./ModalFrame.vue";
-import SearchField from "./SearchField.vue";
 import ConfigSchemaForm from "./ConfigSchemaForm.vue";
 import StructuredSettings from "./StructuredSettings.vue";
 import ToolDescriptionEditor from "./ToolDescriptionEditor.vue";
@@ -17,6 +16,7 @@ import RequiredValue from "./RequiredValue.vue";
 const props = defineProps({
   type: String,
   creating: Boolean,
+  providerLocked: Boolean,
   entityId: String,
   secret: String,
 });
@@ -25,9 +25,6 @@ const emit = defineEmits(["update:secret"]);
 const router = useRouter();
 const busy = ref("");
 const result = ref(null);
-const discoveryOpen = ref(false);
-const discoverySearch = ref("");
-const registering = ref("");
 const configurationMode = ref("basic");
 const initialRegistration = draft.value.registration_id;
 const remoteAuthOptions = [
@@ -78,19 +75,6 @@ const stringMapSchema = {
   type: "object",
   additionalProperties: { type: "string" },
 };
-const discoveredModels = computed(() =>
-  (result.value?.items || []).filter((item) =>
-    item.id.toLowerCase().includes(discoverySearch.value.toLowerCase()),
-  ),
-);
-const registeredModelIds = computed(
-  () =>
-    new Set(
-      collection("models")
-        .filter((item) => item.provider_ref === props.entityId)
-        .map((item) => item.model_name),
-    ),
-);
 const registeredDefinitions = (kind) => state.features?.code_registrations?.[kind] || [];
 const registrationOptions = (kind) =>
   registeredDefinitions(kind).map((item) => ({
@@ -180,55 +164,10 @@ const resultFacts = computed(() => {
           value.every((item) => ["string", "number", "boolean"].includes(typeof item))),
     )
     .map(([key, value]) => [
-      key.replaceAll("_", " "),
+      { dimensions: "向量维度", ranked_documents: "排序文档数" }[key] || key.replaceAll("_", " "),
       Array.isArray(value) ? value.join("、") : String(value),
     ]);
 });
-
-async function discoverModels() {
-  discoveryOpen.value = true;
-  busy.value = "discover";
-  try {
-    result.value = await post("/admin/resources/model-providers/discover-preview", {
-      resource: draft.value,
-      api_key: props.secret || null,
-    });
-  } catch (error) {
-    notify(error.message, true);
-  } finally {
-    busy.value = "";
-  }
-}
-
-async function registerModel(item) {
-  if (registeredModelIds.value.has(item.id) || registering.value) return;
-  registering.value = item.id;
-  try {
-    await saveEntity("models", {
-      name: item.id,
-      enabled: true,
-      provider_ref: props.entityId,
-      model_name: item.id,
-      protocol: "chat_completions",
-      capabilities: {
-        tool_calling: item.capabilities?.tool_calling ?? null,
-        image_inputs: item.capabilities?.image_inputs ?? null,
-        audio_inputs: item.capabilities?.audio_inputs ?? null,
-        video_inputs: item.capabilities?.video_inputs ?? null,
-        pdf_inputs: item.capabilities?.pdf_inputs ?? null,
-      },
-      timeout_seconds: null,
-      temperature: null,
-      top_p: null,
-      max_retries: null,
-      parameters: {},
-    });
-  } catch {
-    // The store displays the validation or persistence error.
-  } finally {
-    registering.value = "";
-  }
-}
 
 async function testCurrent(silent = false) {
   busy.value = "test";
@@ -345,7 +284,7 @@ onMounted(() => {
 
 <template>
   <div class="resource-editor-form">
-    <section class="editor-panel">
+    <section v-if="type !== 'models' || !providerLocked" class="editor-panel">
       <div class="stacked-fields">
         <label
           ><span>名称<RequiredMark v-if="type !== 'tools'" /></span
@@ -402,113 +341,111 @@ onMounted(() => {
           <StructuredSettings v-model="draft.headers" :schema="stringMapSchema" headerless />
         </template>
       </ConfigurationModes>
-      <div class="provider-actions">
-        <UiButton
-          variant="secondary"
-          :busy="busy === 'discover'"
-          :disabled="creating"
-          @click="discoverModels"
-          >发现模型</UiButton
-        >
-      </div>
     </section>
 
     <section v-else-if="type === 'models'" class="editor-panel">
-      <ConfigurationModes v-model="configurationMode" advanced-label="推理设置">
-        <template #basic>
-          <div class="settings-group">
-            <SettingRow title="模型服务商"
-              ><SelectControl v-model="draft.provider_ref" :options="providerOptions" required
-            /></SettingRow>
-            <SettingRow title="服务商模型 ID" required
-              ><input v-model="draft.model_name" class="field control-wide" required
-            /></SettingRow>
-            <SettingRow title="请求协议" description="某些推理模型只支持 Responses API。"
-              ><SelectControl
-                v-model="draft.protocol"
-                :options="[
-                  { value: 'chat_completions', label: 'Chat Completions' },
-                  { value: 'responses', label: 'Responses API' },
-                ]"
-            /></SettingRow>
-          </div>
-        </template>
-        <template #advanced>
-          <div class="settings-group">
-            <SettingRow title="温度" description="留空使用服务商默认值。"
-              ><input
-                v-model.number="draft.temperature"
-                class="field compact-control"
-                type="number"
-                min="0"
-                max="2"
-                step="0.1"
-            /></SettingRow>
-            <SettingRow title="Top P" description="留空使用服务商默认值。"
-              ><input
-                v-model.number="draft.top_p"
-                class="field compact-control"
-                type="number"
-                min="0"
-                max="1"
-                step="0.05"
-            /></SettingRow>
-            <SettingRow title="请求超时" description="留空继承模型服务商设置。"
-              ><input
-                v-model.number="draft.timeout_seconds"
-                class="field compact-control"
-                type="number"
-                min="0.1"
-                step="0.1"
-            /></SettingRow>
-            <SettingRow title="最大重试" description="留空使用模型适配器默认值。"
-              ><input
-                v-model.number="draft.max_retries"
-                class="field compact-control"
-                type="number"
-                min="0"
-            /></SettingRow>
-          </div>
-          <div class="section-divider" />
-          <div class="subsection-heading">
-            <div>
-              <h3>显式能力</h3>
-              <UiDescription>未确认的能力可保留为「未知」。</UiDescription>
-            </div>
-          </div>
-          <div class="model-capability-grid">
-            <SettingRow
-              v-for="[field, label] in [
-                ['tool_calling', '工具调用'],
-                ['image_inputs', '图片输入'],
-                ['audio_inputs', '语音输入'],
-                ['video_inputs', '视频输入'],
-                ['pdf_inputs', 'PDF 输入'],
+      <div class="settings-group">
+        <SettingRow title="模型类别" required>
+          <SelectControl v-model="draft.category" :options="modelCategories" required />
+        </SettingRow>
+        <SettingRow v-if="creating && !providerLocked" title="模型服务商">
+          <SelectControl v-model="draft.provider_ref" :options="providerOptions" required />
+        </SettingRow>
+        <SettingRow title="服务商模型 ID" required
+          ><input v-model="draft.model_name" class="field control-wide" required
+        /></SettingRow>
+      </div>
+      <Disclosure v-if="draft.category === 'llm'">
+        <template #title>推理设置</template>
+        <div class="settings-group">
+          <SettingRow title="调用接口" description="根据模型提供商的接口选择。">
+            <SelectControl
+              :model-value="draft.protocol || 'chat_completions'"
+              :options="[
+                { value: 'chat_completions', label: '标准对话接口' },
+                { value: 'responses', label: 'Responses API' },
               ]"
-              :key="field"
-              :title="label"
-              ><SelectControl
-                v-model="draft.capabilities[field]"
-                :options="[
-                  { value: null, label: '未知' },
-                  { value: true, label: '支持' },
-                  { value: false, label: '不支持' },
-                ]"
-            /></SettingRow>
+              @update:model-value="draft.protocol = $event"
+            />
+          </SettingRow>
+          <SettingRow title="温度" description="留空使用服务商默认值。"
+            ><input
+              v-model.number="draft.temperature"
+              class="field compact-control"
+              type="number"
+              min="0"
+              max="2"
+              step="0.1"
+          /></SettingRow>
+          <SettingRow title="Top P" description="留空使用服务商默认值。"
+            ><input
+              v-model.number="draft.top_p"
+              class="field compact-control"
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+          /></SettingRow>
+          <SettingRow title="请求超时" description="留空继承模型服务商设置。"
+            ><input
+              v-model.number="draft.timeout_seconds"
+              class="field compact-control"
+              type="number"
+              min="0.1"
+              step="0.1"
+          /></SettingRow>
+          <SettingRow title="最大重试" description="留空使用模型适配器默认值。"
+            ><input
+              v-model.number="draft.max_retries"
+              class="field compact-control"
+              type="number"
+              min="0"
+          /></SettingRow>
+        </div>
+        <div class="section-divider" />
+        <div class="subsection-heading">
+          <div>
+            <h3>显式能力</h3>
+            <UiDescription>未确认的能力可保留为「未知」。</UiDescription>
           </div>
-          <div class="section-divider" />
-          <StructuredSettings
-            v-model="draft.parameters"
-            title="额外推理参数"
-            description="留空时使用模型适配器的默认参数。"
-            :schema="modelParametersSchema"
-          />
-        </template>
-      </ConfigurationModes>
+        </div>
+        <div class="model-capability-grid">
+          <SettingRow
+            v-for="[field, label] in [
+              ['tool_calling', '工具调用'],
+              ['image_inputs', '图片输入'],
+              ['audio_inputs', '语音输入'],
+              ['video_inputs', '视频输入'],
+              ['pdf_inputs', 'PDF 输入'],
+            ]"
+            :key="field"
+            :title="label"
+            ><SelectControl
+              v-model="draft.capabilities[field]"
+              :options="[
+                { value: null, label: '未知' },
+                { value: true, label: '支持' },
+                { value: false, label: '不支持' },
+              ]"
+          /></SettingRow>
+        </div>
+        <div class="section-divider" />
+        <StructuredSettings
+          v-model="draft.parameters"
+          title="额外推理参数"
+          description="留空时使用模型适配器的默认参数。"
+          :schema="modelParametersSchema"
+        />
+      </Disclosure>
       <div v-if="!creating" class="action-strip">
         <UiButton variant="secondary" :busy="busy === 'test'" @click="testCurrent()"
           >测试模型</UiButton
-        ><span>发送最小文本请求验证协议、参数和凭据。</span>
+        ><span>{{
+          {
+            embedding: "发送样例文本，验证返回的向量。",
+            rerank: "对样例文档排序，验证返回的评分。",
+          }[draft.category] || "发送最小文本请求验证协议、参数和凭据。"
+        }}</span>
       </div>
     </section>
 
@@ -958,32 +895,4 @@ onMounted(() => {
       </dl>
     </section>
   </div>
-
-  <ModalFrame v-if="discoveryOpen" title="发现模型" @dismiss="discoveryOpen = false">
-    <div class="model-discovery-toolbar">
-      <SearchField v-model="discoverySearch" placeholder="检索模型…" autofocus />
-      <span>{{ discoveredModels.length }} 个结果</span>
-    </div>
-    <div v-if="busy === 'discover'" class="modal-loading">正在读取服务商模型列表…</div>
-    <div v-else-if="discoveredModels.length" class="model-discovery-list">
-      <article v-for="item in discoveredModels" :key="item.id">
-        <div>
-          <strong>{{ item.id }}</strong
-          ><small v-if="Object.keys(item.capabilities || {}).length">{{
-            Object.keys(item.capabilities).join(" · ")
-          }}</small>
-        </div>
-        <span v-if="registeredModelIds.has(item.id)" class="registered-mark">已注册</span>
-        <UiButton
-          v-else
-          variant="secondary"
-          :busy="registering === item.id"
-          :disabled="Boolean(registering)"
-          @click="registerModel(item)"
-          >注册</UiButton
-        >
-      </article>
-    </div>
-    <div v-else class="empty-state compact">没有匹配的模型。</div>
-  </ModalFrame>
 </template>
