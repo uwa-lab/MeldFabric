@@ -23,6 +23,7 @@ BOOTSTRAP_AGENT_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_AGENT_DATABASE"
 BOOTSTRAP_STATE_DIR_ENV = "MELDFABRIC_BOOTSTRAP_STATE_DIR"
 BOOTSTRAP_DATABASE_OPTIONS_ENV = "MELDFABRIC_BOOTSTRAP_DATABASE_OPTIONS"
 BOOTSTRAP_IDENTITY_RESOLVER_ENV = "MELDFABRIC_BOOTSTRAP_IDENTITY_RESOLVER"
+BOOTSTRAP_CAPABILITY_REGISTRY_ENV = "MELDFABRIC_BOOTSTRAP_CAPABILITY_REGISTRY"
 BOOTSTRAP_REGISTRATION_MODULES_ENV = "MELDFABRIC_BOOTSTRAP_REGISTRATION_MODULES"
 BOOTSTRAP_HTTP_STARTUP_ENV = "MELDFABRIC_BOOTSTRAP_HTTP_STARTUP"
 BOOTSTRAP_MANAGEMENT_ACCESS_ENV = "MELDFABRIC_BOOTSTRAP_MANAGEMENT_ACCESS"
@@ -163,6 +164,13 @@ def bootstrap_environment(agent_kit: AgentKit) -> dict[str, str]:
         raise ConfigurationError(
             "multi-process deployments require custom identity resolvers to be configured "
             "with identity_resolver_path"
+        )
+    if agent_kit.capability_registry_path:
+        environment[BOOTSTRAP_CAPABILITY_REGISTRY_ENV] = agent_kit.capability_registry_path
+    elif agent_kit._capability_registry_explicit:
+        raise ConfigurationError(
+            "multi-process deployments require custom capability registries to be configured "
+            "with capability_registry_path"
         )
     modules = agent_kit.registrations.modules()
     unavailable = [module for module in modules if module in {"__main__", "__mp_main__"}]

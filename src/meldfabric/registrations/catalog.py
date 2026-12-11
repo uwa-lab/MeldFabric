@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import re
 import threading
@@ -12,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from meldfabric.errors import CodeRegistrationError
+from meldfabric.errors import CodeRegistrationError, ConfigurationError
 
 RegistrationKind = Literal[
     "tool",
@@ -166,6 +167,30 @@ class CodeRegistrationCatalog:
         self._ids: dict[str, RegistrationDefinition] = {}
         self._generation = 0
         self._kind_generations: dict[RegistrationKind, int] = {kind: 0 for kind in self._items}
+        self._entry_modules: dict[str, None] = {}
+
+    def load_modules(self, modules: list[str]) -> tuple[str, ...]:
+        """Import explicit entry modules and retain their order for replacement workers."""
+
+        imported = tuple(dict.fromkeys(modules))
+        for name in imported:
+            if name in {"__main__", "__mp_main__"} or not all(
+                part.isidentifier() for part in name.split(".")
+            ):
+                raise ConfigurationError(
+                    "capability modules must be importable Python module names, not file paths",
+                    details={"module": name},
+                )
+            try:
+                importlib.import_module(name)
+            except Exception as exc:
+                raise ConfigurationError(
+                    f"failed to import capability module {name!r}: {exc}",
+                    details={"module": name},
+                ) from exc
+        with self._lock:
+            self._entry_modules.update(dict.fromkeys(imported))
+        return imported
 
     @property
     def generation(self) -> int:
@@ -275,15 +300,10 @@ class CodeRegistrationCatalog:
 
     def modules(self) -> tuple[str, ...]:
         with self._lock:
-            return tuple(
-                sorted(
-                    {
-                        item.module
-                        for collection in self._items.values()
-                        for item in collection.values()
-                    }
-                )
-            )
+            definitions = {
+                item.module for collection in self._items.values() for item in collection.values()
+            }
+            return (*self._entry_modules, *sorted(definitions - self._entry_modules.keys()))
 
     def digest(self) -> str:
         with self._lock:

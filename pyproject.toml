@@ -33,6 +33,9 @@ dependencies = [
   "alembic>=1.17,<2",
 ]
 
+[project.scripts]
+meldfabric = "meldfabric.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/uwa-lab/MeldFabric"
 Repository = "https://github.com/uwa-lab/MeldFabric.git"

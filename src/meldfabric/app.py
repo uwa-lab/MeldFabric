@@ -23,6 +23,7 @@ from meldfabric.config.database import resolve_database_service
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
 from meldfabric.config.types import EncryptedSecretWrite
+from meldfabric.domain.loading import load_instance
 from meldfabric.errors import (
     AgentKitError,
     CodeCatalogConflictError,
@@ -61,11 +62,20 @@ class AgentKit:
         state_dir: str | Path = ".meldfabric",
         database_options: dict[str, Any] | None = None,
         capability_registry: CapabilityRegistry | None = None,
+        capability_registry_path: str | None = None,
         identity_resolver: IdentityResolver | None = None,
         identity_resolver_path: str | None = None,
     ) -> None:
         if identity_resolver is not None and identity_resolver_path is not None:
             raise ValueError("provide identity_resolver or identity_resolver_path, not both")
+        if capability_registry is not None and capability_registry_path is not None:
+            raise ValueError("provide capability_registry or capability_registry_path, not both")
+        self.capability_registry_path = capability_registry_path
+        self._capability_registry_explicit = capability_registry is not None
+        if capability_registry_path is not None:
+            capability_registry = load_instance(
+                capability_registry_path, CapabilityRegistry, parameter="capability_registry_path"
+            )
         self.capabilities = capability_registry or CapabilityRegistry()
         self.identity_resolver_path = identity_resolver_path
         self.identity_resolver = (

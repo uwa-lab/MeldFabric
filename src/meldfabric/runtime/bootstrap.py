@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 
@@ -10,8 +9,10 @@ from meldfabric.app import AgentKit
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.errors import ConfigurationError
 from meldfabric.management import create_management_app
+from meldfabric.registrations import catalog
 from meldfabric.runtime.drivers import (
     BOOTSTRAP_AGENT_DATABASE_ENV,
+    BOOTSTRAP_CAPABILITY_REGISTRY_ENV,
     BOOTSTRAP_DATABASE_OPTIONS_ENV,
     BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_IDENTITY_RESOLVER_ENV,
@@ -34,8 +35,7 @@ def agent_kit_from_environment() -> AgentKit:
         modules = json.loads(raw_modules)
         if not isinstance(modules, list) or not all(isinstance(item, str) for item in modules):
             raise TypeError("registration module manifest must be a list of strings")
-        for module in modules:
-            importlib.import_module(module)
+        catalog.load_modules(modules)
     except Exception as exc:
         raise ConfigurationError(
             "failed to import decorated capability modules in the worker",
@@ -47,6 +47,7 @@ def agent_kit_from_environment() -> AgentKit:
         state_dir=os.getenv(BOOTSTRAP_STATE_DIR_ENV, ".meldfabric"),
         database_options=json.loads(os.getenv(BOOTSTRAP_DATABASE_OPTIONS_ENV, "{}")),
         identity_resolver_path=os.getenv(BOOTSTRAP_IDENTITY_RESOLVER_ENV),
+        capability_registry_path=os.getenv(BOOTSTRAP_CAPABILITY_REGISTRY_ENV),
     )
 
 

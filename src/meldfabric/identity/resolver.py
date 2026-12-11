@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import importlib
-import inspect
 import os
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from meldfabric.domain.loading import load_instance
 from meldfabric.errors import ConfigurationError, IdentityResolutionError
 
 
@@ -140,24 +139,4 @@ class JWTIdentityResolver:
 def load_identity_resolver(path: str) -> IdentityResolver:
     """Load a trusted resolver instance or zero-argument factory by ``module:attribute``."""
 
-    module_name, separator, attribute_name = path.partition(":")
-    if not separator or not module_name or not attribute_name:
-        raise ConfigurationError(
-            "identity_resolver_path must use the form 'module:attribute'",
-            details={"identity_resolver_path": path},
-        )
-    try:
-        candidate = getattr(importlib.import_module(module_name), attribute_name)
-        if inspect.isclass(candidate) or not hasattr(candidate, "resolve"):
-            candidate = candidate()
-    except Exception as exc:
-        raise ConfigurationError(
-            f"failed to load identity resolver {path!r}: {exc}",
-            details={"identity_resolver_path": path},
-        ) from exc
-    if not isinstance(candidate, IdentityResolver):
-        raise ConfigurationError(
-            f"identity resolver {path!r} does not implement async resolve()",
-            details={"identity_resolver_path": path},
-        )
-    return candidate
+    return load_instance(path, IdentityResolver, parameter="identity_resolver_path")
