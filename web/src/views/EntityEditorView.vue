@@ -62,6 +62,7 @@ function defaultEntity(type) {
       tool_bindings: [],
       mcp_bindings: [],
       remote_tool_bindings: [],
+      skill_source_refs: [],
       plugin_bindings: [],
       hook_bindings: [],
       intervention_bindings: [],
@@ -138,19 +139,6 @@ function defaultEntity(type) {
       credential_scheme: "Bearer",
       timeout_seconds: 30,
     },
-    skill_sources: {
-      name: "skills",
-      enabled: true,
-      path: "./skills",
-      order: 0,
-    },
-    plugins: {
-      kind: "agent_skills",
-      name: "agent_skills",
-      enabled: true,
-      skill_source_refs: [],
-      strict: false,
-    },
     hooks: { name: "hook", enabled: true, registration_id: "", config: {} },
     interventions: {
       kind: "human_in_the_loop",
@@ -170,11 +158,11 @@ function defaultEntity(type) {
       timeout_seconds: 60,
     },
   };
-  if (type === "plugins" && route.query.kind) {
-    const kind = route.query.kind;
+  if (type === "plugins") {
+    const kind = ["goal_loop", "registered"].includes(route.query.kind)
+      ? route.query.kind
+      : "context_offloader";
     defaults.plugins = { name: kind, enabled: true, kind };
-    if (kind === "agent_skills")
-      Object.assign(defaults.plugins, { skill_source_refs: [], strict: false });
     if (kind === "context_offloader")
       Object.assign(defaults.plugins, {
         database_ref: collection("databases")[0]?.id || null,

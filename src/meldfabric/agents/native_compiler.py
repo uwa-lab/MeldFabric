@@ -37,7 +37,6 @@ from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.config.models import (
     AgentAsToolOrchestration,
     AgentDefinition,
-    AgentSkillsPluginResource,
     ContextOffloaderPluginResource,
     GoalLoopPluginResource,
     GraphOrchestration,
@@ -1083,30 +1082,25 @@ class NativeStrandsCompiler:
         resources = {item.id: item for item in config.resources.plugins}
         factories: list[Callable[..., Any]] = []
         storages: dict[str, Storage] = {}
+
+        if agent.skill_source_refs:
+
+            async def create_skills(**_runtime: Any):
+                from strands.vended_plugins.skills import AgentSkills
+
+                skills = await asyncio.to_thread(
+                    self.skill_manager.runtime_skills, config, agent.skill_source_refs
+                )
+                return AgentSkills(list(skills))
+
+            factories.append(create_skills)
         for binding in sorted(agent.plugin_bindings, key=lambda item: item.order):
             if not binding.enabled:
                 continue
             resource = resources.get(binding.plugin_ref)
             if resource is None or not resource.enabled:
                 raise AgentNotReadyError(f"plugin {binding.plugin_ref!r} is unavailable")
-            if isinstance(resource, AgentSkillsPluginResource):
-                paths = [
-                    path
-                    for _virtual, path, _source in self.skill_manager.runtime_sources(
-                        config,
-                        set(resource.skill_source_refs),
-                    )
-                ]
-
-                strict = resource.strict
-
-                def skills_factory(*, paths=paths, strict=strict, **_runtime: Any):
-                    from strands.vended_plugins.skills import AgentSkills
-
-                    return AgentSkills(paths, strict=strict)
-
-                factories.append(skills_factory)
-            elif isinstance(resource, ContextOffloaderPluginResource):
+            if isinstance(resource, ContextOffloaderPluginResource):
                 storage = self._storage(resource.database_ref)
                 storages[resource.id] = storage
 

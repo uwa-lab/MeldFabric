@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
+import { computed, ref, watch } from "vue";
+import { RouterLink, useRouter } from "vue-router";
 import { collection, load, setEntityEnabled, state } from "../store.js";
 import { editorPath } from "../router.js";
 import {
@@ -15,12 +15,19 @@ import SearchField from "../components/SearchField.vue";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 import CodeRegistrationCatalog from "../components/CodeRegistrationCatalog.vue";
 import PageHeadingCopy from "../components/PageHeadingCopy.vue";
+import ChoiceControl from "../components/ChoiceControl.vue";
+import Icon from "../components/Icon.vue";
 
 const props = defineProps({ type: String });
 const router = useRouter();
 const search = ref("");
 const status = ref("all");
 const toggling = ref("");
+const skillLibrary = computed(() => props.type === "skill_sources");
+const hasStatusFilter = computed(() => !skillLibrary.value && status.value !== "all");
+const skillView = ref(localStorage.getItem("meldfabric.skills.view") === "list" ? "list" : "card");
+const skillCards = computed(() => skillLibrary.value && skillView.value === "card");
+watch(skillView, (view) => localStorage.setItem("meldfabric.skills.view", view));
 
 const isGraphConditions = computed(() => props.type === "graph_conditions");
 const registrationKind = computed(
@@ -42,25 +49,19 @@ const title = computed(
     extensionSections[props.type]?.label,
 );
 const description = computed(() => directoryDescriptions[props.type]);
-const source = computed(() => collection(props.type));
 const items = computed(() =>
-  source.value.filter((item) => {
+  collection(props.type).filter((item) => {
+    if (skillLibrary.value && !item.package_digest) return false;
     const matches = (item.display_name || item.name || "")
       .toLowerCase()
       .includes(search.value.toLowerCase());
     return (
       matches &&
-      (status.value === "all" || (item.enabled !== false) === (status.value === "enabled"))
+      (!hasStatusFilter.value || (item.enabled !== false) === (status.value === "enabled"))
     );
   }),
 );
 const pluginTemplates = [
-  {
-    key: "agent_skills",
-    kind: "agent_skills",
-    name: "AgentSkills",
-    description: "让 Agent 按需读取 Skill 指令。",
-  },
   {
     key: "context_offloader",
     kind: "context_offloader",
@@ -128,7 +129,7 @@ function summary(item, type = props.type) {
   }
   if (type === "databases") return valueLabel(item.engine);
   if (type === "tools") return item.description || item.python_path || "未填写模型可见描述";
-  if (type === "skill_sources") return item.path;
+  if (type === "skill_sources") return item.metadata?.description || "";
   if (
     type === "hooks" ||
     ((type === "plugins" || type === "interventions") && item.kind === "registered")
@@ -148,10 +149,17 @@ function summary(item, type = props.type) {
 <template>
   <div class="directory-page">
     <header class="page-heading">
-      <PageHeadingCopy :eyebrow="type.toUpperCase()" :title="title" :description="description" />
+      <PageHeadingCopy
+        :eyebrow="skillLibrary ? 'SKILLS' : type.toUpperCase()"
+        :title="title"
+        :description="description"
+      />
       <div class="heading-actions">
+        <RouterLink v-if="skillLibrary" class="ui-button primary" :to="{ name: 'skill-import' }">
+          添加 Skill
+        </RouterLink>
         <UiButton
-          v-if="!['tools', 'plugins', 'graph_conditions'].includes(type)"
+          v-else-if="!['tools', 'plugins', 'graph_conditions'].includes(type)"
           variant="primary"
           @click="create()"
           >创建{{ title }}</UiButton
@@ -213,7 +221,7 @@ function summary(item, type = props.type) {
       </div>
       <div class="directory-toolbar">
         <SearchField v-model="search" placeholder="搜索名称…" />
-        <div class="segmented-filter" aria-label="状态筛选">
+        <div v-if="!skillLibrary" class="segmented-filter" aria-label="状态筛选">
           <button
             v-for="[value, text] in [
               ['all', '全部'],
@@ -228,21 +236,51 @@ function summary(item, type = props.type) {
             {{ text }}
           </button>
         </div>
-        <span>{{ items.length }} 项</span>
+        <div v-if="skillLibrary" class="button-row">
+          <ChoiceControl
+            v-model="skillView"
+            :options="[
+              { value: 'card', label: '卡片' },
+              { value: 'list', label: '列表' },
+            ]"
+            aria-label="显示方式"
+          />
+          <small>{{ items.length }} 项</small>
+        </div>
+        <span v-else>{{ items.length }} 项</span>
       </div>
-      <div v-if="items.length" class="entity-list">
-        <article v-for="item in items" :key="item.id" class="entity-row">
-          <button type="button" class="entity-open" @click="open(type, item.id)">
-            <span class="entity-symbol">{{
-              (item.display_name || item.name || "?").slice(0, 1).toUpperCase()
-            }}</span>
+      <div v-if="items.length" :class="skillCards ? 'directory-grid' : 'entity-list'">
+        <article
+          v-for="item in items"
+          :key="item.id"
+          :class="skillCards ? 'entity-card' : 'entity-row'"
+        >
+          <component
+            :is="skillLibrary ? RouterLink : 'button'"
+            :to="skillLibrary ? editorPath(type, item.id) : undefined"
+            :type="skillLibrary ? undefined : 'button'"
+            :aria-label="skillLibrary ? item.display_name || item.name : undefined"
+            class="entity-open"
+            @click="!skillLibrary && open(type, item.id)"
+          >
+            <span class="entity-symbol">
+              <Icon v-if="skillLibrary" name="resources" />
+              <template v-else>{{
+                (item.display_name || item.name || "?").slice(0, 1).toUpperCase()
+              }}</template>
+            </span>
             <span class="entity-main"
               ><strong>{{ item.display_name || item.name }}</strong
-              ><small>{{ summary(item) }}</small></span
+              ><small :title="skillLibrary ? summary(item) : undefined">{{
+                summary(item)
+              }}</small></span
             >
-          </button>
-          <span class="entity-status">{{ item.enabled === false ? "已禁用" : "已启用" }}</span>
+          </component>
+          <span v-if="!skillLibrary" class="entity-status">{{
+            item.enabled === false ? "已禁用" : "已启用"
+          }}</span>
           <ToggleSwitch
+            v-if="!skillLibrary"
             :model-value="item.enabled !== false"
             :disabled="Boolean(toggling) || state.saving"
             :aria-label="`${item.name} 启用状态`"
@@ -253,7 +291,7 @@ function summary(item, type = props.type) {
       <div v-else class="empty-state large">
         <strong>暂无{{ title }}</strong>
         <p>
-          {{ search || status !== "all" ? "暂无匹配的配置。" : "暂无配置。" }}
+          {{ search || hasStatusFilter ? "暂无匹配的配置。" : "暂无配置。" }}
         </p>
       </div>
     </template>

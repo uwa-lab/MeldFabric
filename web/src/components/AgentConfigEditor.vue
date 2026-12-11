@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { post } from "../api.js";
-import { state, collection } from "../store.js";
+import { collection, notify, state } from "../store.js";
 import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import SelectControl from "./SelectControl.vue";
@@ -21,6 +21,93 @@ const tabs = [
 ];
 const tab = ref("basic");
 const capabilityTab = ref("tools");
+const skillScans = ref(null);
+const skillSources = computed(() =>
+  collection("skill_sources")
+    .slice()
+    .sort((a, b) => a.order - b.order),
+);
+const skillItemId = (binding) => `${binding.skill_source_ref}/${binding.skill_name}`;
+const skillItems = computed(() => {
+  const items = new Map();
+  const scanned = new Map(skillScans.value?.map((scan) => [scan.source_id, scan.skills]));
+  for (const source of skillSources.value) {
+    const sourceName = source.display_name || source.name;
+    const skills =
+      source.package_digest && source.metadata?.skill_name
+        ? [{ name: source.metadata.skill_name, description: source.metadata.description }]
+        : scanned.get(source.id) || [];
+    for (const skill of skills) {
+      const binding = { skill_source_ref: source.id, skill_name: skill.name };
+      const id = skillItemId(binding);
+      items.set(id, {
+        id,
+        display_name: skill.name === sourceName ? skill.name : `${skill.name} · ${sourceName}`,
+        description: skill.description,
+        binding,
+      });
+    }
+  }
+  for (const binding of draft.value.skill_source_refs) {
+    const id = skillItemId(binding);
+    if (!items.has(id)) {
+      items.set(id, {
+        id,
+        display_name: `${binding.skill_name} · ${skillScans.value ? "不可用" : "扫描中"}`,
+        enabled: false,
+        binding,
+      });
+    }
+  }
+  return items;
+});
+const skillScanErrors = computed(() => skillScans.value?.flatMap((scan) => scan.errors) || []);
+const skillBindings = computed({
+  get: () => draft.value.skill_source_refs.map((binding) => ({ id: skillItemId(binding) })),
+  set: (items) => {
+    const bindings = items.map(({ id }) => skillItems.value.get(id).binding);
+    if (new Set(bindings.map((binding) => binding.skill_name)).size !== bindings.length) {
+      notify("已挂载同名 Skill，请先移除再添加。", true);
+      return;
+    }
+    draft.value.skill_source_refs = bindings;
+  },
+});
+
+watch(
+  [
+    () => tab.value === "capabilities" && capabilityTab.value === "skills",
+    () => state.config?.config_generation,
+  ],
+  async ([visible], _, onCleanup) => {
+    if (!visible) return;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    skillScans.value = null;
+    const scans = await Promise.all(
+      skillSources.value
+        .filter((source) => !source.package_digest || !source.metadata?.skill_name)
+        .map(async (source) => {
+          try {
+            return await post(
+              `/admin/resources/skill-sources/${source.id}/scan`,
+              {},
+              {
+                signal: controller.signal,
+              },
+            );
+          } catch (error) {
+            return {
+              source_id: source.id,
+              skills: [],
+              errors: [`${source.display_name || source.name} · ${error.message}`],
+            };
+          }
+        }),
+    );
+    if (!controller.signal.aborted) skillScans.value = scans;
+  },
+);
 
 const options = (items, empty = "不使用") => [
   { value: null, label: empty },
@@ -217,6 +304,7 @@ async function probeDatabase(field) {
               ['tools', '工具'],
               ['mcp', 'MCP'],
               ['remote', '远程 Agent'],
+              ['skills', 'Skill'],
             ]"
             :key="id"
             type="button"
@@ -240,7 +328,7 @@ async function probeDatabase(field) {
             :items="collection('mcp_servers')"
             ref-field="mcp_ref"
           />
-          <template v-else>
+          <template v-else-if="capabilityTab === 'remote'">
             <BindingPicker
               v-model="draft.remote_tool_bindings"
               :items="collection('remote_agents')"
@@ -275,6 +363,18 @@ async function probeDatabase(field) {
                   aria-label="远程交互策略"
                 />
               </article>
+            </div>
+          </template>
+          <template v-else>
+            <BindingPicker
+              v-model="skillBindings"
+              :items="[...skillItems.values()]"
+              ref-field="id"
+              skill
+              :empty-available="skillScans ? '没有可挂载的 Skill' : '正在扫描 Skill…'"
+            />
+            <div v-if="skillScanErrors.length" class="inline-errors">
+              <p v-for="error in skillScanErrors" :key="error">{{ error }}</p>
             </div>
           </template>
         </div>

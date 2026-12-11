@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from io import BytesIO
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 from pydantic import BaseModel, Field
 
 from meldfabric import register
-from meldfabric.config.models import SkillSource
 from meldfabric.config.reconciliation import (
     ReconciliationEffect,
     ReconciliationIssue,
@@ -15,7 +16,8 @@ from meldfabric.config.reconciliation import (
 from meldfabric.events import BeforeInvocationEvent, BeforeToolCallEvent
 from meldfabric.interventions import Proceed
 from meldfabric.models import DiscoveredModel
-from tests.support.workspace import prepare_test_kit
+from tests.support.strands_model import ScriptedStrandsModel
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
@@ -313,7 +315,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         browser.close()
 
 
-def test_skill_source_shows_scanned_skills_and_plugin_templates(
+def test_selectively_imports_local_skills_into_the_library(
     tmp_path, monkeypatch, serve_admin
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
@@ -324,94 +326,202 @@ def test_skill_source_shows_scanned_skills_and_plugin_templates(
         "allowed-tools: [read_file]\n---\nInstructions\n",
         encoding="utf-8",
     )
-    kit = prepare_test_kit(state_dir=tmp_path)
-    source = SkillSource(id="skills_local", name="Local skills", path=str(tmp_path / "skills"))
-    loaded = asyncio.run(
-        kit.apatch_config({"resources": {"skill_sources": [source.model_dump(mode="json")]}})
-    )
-    asyncio.run(kit.aapply_latest_config(expected_generation=loaded.config.config_generation))
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
-        page.goto(origin + "/admin/ui/resources/skill_sources/skills_local")
-        page.get_by_label("管理员 Key").fill("browser-admin")
-        page.get_by_role("button", name="进入工作台").click()
-        expect(page.locator(".skill-catalog article")).to_have_count(1)
-        expect(page.locator(".skill-catalog article")).to_contain_text("reviewer")
-        expect(page.locator(".skill-catalog article")).to_contain_text("Review changes carefully")
-        page.goto(origin + "/admin/ui/resources/skill_sources")
-        enabled = page.get_by_role("switch", name="Local skills 启用状态")
-        expect(enabled).to_be_checked()
-        page.locator(".entity-row .toggle-switch").click()
-        expect(enabled).not_to_be_checked()
-        expect(page.locator(".toast", has_text="配置已保存")).to_be_visible()
-        assert kit.config.resources.skill_sources[0].enabled is False
-        page.goto(origin + "/admin/ui/extensions/plugins")
-        expect(page.locator(".template-grid button")).to_have_count(3)
-        expect(page.get_by_text("AgentSkills", exact=True)).to_be_visible()
-        expect(page.get_by_text("ContextOffloader", exact=True)).to_be_visible()
-        expect(page.get_by_text("GoalLoop", exact=True)).to_be_visible()
-        browser.close()
-
-
-def test_agent_skills_editor_exposes_and_persists_required_skill_sources(
-    tmp_path, monkeypatch, serve_admin
-) -> None:
-    monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-    skill_dir = tmp_path / "skills" / "reviewer"
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: reviewer\ndescription: Review changes carefully\n---\nInstructions\n",
+    notes = skill_dir.parent / "team-notes.md"
+    note_text = "---\nname: notes\ndescription: Summarize team notes\n---\nSummarize decisions.\n"
+    notes.write_text(note_text, encoding="utf-8")
+    (skill_dir.parent / "private.md").write_text(
+        "---\nname: private-notes\ndescription: Personal notes\n---\nPrivate workflow.\n",
         encoding="utf-8",
     )
+    scripts = skill_dir / "scripts" / "checks"
+    scripts.mkdir(parents=True)
+    (scripts / "verify.py").write_text("print('Verified')\n", encoding="utf-8")
     kit = prepare_test_kit(state_dir=tmp_path)
-    source = SkillSource(id="skills_local", name="Local skills", path=str(tmp_path / "skills"))
-    asyncio.run(
-        kit.apatch_config({"resources": {"skill_sources": [source.model_dump(mode="json")]}})
-    )
+    initial_generation = kit.config.config_generation
     origin = serve_admin(kit)
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page()
-        page.goto(origin + "/admin/ui/extensions/plugins/new?kind=agent_skills")
+        page.goto(origin + "/admin/ui/resources/skill_sources")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("link", name="添加 Skill", exact=True).click()
+        expect(page.get_by_role("heading", level=1, name="添加 Skill")).to_be_visible()
+        path = page.get_by_label("服务器路径")
+        next_step = page.get_by_role("button", name="下一步", exact=True)
+        path.fill("./missing")
+        next_step.click()
+        expect(page.get_by_role("alert")).to_contain_text("Skill source directory does not exist")
+        expect(path).to_be_visible()
+        assert not kit.config.resources.skill_sources
 
-        expect(page.get_by_role("heading", name="Skill 目录")).to_be_visible()
-        source_choice = page.locator(".plugin-skill-config label").filter(has_text="Local skills")
-        expect(source_choice).to_be_visible()
-        expect(page.get_by_text("请选择至少一个 Skill 目录后再保存。")).to_be_visible()
-        source_choice.click()
-        expect(page.get_by_text("已选择 1 项")).to_be_visible()
-        page.get_by_role("button", name="保存").click()
-        expect(page.locator(".toast", has_text="配置已保存")).to_be_visible()
+        path.fill("./skills")
+        next_step.click()
+        candidates = page.get_by_role("region", name="候选 Skill")
+        skill_list = candidates.locator(".entity-list")
+        import_button = page.get_by_role("button", name="导入", exact=True)
+        expect(skill_list.get_by_role("checkbox")).to_have_count(3)
+        expect(import_button).to_be_disabled()
+        reviewer = candidates.get_by_role("checkbox", name="选择 reviewer")
+        team_notes = candidates.get_by_role("checkbox", name="选择 notes", exact=True)
+        select_all = candidates.get_by_role("checkbox", name="全选", exact=True)
+        select_all.check()
+        expect(skill_list.get_by_role("checkbox", checked=True)).to_have_count(3)
+        search = candidates.get_by_label("搜索候选 Skill")
+        search.fill("private")
+        select_all.uncheck()
+        search.clear()
+        expect(select_all).to_have_js_property("indeterminate", True)
+        assert not kit.config.resources.skill_sources
+        notes.write_text(note_text + "Updated after preview.\n", encoding="utf-8")
+        import_button.click()
+        expect(page.get_by_role("alert")).to_contain_text("Selected Skills changed")
+        assert kit.config.config_generation == initial_generation
 
-        assert len(kit.config.resources.plugins) == 1
-        plugin = kit.config.resources.plugins[0]
-        assert plugin.kind == "agent_skills"
-        assert plugin.skill_source_refs == ["skills_local"]
+        page.get_by_role("button", name="上一步", exact=True).click()
+        expect(path).to_have_value("./skills")
+        next_step.click()
+        expect(reviewer).not_to_be_checked()
+        reviewer.check()
+        team_notes.check()
+        import_button.click()
+        expect(page).to_have_url(origin + "/admin/ui/resources/skill_sources")
+        expect(page.locator(".directory-grid .entity-card")).to_have_count(2)
+        expect(page.locator(".directory-grid").get_by_role("switch")).to_have_count(0)
+        expect(page.get_by_label("状态筛选", exact=True)).to_have_count(0)
+        sources = {source.name: source for source in kit.config.resources.skill_sources}
+        assert set(sources) == {"reviewer", "notes"}
+        assert kit.config.config_generation == initial_generation + 1
+        package = kit.skills.resolve_path(sources["reviewer"], workspace_id=kit.config.workspace.id)
+        assert (package / "reviewer/scripts/checks/verify.py").is_file()
+
+        page.get_by_role("radio", name="列表", exact=True).click()
+        expect(page.locator(".entity-list .entity-row")).to_have_count(2)
+        requested_urls = []
+        page.on("request", lambda request: requested_urls.append(request.url))
+        page.locator(".entity-open").filter(has_text="reviewer").click()
+        expect(page.get_by_role("heading", name="reviewer", level=1)).to_be_visible()
+        expect(page.get_by_text("Review changes carefully", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="扫描 Skill", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="替换文件包", exact=True)).to_have_count(0)
+        assert not any(url.endswith("/scan") for url in requested_urls)
         browser.close()
 
 
-def test_agent_skills_editor_guides_missing_skill_source_creation(
-    tmp_path, monkeypatch, serve_admin
-) -> None:
+def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeypatch, serve_admin):
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
-    origin = serve_admin(prepare_test_kit(state_dir=tmp_path))
+    kit = prepare_test_kit(state_dir=tmp_path)
 
+    def respond(messages, _tools, index):
+        if index == 1:
+            return {"tool": {"name": "skills", "input": {"skill_name": "reviewer"}}}
+        assert "Read the pending changes carefully." in str(messages)
+        assert "references/internal/checklist.md" in str(messages)
+        return "Skill instructions loaded"
+
+    model = ScriptedStrandsModel(respond)
+    asyncio.run(configure_strands_workspace(kit, model, include_orchestrations=False))
+    archive = BytesIO()
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr(
+            "team/reviewer/SKILL.md",
+            "---\nname: reviewer\ndescription: Review pending changes\n---\n"
+            "Read the pending changes carefully.",
+        )
+        bundle.writestr("team/reviewer/references/internal/checklist.md", "Check the report.")
+        bundle.writestr(
+            "team/unused/SKILL.md",
+            "---\nname: unused\ndescription: An unselected Skill\n---\nUnused instructions.",
+        )
+    markdown = {
+        "name": "meeting-workflow.md",
+        "mimeType": "text/markdown",
+        "buffer": (
+            b"---\nname: meeting-notes\ndescription: Summarize notes\n---\nSummarize decisions."
+        ),
+    }
+    zip_file = {"name": "team.zip", "mimeType": "application/zip", "buffer": archive.getvalue()}
+
+    origin = serve_admin(kit)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page()
-        page.goto(origin + "/admin/ui/extensions/plugins/new?kind=agent_skills")
+        page = browser.new_page(reduced_motion="reduce")
+        page.goto(origin + "/admin/ui/resources/skill_sources")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
+        add = page.get_by_role("link", name="添加 Skill", exact=True)
+        add.click()
+        upload = page.get_by_role("radio", name="上传导入", exact=True)
+        upload.click()
+        files = page.get_by_label("Skill 文件", exact=True)
+        next_step = page.get_by_role("button", name="下一步", exact=True)
+        candidates = page.get_by_role("region", name="候选 Skill")
+        skill_list = candidates.locator(".entity-list")
+        import_button = page.get_by_role("button", name="导入", exact=True)
+        files.set_input_files(markdown)
+        next_step.click()
+        expect(candidates.get_by_role("checkbox", name="选择 meeting-notes")).not_to_be_checked()
+        expect(import_button).to_be_disabled()
 
-        expect(page.get_by_text("还没有可用的 Skill 目录")).to_be_visible()
-        page.get_by_role("button", name="创建 Skill 目录").click()
-        expect(page).to_have_url(origin + "/admin/ui/resources/skill_sources/new")
+        page.get_by_role("button", name="上一步", exact=True).click()
+        files.set_input_files([zip_file, markdown])
+        next_step.click()
+        expect(skill_list.get_by_role("checkbox")).to_have_count(3)
+        candidates.get_by_role("checkbox", name="选择 reviewer", exact=True).check()
+        candidates.get_by_role("checkbox", name="选择 meeting-notes", exact=True).check()
+        import_button.click()
+        expect(page).to_have_url(origin + "/admin/ui/resources/skill_sources")
+        assert {item.name for item in kit.config.resources.skill_sources} == {
+            "reviewer",
+            "meeting-notes",
+        }
+
+        add.click()
+        upload.click()
+        files.set_input_files(zip_file)
+        next_step.click()
+        expect(
+            candidates.get_by_role("checkbox", name="选择 reviewer", exact=True)
+        ).to_be_disabled()
+        expect(candidates.get_by_text("已导入", exact=True)).to_be_visible()
+        candidates.get_by_role("checkbox", name="全选", exact=True).check()
+        expect(skill_list.get_by_role("checkbox", checked=True)).to_have_count(1)
+
+        page.goto(origin + "/admin/ui/agents/agent_coordinator")
+        page.get_by_role("navigation", name="Agent 配置区域").get_by_role(
+            "button", name="能力挂载", exact=True
+        ).click()
+        page.get_by_role("button", name="Skill", exact=True).click()
+        capabilities = page.locator('[data-agent-tab="capabilities"]')
+        available = capabilities.locator(".binding-column.available")
+        attached = capabilities.locator(".binding-column.attached")
+        expect(available.get_by_role("article")).to_have_count(2)
+        expect(available.get_by_role("button", name="导入 Skill", exact=True)).to_have_count(0)
+        reviewer = available.get_by_role("article").filter(has_text="reviewer")
+        add_reviewer = reviewer.get_by_role("button", name="添加", exact=True)
+        add_reviewer.click()
+        expect(attached.get_by_text("Review pending changes", exact=True)).to_be_visible()
+        attached.get_by_role("button", name="移除", exact=True).click()
+        expect(reviewer.get_by_text("Review pending changes", exact=True)).to_be_visible()
+        add_reviewer.click()
+        expect(page.get_by_text("未保存", exact=True)).to_be_visible()
+        page.get_by_role("button", name="保存", exact=True).click()
+        page.get_by_role("button", name="应用配置", exact=True).click()
+        expect(page.get_by_text("最新配置已应用")).to_be_visible()
+
+        playground = f"{origin}/admin/playground/conversations"
+        headers = {"Authorization": "Bearer browser-admin"}
+        conversation = page.request.post(
+            playground, headers=headers, data={"endpoint_id": "endpoint_agent"}
+        )
+        assert conversation.ok, conversation.text()
+        run = page.request.post(
+            f"{playground}/{conversation.json()['id']}/runs",
+            headers=headers,
+            data={"message_id": "use-skill", "content": "Review the changes"},
+        )
+        assert run.ok and "Skill instructions loaded" in run.text(), run.text()
         browser.close()
 
 
@@ -450,7 +560,9 @@ def test_registered_code_capabilities_are_visible_in_their_own_catalogs(
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
 
-        expect(page.locator(".template-grid button")).to_have_count(3)
+        expect(page.locator(".template-grid").get_by_text("AgentSkills", exact=True)).to_have_count(
+            0
+        )
         expect(
             page.locator(".template-grid").get_by_text("browser_catalog_plugin", exact=True)
         ).to_have_count(0)

@@ -19,6 +19,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from meldfabric.config.sql_types import UTCDateTime, utc_now
@@ -60,6 +61,14 @@ class ControlModelDiscovery(ControlBase):
     connection_fingerprint: Mapped[str] = mapped_column(String(64))
     model_ids: Mapped[list[str]] = mapped_column(JSON)
     discovered_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class ControlSkillPackage(ControlBase):
+    __tablename__ = "meldfabric_control_skill_packages"
+
+    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    archive: Mapped[bytes] = mapped_column(LargeBinary().with_variant(LONGBLOB(), "mysql"))
 
 
 class ControlConfigGeneration(ControlBase):

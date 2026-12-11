@@ -1,6 +1,5 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 import { post } from "../api.js";
 import { modelCategories } from "../domain/metadata.js";
 import { collection, notify, state } from "../store.js";
@@ -11,7 +10,6 @@ import ConfigSchemaForm from "./ConfigSchemaForm.vue";
 import StructuredSettings from "./StructuredSettings.vue";
 import ToolDescriptionEditor from "./ToolDescriptionEditor.vue";
 import ConfigurationModes from "./ConfigurationModes.vue";
-import RequiredValue from "./RequiredValue.vue";
 
 const props = defineProps({
   type: String,
@@ -22,7 +20,6 @@ const props = defineProps({
 });
 const draft = defineModel("draft", { type: Object, required: true });
 const emit = defineEmits(["update:secret"]);
-const router = useRouter();
 const busy = ref("");
 const result = ref(null);
 const configurationMode = ref("basic");
@@ -47,9 +44,6 @@ const options = (items) =>
     .map((item) => ({ value: item.id, label: item.display_name || item.name }));
 const providerOptions = computed(() => options(collection("model_providers")));
 const databaseOptions = computed(() => options(collection("databases")));
-const availableSkillSources = computed(() =>
-  collection("skill_sources").filter((item) => item.enabled !== false),
-);
 const remoteCredentialRequired = computed(
   () =>
     ["bearer", "api_key", "oauth2"].includes(draft.value.auth?.kind) &&
@@ -250,8 +244,6 @@ async function discoverRemote() {
 function resetVariant(kind) {
   const common = { name: draft.value.name, enabled: draft.value.enabled, kind };
   let specific = {};
-  if (props.type === "plugins" && kind === "agent_skills")
-    specific = { skill_source_refs: [], strict: false };
   if (props.type === "plugins" && kind === "context_offloader")
     specific = {
       database_ref: collection("databases")[0]?.id || null,
@@ -278,7 +270,8 @@ function resetVariant(kind) {
 }
 
 onMounted(() => {
-  if (props.type === "skill_sources" && !props.creating) testCurrent(true);
+  if (props.type === "skill_sources" && !props.creating && !draft.value.package_digest)
+    testCurrent(true);
 });
 </script>
 
@@ -613,36 +606,45 @@ onMounted(() => {
     <section v-else-if="type === 'skill_sources'" class="editor-panel">
       <div class="settings-group">
         <SettingRow
+          v-if="!draft.package_digest"
           title="Skill 目录"
-          description="相对路径以 state_dir 为根。每个 Skill 子目录应包含 SKILL.md。"
-          ><input v-model="draft.path" class="field control-wide" required /></SettingRow
-        ><SettingRow title="加载顺序" description="数字较大的目录后加载。"
+          description="相对路径基于 state_dir。支持带 Skill 元数据的 .md 和含 SKILL.md 的子目录。"
+          required
+          ><input v-model="draft.path" class="field control-wide" required
+        /></SettingRow>
+        <SettingRow v-else title="来源">
+          <span>已导入 · {{ draft.metadata?.skill_name || draft.name }}</span>
+        </SettingRow>
+        <SettingRow title="加载顺序" description="数字较大的来源后加载。"
           ><input v-model.number="draft.order" class="field compact-control" type="number" required
         /></SettingRow>
       </div>
-      <div v-if="!creating" class="action-strip">
-        <UiButton variant="secondary" :busy="busy === 'test'" @click="testCurrent()"
-          >扫描 Skill</UiButton
-        ><span v-if="result"
-          >找到 {{ result.skills?.length || result.items?.length || 0 }} 个 Skill</span
-        >
-      </div>
-      <div v-if="result?.skills?.length" class="skill-catalog">
-        <article v-for="skill in result.skills" :key="skill.path">
-          <span class="skill-mark">S</span>
-          <div>
-            <strong>{{ skill.name }}</strong
-            ><small>{{ skill.description || skill.path }}</small>
-          </div>
-          <code v-if="skill.allowed_tools?.length">{{ skill.allowed_tools.join(", ") }}</code>
-        </article>
-      </div>
-      <div v-else-if="result && !result.skills?.length" class="empty-state compact">
-        该目录中没有发现有效的 Skill。
-      </div>
-      <div v-if="result?.errors?.length" class="inline-errors">
-        <p v-for="error in result.errors" :key="error">{{ error }}</p>
-      </div>
+      <template v-if="!draft.package_digest">
+        <div v-if="!creating" class="action-strip">
+          <UiButton variant="secondary" :busy="busy === 'test'" @click="testCurrent()"
+            >扫描 Skill</UiButton
+          ><span v-if="result" role="status">发现 {{ result.skills?.length || 0 }} 个 Skill</span>
+        </div>
+        <div v-if="result?.skills?.length" class="skill-catalog">
+          <article v-for="skill in result.skills" :key="skill.path">
+            <span class="skill-mark">S</span>
+            <div>
+              <strong>{{ skill.name }}</strong
+              ><small>{{ skill.description || skill.path }}</small>
+            </div>
+            <code v-if="skill.allowed_tools?.length">{{ skill.allowed_tools.join(", ") }}</code>
+          </article>
+        </div>
+        <div v-else-if="result?.status === 'ok'" class="empty-state compact">
+          该目录中没有发现有效的 Skill。
+        </div>
+        <div v-if="result?.errors?.length" class="inline-errors" role="alert">
+          <p v-for="error in result.errors" :key="error">{{ error }}</p>
+        </div>
+      </template>
+      <SettingRow v-else-if="draft.metadata?.description" title="描述">
+        <UiDescription>{{ draft.metadata.description }}</UiDescription>
+      </SettingRow>
     </section>
 
     <section v-else-if="type === 'plugins'" class="editor-panel">
@@ -652,7 +654,6 @@ onMounted(() => {
             v-model="draft.kind"
             :disabled="!creating"
             :options="[
-              { value: 'agent_skills', label: 'AgentSkills' },
               { value: 'context_offloader', label: 'ContextOffloader' },
               { value: 'goal_loop', label: 'GoalLoop' },
               { value: 'registered', label: '代码注册插件' },
@@ -660,57 +661,7 @@ onMounted(() => {
             @change="resetVariant"
         /></SettingRow>
       </div>
-      <template v-if="draft.kind === 'agent_skills'"
-        ><div class="plugin-skill-config">
-          <div class="subsection-heading">
-            <div>
-              <h3>Skill 目录<RequiredMark /></h3>
-            </div>
-            <span v-if="availableSkillSources.length" class="selection-count"
-              >已选择 {{ draft.skill_source_refs?.length || 0 }} 项</span
-            >
-          </div>
-          <RequiredValue
-            label="Skill 目录（至少一项）"
-            :valid="
-              availableSkillSources.some((source) => draft.skill_source_refs?.includes(source.id))
-            "
-          />
-          <div v-if="availableSkillSources.length" class="choice-grid">
-            <label
-              v-for="source in availableSkillSources"
-              :key="source.id"
-              :class="{
-                selected: draft.skill_source_refs?.includes(source.id),
-              }"
-              ><input v-model="draft.skill_source_refs" type="checkbox" :value="source.id" /><span
-                ><strong>{{ source.name }}</strong
-                ><small>{{ source.path }}</small></span
-              ></label
-            >
-          </div>
-          <div v-else class="resource-prerequisite">
-            <div>
-              <strong>还没有可用的 Skill 目录</strong>
-              <UiDescription>启用至少一个 Skill 目录后即可选择。</UiDescription>
-            </div>
-            <UiButton variant="secondary" @click="router.push('/resources/skill_sources/new')"
-              >创建 Skill 目录</UiButton
-            >
-          </div>
-          <p
-            v-if="availableSkillSources.length && !draft.skill_source_refs?.length"
-            class="field-error"
-          >
-            请选择至少一个 Skill 目录后再保存。
-          </p>
-        </div>
-        <div class="settings-group plugin-option-grid">
-          <SettingRow title="严格模式" description="目录或 Skill 无效时阻止 Agent 启动。"
-            ><ToggleSwitch v-model="draft.strict"
-          /></SettingRow></div
-      ></template>
-      <template v-else-if="draft.kind === 'context_offloader'"
+      <template v-if="draft.kind === 'context_offloader'"
         ><div class="settings-group">
           <SettingRow title="存储数据库"
             ><SelectControl

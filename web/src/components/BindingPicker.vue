@@ -9,6 +9,7 @@ const props = defineProps({
   emptyAttached: { type: String, default: "尚未挂载" },
   defaults: { type: Object, default: () => ({}) },
   adaptiveHeight: Boolean,
+  skill: Boolean,
 });
 const emit = defineEmits(["update:modelValue"]);
 
@@ -41,7 +42,7 @@ function remove(index) {
 </script>
 
 <template>
-  <div class="binding-grid" :class="{ 'adaptive-height': adaptiveHeight }">
+  <div class="binding-grid" :class="{ 'adaptive-height': adaptiveHeight, 'skill-bindings': skill }">
     <section class="binding-column attached">
       <header>
         <strong>已挂载</strong><span>{{ attached.length }}</span>
@@ -50,8 +51,12 @@ function remove(index) {
         <article v-for="entry in attached" :key="entry.binding.id || entry.index">
           <div>
             <strong>{{ entry.item?.display_name || entry.item?.name || "资源不可用" }}</strong>
+            <small v-if="skill && entry.item?.description">{{ entry.item.description }}</small>
           </div>
-          <UiButton variant="danger" @click="remove(entry.index)"> 移除 </UiButton>
+          <button v-if="skill" type="button" class="text-button" @click="remove(entry.index)">
+            移除
+          </button>
+          <UiButton v-else variant="danger" @click="remove(entry.index)"> 移除 </UiButton>
         </article>
         <p v-if="!attached.length" class="empty-copy">{{ emptyAttached }}</p>
       </div>

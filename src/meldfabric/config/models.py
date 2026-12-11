@@ -255,8 +255,20 @@ class MCPServer(BaseResource):
 
 
 class SkillSource(BaseResource):
-    path: str
+    path: str | None = None
+    package_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     order: int = 0
+
+    @field_validator("enabled")
+    @classmethod
+    def always_enabled(cls, _value: bool) -> bool:
+        return True
+
+    @model_validator(mode="after")
+    def one_source(self) -> SkillSource:
+        if (self.path is None) == (self.package_digest is None):
+            raise ValueError("Skill source requires a directory path or a package digest")
+        return self
 
 
 class RegisteredPluginResource(BaseResource):
@@ -267,15 +279,6 @@ class RegisteredPluginResource(BaseResource):
     registration_id: Identifier
     registration_digest: str | None = None
     config: JsonObject = Field(default_factory=dict)
-
-
-class AgentSkillsPluginResource(BaseResource):
-    """Strands AgentSkills configuration backed by reusable Skill directories."""
-
-    kind: Literal["agent_skills"] = "agent_skills"
-    name: ResourceName
-    skill_source_refs: list[Identifier] = Field(min_length=1)
-    strict: bool = False
 
 
 class ContextOffloaderPluginResource(BaseResource):
@@ -301,10 +304,7 @@ class GoalLoopPluginResource(BaseResource):
 
 
 PluginResource = Annotated[
-    RegisteredPluginResource
-    | AgentSkillsPluginResource
-    | ContextOffloaderPluginResource
-    | GoalLoopPluginResource,
+    RegisteredPluginResource | ContextOffloaderPluginResource | GoalLoopPluginResource,
     Field(discriminator="kind"),
 ]
 
@@ -377,6 +377,11 @@ class ToolBinding(ResourceBinding):
 
 class MCPBinding(ResourceBinding):
     mcp_ref: Identifier
+
+
+class SkillBinding(StrictModel):
+    skill_source_ref: Identifier
+    skill_name: str = Field(min_length=1, max_length=64)
 
 
 class PluginBinding(ResourceBinding):
@@ -489,6 +494,7 @@ class AgentDefinition(BaseResource):
     tool_bindings: list[ToolBinding] = Field(default_factory=list)
     mcp_bindings: list[MCPBinding] = Field(default_factory=list)
     remote_tool_bindings: list[RemoteToolBinding] = Field(default_factory=list)
+    skill_source_refs: list[SkillBinding] = Field(default_factory=list)
     plugin_bindings: list[PluginBinding] = Field(default_factory=list)
     hook_bindings: list[HookBinding] = Field(default_factory=list)
     intervention_bindings: list[InterventionBinding] = Field(default_factory=list)
@@ -831,6 +837,18 @@ class WorkspaceConfig(StrictModel):
                 model = by_id.get(agent.model_ref)
                 if not isinstance(model, ModelResource) or model.category != "llm":
                     raise ValueError(f"agent {agent.id}.model_ref must reference an LLM model")
+            skill_names: set[str] = set()
+            for binding in agent.skill_source_refs:
+                self._typed_ref(
+                    binding.skill_source_ref,
+                    pools["skill_sources"],
+                    f"agent {agent.id}.skill_source_refs",
+                )
+                if binding.skill_name in skill_names:
+                    raise ValueError(
+                        f"agent {agent.id} already mounts Skill {binding.skill_name!r}"
+                    )
+                skill_names.add(binding.skill_name)
             for name in ("session_manager", "memory_manager"):
                 storage = getattr(agent, name)
                 if storage is not None:
@@ -874,10 +892,7 @@ class WorkspaceConfig(StrictModel):
             validate_agent(agent)
 
         for plugin in self.resources.plugins:
-            if isinstance(plugin, AgentSkillsPluginResource):
-                for reference in plugin.skill_source_refs:
-                    active_ref(reference, "skill_sources", f"plugin {plugin.id}.skill_source_refs")
-            elif isinstance(plugin, ContextOffloaderPluginResource):
+            if isinstance(plugin, ContextOffloaderPluginResource):
                 active_ref(plugin.database_ref, "databases", f"plugin {plugin.id}.database_ref")
         for intervention in self.resources.interventions:
             if isinstance(intervention, HumanInTheLoopInterventionResource):

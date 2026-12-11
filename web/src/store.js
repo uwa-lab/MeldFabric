@@ -129,7 +129,7 @@ export async function refreshAfterMutation(message) {
   }
 }
 
-async function mutateAndRefresh(operation, message) {
+async function mutateAndRefresh(operation, message, { reportError = true } = {}) {
   if (state.saving) return null;
   state.saving = true;
   try {
@@ -138,7 +138,7 @@ async function mutateAndRefresh(operation, message) {
     await refreshAfterMutation(message);
     return result;
   } catch (error) {
-    notify(error.message, true);
+    if (reportError) notify(error.message, true);
     throw error;
   } finally {
     state.saving = false;
@@ -198,6 +198,27 @@ export async function importModels(providerId, models) {
     }
     return result;
   }, `已注册 ${models.length} 个模型`);
+}
+
+export async function importSkills(form) {
+  return mutateAndRefresh(
+    async () => {
+      const params = new URLSearchParams({
+        expected_generation: state.config.config_generation,
+        expected_catalog_digest: state.features.code_catalog_digest,
+      });
+      const result = await api(`/admin/resources/skill-sources/import?${params}`, {
+        method: "POST",
+        body: form,
+      });
+      for (const skill of result.items) {
+        rememberEntity("skill_sources", { ...skill, config_generation: result.config_generation });
+      }
+      return result;
+    },
+    "Skill 已导入",
+    { reportError: false },
+  );
 }
 
 export async function saveTool(id, patch) {

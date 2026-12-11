@@ -34,7 +34,9 @@ export async function api(path, options = {}) {
     ...request,
     headers: {
       Authorization: `Bearer ${key}`,
-      ...(request.body ? { "Content-Type": "application/json" } : {}),
+      ...(request.body && !(request.body instanceof FormData)
+        ? { "Content-Type": "application/json" }
+        : {}),
       ...request.headers,
     },
   });

@@ -34,6 +34,7 @@ from meldfabric.config.schema import (
     ControlHTTPStartupSettings,
     ControlModelDiscovery,
     ControlSecretVersion,
+    ControlSkillPackage,
     ControlWorkspace,
 )
 from meldfabric.config.sql_types import utc_now
@@ -381,6 +382,13 @@ class ConfigRepository:
             session.flush()
             return {"model_ids": record.model_ids, "discovered_at": record.discovered_at}
 
+    def read_skill_package(self, workspace_id: str, digest: str) -> bytes:
+        with Session(self.engine) as session:
+            package = session.get(ControlSkillPackage, (workspace_id, digest))
+            if package is None:
+                raise ConfigurationError("Skill package is missing from the system database")
+            return package.archive
+
     def save(
         self,
         candidate: WorkspaceConfig,
@@ -391,6 +399,7 @@ class ConfigRepository:
         created_by: str | None = None,
         secret_source_generation: int | None = None,
         secret_writes: Sequence[EncryptedSecretWrite] = (),
+        skill_packages: Sequence[bytes] = (),
     ) -> LoadedWorkspace:
         with self._write_connection() as connection, Session(bind=connection) as session:
             workspace = session.get(ControlWorkspace, candidate.workspace.id)
@@ -415,6 +424,30 @@ class ConfigRepository:
             expected_next = expected_generation + 1
             if candidate.config_generation != expected_next:
                 candidate = candidate.model_copy(update={"config_generation": expected_next})
+            packages = {
+                source.package_digest
+                for source in candidate.resources.skill_sources
+                if source.package_digest is not None
+            }
+            missing = packages.copy()
+            if packages:
+                query = select(ControlSkillPackage.digest).filter_by(workspace_id=workspace.id)
+                missing.difference_update(
+                    session.scalars(query.where(ControlSkillPackage.digest.in_(packages)))
+                )
+            for skill_package in skill_packages:
+                digest = hashlib.sha256(skill_package).hexdigest()
+                if digest not in packages:
+                    raise ConfigurationError("The uploaded Skill package has no source reference")
+                if digest in missing:
+                    session.add(
+                        ControlSkillPackage(
+                            workspace_id=workspace.id, digest=digest, archive=skill_package
+                        )
+                    )
+                    missing.remove(digest)
+            if missing:
+                raise ConfigurationError("A Skill source references a missing package")
             candidate, secret_writes = self._prepare_database_secret_writes(
                 session,
                 workspace,
