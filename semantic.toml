@@ -1,7 +1,9 @@
 [semantic_release]
 build_command = """
+    set -e
     python -m pip install uv==0.11.21
     uv lock
+    uvx --from mdformat==1.0.0 --with mdformat-gfm mdformat CHANGELOG.md
     git add uv.lock
 """
 commit_message = "chore(release): v{version}"
