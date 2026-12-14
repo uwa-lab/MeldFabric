@@ -2,6 +2,131 @@
 
 <!-- version list -->
 
+## v0.1.0 (2026-12-14)
+
+### Bug Fixes
+
+- **admin**: Show custom database URLs while editing
+  ([`8f95859`](https://github.com/uwa-lab/MeldFabric/commit/8f958595328b3f5b5f3714e4cf3b9cfee8be390a))
+
+- **ag-ui**: Preserve native text prompts for approval interrupts
+  ([`2bacd4a`](https://github.com/uwa-lab/MeldFabric/commit/2bacd4a79cf77e4eb4e66dfd1073f04a5822c3e4))
+
+- **api**: Return actionable validation and model errors
+  ([`318405b`](https://github.com/uwa-lab/MeldFabric/commit/318405b10c96c91feec994aede6a9bf150a54d3c))
+
+- **config**: Recover unreadable drafts and track publication separately
+  ([`fc2cd12`](https://github.com/uwa-lab/MeldFabric/commit/fc2cd1281d94d3b05923f9c9dac9a1a9cd958280))
+
+- **models**: Load responses dependencies only for responses models
+  ([`0c9e17b`](https://github.com/uwa-lab/MeldFabric/commit/0c9e17b5ef937388e8b418e3f5fbe4ec85687e16))
+
+- **release**: Format generated changelog before committing
+  ([`b3b1c82`](https://github.com/uwa-lab/MeldFabric/commit/b3b1c82c2149e47ab76d8b94abe28e7e4b0ae8e7))
+
+- **runtime**: Bind HTTP inference to the admitted configuration
+  ([`416b6d7`](https://github.com/uwa-lab/MeldFabric/commit/416b6d7c390673f9537a8356bc9c5741b89a1b96))
+
+- **runtime**: Persist terminal results under the thread lease
+  ([`01d95a0`](https://github.com/uwa-lab/MeldFabric/commit/01d95a0bb377ef146718389930f567811c2821a5))
+
+- **storage**: Preserve timestamps across database engines
+  ([`3f53562`](https://github.com/uwa-lab/MeldFabric/commit/3f53562e6f1945fe523278d66700c35e0a2c3da9))
+
+- **web**: Align catalog type tags with row actions
+  ([`fb548f2`](https://github.com/uwa-lab/MeldFabric/commit/fb548f2ca4a95a78de50016526c66abbc7ad06ae))
+
+- **web**: Align startup actions and show inline field locks
+  ([`e5fc744`](https://github.com/uwa-lab/MeldFabric/commit/e5fc744dcbed25cf3ff54f14181ae50571696cb5))
+
+- **web**: Group runtime console copy and actions
+  ([`e4907da`](https://github.com/uwa-lab/MeldFabric/commit/e4907da3003bbb7a725957c3c02a54e833741a22))
+
+- **web**: Remove duplicate extension instance counts
+  ([`8579847`](https://github.com/uwa-lab/MeldFabric/commit/85798478d79def0208588220b2806d3b021c4d9c))
+
+- **web**: Surface backend errors and preserve saved state
+  ([`54b7833`](https://github.com/uwa-lab/MeldFabric/commit/54b783396c562d3c3df643be0b225e0efd64f159))
+
+- **web**: Unify content spacing and scrolling across pages
+  ([`b477520`](https://github.com/uwa-lab/MeldFabric/commit/b47752019bb4dbdb659911da348698a3d834bf99))
+
+### Build System
+
+- **storage**: Add Alembic authoring and migration checks
+  ([`69f3401`](https://github.com/uwa-lab/MeldFabric/commit/69f34012cc815e1420a7f5d7ea351f70e2d5f05c))
+
+### Documentation
+
+- Explain control database upgrades and backup boundaries
+  ([`660dc99`](https://github.com/uwa-lab/MeldFabric/commit/660dc997975e95b4af97e08180be3d3d42ee45d4))
+
+- **cli**: Explain service startup and deployment options
+  ([`b5bdf6f`](https://github.com/uwa-lab/MeldFabric/commit/b5bdf6f7d8fee19cecad2db20fb83c390971e410))
+
+- **readme**: Simplify setup guide and add branded header
+  ([`54ddef7`](https://github.com/uwa-lab/MeldFabric/commit/54ddef7915b92796376d25d5088038c5fb276c96))
+
+### Features
+
+- **a2a**: Replace private remote transport with A2A
+  ([`1461ea7`](https://github.com/uwa-lab/MeldFabric/commit/1461ea79ca4f2e008f69b8f126c3cc9237510fb4))
+
+- **cli**: Add serve command with capability loading
+  ([`e1c7281`](https://github.com/uwa-lab/MeldFabric/commit/e1c72814ee6843bf71e4bd6b0d838ad6dd099489))
+
+- **runtime**: Configure HTTP startup and management access
+  ([`b3458be`](https://github.com/uwa-lab/MeldFabric/commit/b3458bee78a7e36c0b291052e05eb6c5cc4a7165))
+
+- **storage**: Add Alembic control schema baseline
+  ([`4aa2de9`](https://github.com/uwa-lab/MeldFabric/commit/4aa2de9b8c63bfe84b8a99bd885272e97ba018ea))
+
+- **web**: Integrate MeldFabric logo and favicon
+  ([`041405f`](https://github.com/uwa-lab/MeldFabric/commit/041405f5ca8d1bc83baea4ae46e52819630b8a56))
+
+- **web**: Validate configuration forms and show endpoint key details
+  ([`bb01884`](https://github.com/uwa-lab/MeldFabric/commit/bb01884529a2b1bbad4052fb5effddfa901089df))
+
+### Refactoring
+
+- Remove unstable integrations
+  ([`50095e5`](https://github.com/uwa-lab/MeldFabric/commit/50095e5c211212653c7aad4f161803a960ea097b))
+
+- **agents**: Compile targets independently of published endpoints
+  ([`5f86434`](https://github.com/uwa-lab/MeldFabric/commit/5f864340b7b1c2ecb4fcddc0dde484e89338c420))
+
+- **config**: Version configuration reads without rewriting history
+  ([`509ac92`](https://github.com/uwa-lab/MeldFabric/commit/509ac92f426b08d21aed38a268f5ec0e673c38e1))
+
+- **models**: Add model catalog and provider management
+  ([`1219f69`](https://github.com/uwa-lab/MeldFabric/commit/1219f69342412701e177d4feef5be391713b43a3))
+
+- **runtime**: Separate HTTP startup from workspace initialization
+  ([`46fef3c`](https://github.com/uwa-lab/MeldFabric/commit/46fef3cff28ab64eede4e3cf0a8041526aa14453))
+
+- **skills**: Add a skill library and per-agent mounting
+  ([`95a0176`](https://github.com/uwa-lab/MeldFabric/commit/95a0176b7c09a95b6d3ca63276b7f10986d7ceb7))
+
+- **storage**: Rebuild control database initialization and backups
+  ([`7236d46`](https://github.com/uwa-lab/MeldFabric/commit/7236d4614ecf6df5e87ae44021da98c278cf7929))
+
+- **storage**: Separate system and Agent databases
+  ([`e6fe505`](https://github.com/uwa-lab/MeldFabric/commit/e6fe505881bf3314c383856234433caa59720f89))
+
+- **storage**: Use Alembic for control startup and backups
+  ([`69628ee`](https://github.com/uwa-lab/MeldFabric/commit/69628ee2f902e1cceb9b1d87b57c245c7fd2a5c5))
+
+- **web**: Streamline admin copy and diagnostic status
+  ([`f4a5444`](https://github.com/uwa-lab/MeldFabric/commit/f4a5444e6a002c303adedf67e2aa2b74bf4cc78f))
+
+- **web**: Unify page headings and descriptions
+  ([`15fc404`](https://github.com/uwa-lab/MeldFabric/commit/15fc404f38047e39f0e6295eac21f5180718cc7c))
+
+### Testing
+
+- **models**: Wait for switch saves to complete
+  ([`ab10f73`](https://github.com/uwa-lab/MeldFabric/commit/ab10f73c26b2b34d6a5e22642b3bd4e8c79b356b))
+
 ## v0.1.0-beta.2 (2026-11-20)
 
 ## v0.1.0-beta.1 (2026-11-20)
