@@ -13,6 +13,7 @@ import {
 } from "./store.js";
 import { confirmAction, confirmation } from "./dialogs.js";
 import { titles } from "./domain/metadata.js";
+import BrandMark from "./components/BrandMark.vue";
 import Icon from "./components/Icon.vue";
 import MotionPresence from "./components/MotionPresence.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -146,7 +147,7 @@ onUnmounted(() => {
 
 <template>
   <section v-if="starting && credentials.get()" class="session-loading" role="status">
-    <div class="brand-mark">MF</div>
+    <BrandMark />
     <p>正在打开工作空间…</p>
   </section>
 
@@ -155,7 +156,7 @@ onUnmounted(() => {
     class="session-loading runtime-suspended-screen"
     role="status"
   >
-    <div class="brand-mark large">MF</div>
+    <BrandMark large />
     <div>
       <h1>管理后台已关闭</h1>
       <UiDescription>下次启动时按 management_enabled 参数重新设置。</UiDescription>
@@ -166,7 +167,7 @@ onUnmounted(() => {
 
   <section v-else-if="!state.config" class="login-screen">
     <form class="login-card" @submit.prevent="login">
-      <div class="brand-mark large">MF</div>
+      <BrandMark large />
       <div class="login-heading">
         <h1>MeldFabric</h1>
       </div>
@@ -191,7 +192,7 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <aside class="sidebar" :class="{ open: mobileMenu }">
       <div class="brand">
-        <div class="brand-mark">MF</div>
+        <BrandMark />
         <div class="brand-copy"><strong>MeldFabric</strong><small>Strands 控制台</small></div>
       </div>
       <nav class="primary-nav" aria-label="主导航">

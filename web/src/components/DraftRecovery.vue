@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { api, post } from "../api.js";
 import { confirmAction } from "../dialogs.js";
 import { load, notify, state } from "../store.js";
+import BrandMark from "./BrandMark.vue";
 import SelectControl from "./SelectControl.vue";
 
 defineEmits(["exit"]);
@@ -53,7 +54,7 @@ async function rebuild() {
 <template>
   <section class="login-screen">
     <form class="login-card" @submit.prevent="rebuild">
-      <div class="brand-mark large">MF</div>
+      <BrandMark large />
       <div class="login-heading">
         <h1>恢复配置草稿</h1>
         <UiDescription>最新草稿无法读取。选择有效配置创建一份新草稿。</UiDescription>
