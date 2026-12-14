@@ -3,11 +3,13 @@ import { computed, reactive, ref } from "vue";
 import {
   FORBIDDEN_KEYS,
   JSON_TYPES,
+  acceptsNull,
   cloneValue,
   defaultValue,
   effectiveSchema,
   finiteChoicesFor,
   isComplex,
+  missingRequiredField,
   resolveSchema,
   schemaForType,
   schemaType,
@@ -15,6 +17,7 @@ import {
   typeLabel,
   variantsFor,
 } from "../domain/structuredData.js";
+import { validateFields } from "../formValidation.js";
 import ChoiceControl from "./ChoiceControl.vue";
 import ModalFrame from "./ModalFrame.vue";
 import NumberStepper from "./NumberStepper.vue";
@@ -41,33 +44,19 @@ const rootSchema = computed(() => props.rootSchema || props.schema || {});
 const definition = computed(() =>
   effectiveSchema(props.schema, props.modelValue, rootSchema.value),
 );
-const kind = computed(() =>
-  schemaType(definition.value, props.modelValue, rootSchema.value),
-);
-const variants = computed(() =>
-  variantsFor(definition.value, rootSchema.value),
-);
-const finiteChoices = computed(() =>
-  finiteChoicesFor(definition.value, rootSchema.value),
-);
-const title = computed(
-  () => props.label || definition.value.title || props.path.split(".").at(-1),
-);
-const help = computed(
-  () => props.description || definition.value.description || "",
-);
+const kind = computed(() => schemaType(definition.value, props.modelValue, rootSchema.value));
+const variants = computed(() => variantsFor(definition.value, rootSchema.value));
+const finiteChoices = computed(() => finiteChoicesFor(definition.value, rootSchema.value));
+const title = computed(() => props.label || definition.value.title || props.path.split(".").at(-1));
+const help = computed(() => props.description || definition.value.description || "");
 const requiredKeys = computed(() => new Set(definition.value.required || []));
 const properties = computed(() => definition.value.properties || {});
 const objectValue = computed(() =>
-  props.modelValue &&
-  typeof props.modelValue === "object" &&
-  !Array.isArray(props.modelValue)
+  props.modelValue && typeof props.modelValue === "object" && !Array.isArray(props.modelValue)
     ? props.modelValue
     : {},
 );
-const arrayValue = computed(() =>
-  Array.isArray(props.modelValue) ? props.modelValue : [],
-);
+const arrayValue = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
 const additionalSchema = computed(() => {
   const additional = definition.value.additionalProperties;
   return additional && typeof additional === "object" ? additional : {};
@@ -79,9 +68,7 @@ const allowsAdditional = computed(
       typeof definition.value.additionalProperties === "object"),
 );
 const dynamicEntries = computed(() =>
-  Object.entries(objectValue.value).filter(
-    ([key]) => !Object.hasOwn(properties.value, key),
-  ),
+  Object.entries(objectValue.value).filter(([key]) => !Object.hasOwn(properties.value, key)),
 );
 const options = computed(() => {
   const source = definition.value["x-meldfabric-option-source"];
@@ -91,6 +78,13 @@ const options = computed(() => {
     label: String(value),
   }));
 });
+const needsValue = computed(
+  () =>
+    props.required &&
+    (props.modelValue !== null || !acceptsNull(definition.value, rootSchema.value)),
+);
+const markRequired = computed(() => props.required && !Object.hasOwn(definition.value, "default"));
+const inactiveGroup = computed(() => !props.root && !props.required && props.modelValue == null);
 
 const modal = reactive({
   mode: "",
@@ -101,6 +95,12 @@ const modal = reactive({
 });
 const modalError = ref("");
 const modalForm = ref();
+const modalSchema = computed(() => {
+  const schema = modal.mode.startsWith("object")
+    ? additionalSchema.value
+    : definition.value.items || {};
+  return Object.keys(schema).length ? schema : schemaForType(modal.type);
+});
 
 function update(value) {
   emit("update:modelValue", value);
@@ -113,9 +113,7 @@ function updateObject(key, value) {
 function objectFieldValue(key, field) {
   if (Object.hasOwn(objectValue.value, key)) return objectValue.value[key];
   const fieldSchema = resolveSchema(field, rootSchema.value);
-  return Object.hasOwn(fieldSchema, "default")
-    ? cloneValue(fieldSchema.default)
-    : undefined;
+  return Object.hasOwn(fieldSchema, "default") ? cloneValue(fieldSchema.default) : undefined;
 }
 
 function unsetObject(key) {
@@ -151,17 +149,13 @@ function activeVariant() {
   const current = kind.value;
   return (
     variants.value.find(
-      (item) =>
-        schemaType(item.schema, props.modelValue, rootSchema.value) === current,
+      (item) => schemaType(item.schema, props.modelValue, rootSchema.value) === current,
     )?.index ?? variants.value[0]?.index
   );
 }
 
 function addArray() {
-  const itemSchema = resolveSchema(
-    definition.value.items || {},
-    rootSchema.value,
-  );
+  const itemSchema = resolveSchema(definition.value.items || {}, rootSchema.value);
   const value = defaultValue(itemSchema, rootSchema.value);
   Object.assign(modal, {
     mode: "array-add",
@@ -177,11 +171,7 @@ function editArray(index) {
     mode: "array-edit",
     index,
     key: "",
-    type: schemaType(
-      definition.value.items || {},
-      arrayValue.value[index],
-      rootSchema.value,
-    ),
+    type: schemaType(definition.value.items || {}, arrayValue.value[index], rootSchema.value),
     value: cloneValue(arrayValue.value[index]),
   });
 }
@@ -191,9 +181,7 @@ function addEntry() {
     mode: "object-add",
     index: -1,
     key: "",
-    type:
-      schemaType(additionalSchema.value, undefined, rootSchema.value) ||
-      "string",
+    type: schemaType(additionalSchema.value, undefined, rootSchema.value) || "string",
     value: defaultValue(additionalSchema.value, rootSchema.value),
   });
   if (!Object.keys(additionalSchema.value).length) {
@@ -222,12 +210,11 @@ function closeModal() {
   modalError.value = "";
 }
 
-function commitModal() {
-  const invalid = [
-    ...(modalForm.value?.querySelectorAll("input, textarea") || []),
-  ].find((control) => !control.checkValidity());
-  if (invalid) {
-    invalid.reportValidity();
+async function commitModal() {
+  if (!(await validateFields(modalForm.value))) return;
+  const missing = missingRequiredField(modal.value, modalSchema.value, rootSchema.value);
+  if (missing) {
+    modalError.value = `请填写「${missing}」`;
     return;
   }
   if (modal.mode.startsWith("object")) {
@@ -264,21 +251,14 @@ function inputString(event) {
     class="structured-choice structured-field-block"
     :class="[layout, { root }]"
   >
-    <header
-      v-if="!root || layout === 'dialog'"
-      class="structured-field-heading"
-    >
+    <header v-if="!root || layout === 'dialog'" class="structured-field-heading">
       <div>
-        <strong>{{ title }}</strong>
+        <strong>{{ title }}<RequiredMark v-if="markRequired" /></strong>
         <small v-if="help">{{ help }}</small>
       </div>
-      <UiButton
-        v-if="canUnset && layout !== 'dialog'"
-        variant="ghost"
-        @click="$emit('unset')"
+      <UiButton v-if="canUnset && layout !== 'dialog'" variant="ghost" @click="$emit('unset')"
         >重置</UiButton
       >
-      <span v-else-if="required">必填</span>
     </header>
     <ChoiceControl
       :model-value="modelValue"
@@ -293,32 +273,26 @@ function inputString(event) {
     class="structured-union structured-field-block"
     :class="[layout, { root }]"
   >
-    <header
-      v-if="!root || layout === 'dialog'"
-      class="structured-field-heading"
-    >
+    <header v-if="!root || layout === 'dialog'" class="structured-field-heading">
       <div>
-        <strong>{{ title }}</strong>
+        <strong>{{ title }}<RequiredMark v-if="markRequired" /></strong>
         <small v-if="help">{{ help }}</small>
       </div>
-      <span>{{ required ? "必填" : "选择类型" }}</span>
+      <span>选择类型</span>
     </header>
     <SelectControl
       :model-value="activeVariant()"
-      :options="
-        variants.map((item) => ({ value: item.index, label: item.label }))
-      "
+      :options="variants.map((item) => ({ value: item.index, label: item.label }))"
       @update:model-value="selectVariant"
     />
     <StructuredField
       :model-value="modelValue"
-      :schema="
-        variants.find((item) => item.index === activeVariant())?.schema || {}
-      "
+      :schema="variants.find((item) => item.index === activeVariant())?.schema || {}"
       :root-schema="rootSchema"
       :option-sources="optionSources"
       :path="path"
       :layout="layout"
+      :required="required"
       root
       @update:model-value="update"
     />
@@ -328,17 +302,21 @@ function inputString(event) {
     v-else-if="kind === 'object'"
     class="structured-object"
     :class="[layout, { root }]"
+    :data-validation-inactive="inactiveGroup"
   >
     <header v-if="!root" class="structured-group-heading">
       <div>
-        <strong>{{ title }}</strong>
+        <strong>{{ title }}<RequiredMark v-if="markRequired" /></strong>
         <small v-if="help">{{ help }}</small>
       </div>
-      <UiButton
-        v-if="canUnset && layout !== 'dialog'"
-        variant="ghost"
-        @click="$emit('unset')"
+      <UiButton v-if="canUnset && layout !== 'dialog'" variant="ghost" @click="$emit('unset')"
         >重置</UiButton
+      >
+      <UiButton
+        v-if="required && modelValue === undefined && !requiredKeys.size"
+        variant="secondary"
+        @click="update({})"
+        >设置空对象</UiButton
       >
     </header>
     <div class="structured-object-fields">
@@ -360,32 +338,21 @@ function inputString(event) {
       />
     </div>
 
-    <section
-      v-if="allowsAdditional || dynamicEntries.length"
-      class="structured-collection"
-    >
+    <section v-if="allowsAdditional || dynamicEntries.length" class="structured-collection">
       <header class="structured-collection-heading">
         <div>
-          <strong>{{
-            Object.keys(properties).length ? "附加字段" : "字段"
-          }}</strong>
-          <small>以明确的名称和类型保存自定义配置。</small>
+          <strong>{{ Object.keys(properties).length ? "附加字段" : "字段" }}</strong>
         </div>
         <div>
           <span>{{ dynamicEntries.length }} 项</span>
-          <UiButton
-            v-if="allowsAdditional"
-            variant="secondary"
-            @click="addEntry"
+          <UiButton v-if="allowsAdditional" variant="secondary" @click="addEntry"
             >添加字段</UiButton
           >
         </div>
       </header>
       <div v-if="dynamicEntries.length" class="structured-entry-list">
         <article v-for="([key, value], index) in dynamicEntries" :key="key">
-          <span class="structured-entry-index">{{
-            String(index + 1).padStart(2, "0")
-          }}</span>
+          <span class="structured-entry-index">{{ String(index + 1).padStart(2, "0") }}</span>
           <div class="structured-entry-copy">
             <strong>{{ key }}</strong>
             <small>{{ typeLabel(additionalSchema, value, rootSchema) }}</small>
@@ -430,16 +397,20 @@ function inputString(event) {
   >
     <header class="structured-collection-heading">
       <div>
-        <strong>{{ !root || layout === "dialog" ? title : "条目" }}</strong>
+        <strong
+          >{{ !root || layout === "dialog" ? title : "条目" }}<RequiredMark v-if="markRequired"
+        /></strong>
         <small v-if="help">{{ help }}</small>
-        <small v-else>按顺序管理列表中的内容。</small>
       </div>
       <div>
         <span>{{ arrayValue.length }} 项</span>
         <UiButton
-          v-if="canUnset && layout !== 'dialog'"
-          variant="ghost"
-          @click="$emit('unset')"
+          v-if="required && modelValue === undefined && !definition.minItems"
+          variant="secondary"
+          @click="update([])"
+          >设置空列表</UiButton
+        >
+        <UiButton v-if="canUnset && layout !== 'dialog'" variant="ghost" @click="$emit('unset')"
           >重置</UiButton
         >
         <UiButton variant="secondary" @click="addArray">添加条目</UiButton>
@@ -447,17 +418,13 @@ function inputString(event) {
     </header>
     <div v-if="arrayValue.length" class="structured-entry-list">
       <article v-for="(value, index) in arrayValue" :key="`${path}.${index}`">
-        <span class="structured-entry-index">{{
-          String(index + 1).padStart(2, "0")
-        }}</span>
+        <span class="structured-entry-index">{{ String(index + 1).padStart(2, "0") }}</span>
         <div
           v-if="isComplex(definition.items || {}, value, rootSchema)"
           class="structured-entry-copy"
         >
           <strong>{{ summary(value) }}</strong>
-          <small>{{
-            typeLabel(definition.items || {}, value, rootSchema)
-          }}</small>
+          <small>{{ typeLabel(definition.items || {}, value, rootSchema) }}</small>
         </div>
         <StructuredField
           v-else
@@ -499,35 +466,28 @@ function inputString(event) {
   </section>
 
   <div v-else class="structured-field-row" :class="[layout, { root }]">
-    <header
-      v-if="!root || layout === 'dialog'"
-      class="structured-field-heading"
-    >
+    <header v-if="!root || layout === 'dialog'" class="structured-field-heading">
       <div>
-        <strong>{{ title }}</strong>
+        <strong>{{ title }}<RequiredMark v-if="markRequired" /></strong>
         <small v-if="help">{{ help }}</small>
       </div>
-      <UiButton
-        v-if="canUnset && layout !== 'dialog'"
-        variant="ghost"
-        @click="$emit('unset')"
+      <UiButton v-if="canUnset && layout !== 'dialog'" variant="ghost" @click="$emit('unset')"
         >重置</UiButton
       >
-      <span v-else-if="required">必填</span>
     </header>
     <div class="structured-control">
       <SelectControl
         v-if="options.length"
         :model-value="modelValue"
         :options="options"
-        :required="required"
+        :required="needsValue"
         :aria-label="title"
         @update:model-value="update"
       />
       <ToggleSwitch
         v-else-if="kind === 'boolean'"
         :model-value="Boolean(modelValue)"
-        :label="Boolean(modelValue) ? '已开启' : '已关闭'"
+        :label="required && modelValue === undefined ? '未设置' : modelValue ? '已开启' : '已关闭'"
         :aria-label="title"
         @update:model-value="update"
       />
@@ -538,19 +498,18 @@ function inputString(event) {
         :minimum="definition.minimum ?? definition.exclusiveMinimum"
         :maximum="definition.maximum ?? definition.exclusiveMaximum"
         :step="definition.multipleOf"
-        :required="required"
+        :required="needsValue"
         :aria-label="title"
         @update:model-value="update"
       />
       <span v-else-if="kind === 'null'" class="structured-null">null</span>
       <textarea
         v-else-if="
-          definition.format === 'multiline' ||
-          definition['x-meldfabric-widget'] === 'textarea'
+          definition.format === 'multiline' || definition['x-meldfabric-widget'] === 'textarea'
         "
         class="field"
         :value="modelValue ?? ''"
-        :required="required"
+        :required="needsValue"
         :minlength="definition.minLength"
         :maxlength="definition.maxLength"
         :aria-label="title"
@@ -567,7 +526,7 @@ function inputString(event) {
               : 'text'
         "
         :value="modelValue ?? ''"
-        :required="required"
+        :required="needsValue"
         :minlength="definition.minLength"
         :maxlength="definition.maxLength"
         :pattern="definition.pattern"
@@ -580,31 +539,22 @@ function inputString(event) {
   <ModalFrame
     v-if="modal.mode"
     :title="modal.mode.includes('add') ? '添加结构化内容' : '编辑结构化内容'"
-    description="修改先保存在当前页面草稿中，点击页面保存后才会写入配置。"
+    description="修改会随页面配置一并保存。"
     @dismiss="closeModal"
   >
     <div ref="modalForm" class="structured-modal-form">
       <label v-if="modal.mode.startsWith('object')" class="structured-modal-key"
-        ><span>字段名称</span
-        ><small>名称用于程序读取，并作为 JSON 对象的键。</small
-        ><input
-          v-model="modal.key"
-          class="field"
-          :disabled="modal.mode === 'object-edit'"
-          required
+        ><span>字段名称<RequiredMark v-if="modal.mode === 'object-add'" /></span
+        ><input v-model="modal.key" class="field" :disabled="modal.mode === 'object-edit'" required
       /></label>
       <label
         class="structured-modal-key"
         v-if="
-          !Object.keys(
-            modal.mode.startsWith('object')
-              ? additionalSchema
-              : definition.items || {},
-          ).length
+          !Object.keys(modal.mode.startsWith('object') ? additionalSchema : definition.items || {})
+            .length
         "
       >
         <span>内容类型</span>
-        <small>选择这个字段保存的数据结构。</small>
         <SelectControl
           :model-value="modal.type"
           :options="JSON_TYPES"
@@ -613,17 +563,7 @@ function inputString(event) {
       </label>
       <StructuredField
         v-model="modal.value"
-        :schema="
-          Object.keys(
-            modal.mode.startsWith('object')
-              ? additionalSchema
-              : definition.items || {},
-          ).length
-            ? modal.mode.startsWith('object')
-              ? additionalSchema
-              : definition.items || {}
-            : schemaForType(modal.type)
-        "
+        :schema="modalSchema"
         :root-schema="rootSchema"
         :option-sources="optionSources"
         :label="modal.mode.startsWith('object') ? '字段值' : '条目内容'"

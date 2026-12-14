@@ -6,20 +6,20 @@ import {
   collection,
   deleteEntity,
   notify,
-  references,
   saveEntity,
-  saveSecret,
   saveTool,
   setEditorDirty,
   state,
 } from "../store.js";
 import { confirmAction } from "../dialogs.js";
-import { editorPath, listPath } from "../router.js";
-import { labels } from "../domain/metadata.js";
+import { validateFields } from "../formValidation.js";
+import { editorPath, listPath, modelProviderRoute } from "../router.js";
+import { createModelDraft, labels } from "../domain/metadata.js";
 import AgentConfigEditor from "../components/AgentConfigEditor.vue";
 import OrchestrationConfigEditor from "../components/OrchestrationConfigEditor.vue";
 import EndpointConfigEditor from "../components/EndpointConfigEditor.vue";
 import ResourceConfigEditor from "../components/ResourceConfigEditor.vue";
+import ResourceReferences from "../components/ResourceReferences.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 
@@ -33,23 +33,27 @@ const effectiveType = computed(() =>
 );
 const creating = computed(() => props.id === "new");
 const secret = ref("");
-const referenceData = ref(null);
 const topologyData = ref(null);
 const form = ref();
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 
 function defaultEntity(type) {
-  const firstAgent =
-    collection("agents").find((item) => item.enabled !== false)?.id || null;
-  const firstProvider =
-    route.query.provider || collection("model_providers")[0]?.id || null;
+  const firstAgent = collection("agents").find((item) => item.enabled !== false);
+  const providers = collection("model_providers");
+  const firstModel = collection("models").find(
+    (item) =>
+      item.category === "llm" &&
+      item.enabled !== false &&
+      providers.some((provider) => provider.id === item.provider_ref && provider.enabled !== false),
+  );
+  const firstProvider = providers.find((item) => item.id === route.query.provider) || providers[0];
   const defaults = {
     agents: {
       name: "new_agent",
       description: "",
       enabled: true,
-      model_ref: collection("models")[0]?.id || null,
+      model_ref: firstModel?.id || null,
       prompt: {
         selected_version: "v1",
         versions: [{ version: "v1", content: "" }],
@@ -58,6 +62,7 @@ function defaultEntity(type) {
       tool_bindings: [],
       mcp_bindings: [],
       remote_tool_bindings: [],
+      skill_source_refs: [],
       plugin_bindings: [],
       hook_bindings: [],
       intervention_bindings: [],
@@ -89,23 +94,21 @@ function defaultEntity(type) {
         prompt: null,
       },
       background_tasks: { enabled: false },
-      sandbox_ref: null,
-      observability_ref: null,
     },
     orchestrations: {
       kind: "agent_as_tool",
       name: "new_orchestration",
       description: "",
       enabled: true,
-      coordinator_ref: firstAgent,
+      coordinator_ref: firstAgent?.id || null,
       members: [],
     },
     endpoints: {
       name: "new_endpoint",
-      description: "",
+      description: firstAgent?.description || "",
       enabled: true,
       target_type: "agent",
-      target_ref: firstAgent,
+      target_ref: firstAgent?.id || null,
       protocols: ["rest", "ag_ui"],
     },
     model_providers: {
@@ -117,25 +120,7 @@ function defaultEntity(type) {
       timeout_seconds: 30,
       headers: {},
     },
-    models: {
-      name: "model",
-      enabled: true,
-      provider_ref: firstProvider,
-      model_name: route.query.model_name || "",
-      protocol: "chat_completions",
-      capabilities: {
-        tool_calling: null,
-        image_inputs: null,
-        audio_inputs: null,
-        video_inputs: null,
-        pdf_inputs: null,
-      },
-      timeout_seconds: null,
-      temperature: null,
-      top_p: null,
-      max_retries: null,
-      parameters: {},
-    },
+    models: createModelDraft(firstProvider, route.query.model_name || ""),
     databases: {
       name: "agent_data",
       enabled: true,
@@ -154,19 +139,6 @@ function defaultEntity(type) {
       credential_scheme: "Bearer",
       timeout_seconds: 30,
     },
-    skill_sources: {
-      name: "skills",
-      enabled: true,
-      path: "./skills",
-      order: 0,
-    },
-    plugins: {
-      kind: "agent_skills",
-      name: "agent_skills",
-      enabled: true,
-      skill_source_refs: [],
-      strict: false,
-    },
     hooks: { name: "hook", enabled: true, registration_id: "", config: {} },
     interventions: {
       kind: "human_in_the_loop",
@@ -176,45 +148,21 @@ function defaultEntity(type) {
       mcp_tool_names: [],
       enable_trust: false,
     },
-    sandbox_profiles: {
-      name: "docker_sandbox",
-      enabled: true,
-      provider: "docker",
-      network_enabled: false,
-      cpu_limit: null,
-      memory_limit_mb: null,
-      timeout_seconds: 300,
-      ttl_seconds: 900,
-      config: {},
-    },
-    observability_providers: {
-      name: "langfuse",
-      enabled: true,
-      adapter: "langfuse",
-      host: "",
-      public_key: "",
-      secret_key_ref: null,
-      sample_rate: 1,
-      fail_closed: false,
-      environment: null,
-    },
     remote_agents: {
       name: "remote_agent",
       description: "",
       enabled: true,
       base_url: "",
       credential_secret_ref: null,
-      remote_service_id: null,
-      remote_agent_id: null,
-      protocols: [],
+      auth: { kind: "auto", scopes: [] },
       timeout_seconds: 60,
     },
   };
-  if (type === "plugins" && route.query.kind) {
-    const kind = route.query.kind;
+  if (type === "plugins") {
+    const kind = ["goal_loop", "registered"].includes(route.query.kind)
+      ? route.query.kind
+      : "context_offloader";
     defaults.plugins = { name: kind, enabled: true, kind };
-    if (kind === "agent_skills")
-      Object.assign(defaults.plugins, { skill_source_refs: [], strict: false });
     if (kind === "context_offloader")
       Object.assign(defaults.plugins, {
         database_ref: collection("databases")[0]?.id || null,
@@ -263,15 +211,14 @@ function defaultEntity(type) {
 const existing = creating.value
   ? null
   : collection(effectiveType.value).find((item) => item.id === props.id);
-const draft = ref(
-  existing ? clone(existing) : defaultEntity(effectiveType.value),
-);
+const draft = ref(existing ? clone(existing) : defaultEntity(effectiveType.value));
+const returnTo = computed(() => {
+  if (props.type !== "models") return listPath(props.type);
+  if (effectiveType.value === "model_providers") return modelProviderRoute();
+  return modelProviderRoute(draft.value?.provider_ref || route.query.provider);
+});
 const initial = ref(JSON.stringify(draft.value));
-watch(
-  draft,
-  (value) => setEditorDirty(JSON.stringify(value) !== initial.value),
-  { deep: true },
-);
+watch(draft, (value) => setEditorDirty(JSON.stringify(value) !== initial.value), { deep: true });
 
 const title = computed(() =>
   creating.value
@@ -280,73 +227,63 @@ const title = computed(() =>
 );
 
 async function save() {
-  if (!form.value?.checkValidity()) {
-    form.value?.reportValidity();
-    return;
-  }
-  if (
-    effectiveType.value === "plugins" &&
-    draft.value.kind === "agent_skills" &&
-    !draft.value.skill_source_refs?.length
-  ) {
-    notify("AgentSkills 至少需要选择一个已启用的 Skill 目录", true);
-    return;
-  }
+  if (state.saving || !(await validateFields(form.value))) return;
   try {
     let result;
     if (effectiveType.value === "tools") {
       result = await saveTool(props.id, {
         enabled: draft.value.enabled,
         display_name: draft.value.display_name,
-        description: draft.value.description_overridden
-          ? draft.value.description
-          : "",
-        requires_sandbox: draft.value.requires_sandbox,
+        description: draft.value.description_overridden ? draft.value.description : "",
         parameter_descriptions: draft.value.parameter_descriptions,
       });
     } else {
+      const credential =
+        (effectiveType.value !== "remote_agents" || draft.value.auth.kind !== "none") &&
+        ["model_providers", "mcp_servers", "remote_agents"].includes(effectiveType.value)
+          ? secret.value
+          : null;
       result = await saveEntity(
         effectiveType.value,
         draft.value,
         creating.value ? null : props.id,
+        credential,
       );
-      if (
-        secret.value &&
-        [
-          "model_providers",
-          "mcp_servers",
-          "remote_agents",
-          "observability_providers",
-        ].includes(effectiveType.value)
-      )
-        await saveSecret(effectiveType.value, result.id, secret.value);
     }
-    setEditorDirty(false);
-    if (creating.value) {
-      const query =
-        effectiveType.value === "model_providers"
-          ? { entity: "model_providers" }
-          : {};
-      await router.replace({ path: editorPath(props.type, result.id), query });
-    } else {
-      const fresh = collection(effectiveType.value).find(
-        (item) => item.id === props.id,
-      );
-      if (fresh) {
-        draft.value = clone(fresh);
-        initial.value = JSON.stringify(draft.value);
-      }
+    if (!result) return;
+    secret.value = "";
+    await showSavedEntity(result);
+  } catch (error) {
+    // A credential failure must not cause the next attempt to create a duplicate resource.
+    if (error.savedEntity && creating.value) await showSavedEntity(error.savedEntity);
+  }
+}
+
+async function showSavedEntity(result) {
+  setEditorDirty(false);
+  if (creating.value) {
+    await router.replace(
+      effectiveType.value === "model_providers"
+        ? modelProviderRoute(result.id)
+        : editorPath(props.type, result.id),
+    );
+  } else {
+    const fresh = collection(effectiveType.value).find((item) => item.id === props.id);
+    if (fresh) {
+      draft.value = clone(fresh);
+      initial.value = JSON.stringify(draft.value);
     }
-  } catch {
-    // Store operations already provide the user-facing error notification.
   }
 }
 
 async function remove() {
-  const ok = await confirmAction(
-    `删除“${draft.value.display_name || draft.value.name}”并解除所有相关挂载。持久化会话和记忆不会自动清理。`,
-    { title: "永久删除配置？", confirmText: "删除", danger: true },
-  );
+  const name = draft.value.display_name || draft.value.name;
+  const retained = effectiveType.value === "agents" ? "会话快照和长期记忆将保留。" : "";
+  const ok = await confirmAction(`删除「${name}」并解除相关挂载。${retained}`, {
+    title: "永久删除配置？",
+    confirmText: "删除",
+    danger: true,
+  });
   if (!ok) return;
   try {
     await deleteEntity(effectiveType.value, props.id);
@@ -357,15 +294,9 @@ async function remove() {
   }
 }
 
-async function showReferences() {
-  referenceData.value = await references(props.id);
-}
-
 async function showTopology() {
   try {
-    topologyData.value = await api(
-      `/admin/agents/${encodeURIComponent(props.id)}/remote-topology`,
-    );
+    topologyData.value = await api(`/admin/agents/${encodeURIComponent(props.id)}/remote-topology`);
   } catch (error) {
     notify(error.message, true);
   }
@@ -378,12 +309,8 @@ onBeforeUnmount(() => setEditorDirty(false));
   <div class="route-view">
     <div v-if="draft" class="entity-editor-page">
       <header class="editor-heading">
-        <button
-          type="button"
-          class="back-link"
-          @click="router.push(listPath(type))"
-        >
-          ← 返回列表
+        <button type="button" class="back-link" @click="router.push(returnTo)">
+          ← {{ type === "models" ? "返回模型提供商" : "返回列表" }}
         </button>
         <div class="editor-title-row">
           <div>
@@ -404,12 +331,7 @@ onBeforeUnmount(() => setEditorDirty(false));
               @click="showTopology"
               >查看拓扑</UiButton
             >
-            <UiButton
-              v-if="!creating"
-              variant="secondary"
-              @click="showReferences"
-              >查看引用</UiButton
-            >
+            <ResourceReferences v-if="!creating" :key="id" :entity-id="id" />
             <UiButton
               v-if="!creating && effectiveType !== 'tools'"
               variant="danger"
@@ -417,30 +339,28 @@ onBeforeUnmount(() => setEditorDirty(false));
               @click="remove"
               >删除</UiButton
             >
-            <UiButton variant="primary" :busy="state.saving" @click="save"
-              >保存</UiButton
-            >
+            <UiButton variant="primary" :busy="state.saving" @click="save">保存</UiButton>
           </div>
         </div>
       </header>
-      <form ref="form" @submit.prevent="save">
-        <AgentConfigEditor v-if="effectiveType === 'agents'" :draft="draft" />
+      <form ref="form" novalidate @submit.prevent="save">
+        <AgentConfigEditor v-if="effectiveType === 'agents'" v-model:draft="draft" />
         <OrchestrationConfigEditor
           v-else-if="effectiveType === 'orchestrations'"
-          :draft="draft"
+          v-model:draft="draft"
           :creating="creating"
         />
         <EndpointConfigEditor
           v-else-if="effectiveType === 'endpoints'"
-          :draft="draft"
+          v-model:draft="draft"
           :creating="creating"
           :entity-id="id"
         />
         <ResourceConfigEditor
           v-else
+          v-model:draft="draft"
           v-model:secret="secret"
           :type="effectiveType"
-          :draft="draft"
           :creating="creating"
           :entity-id="id"
         />
@@ -448,87 +368,19 @@ onBeforeUnmount(() => setEditorDirty(false));
     </div>
     <div v-else class="empty-state large">
       <strong>配置不存在</strong
-      ><UiButton variant="secondary" @click="router.push(listPath(type))"
-        >返回列表</UiButton
-      >
+      ><UiButton variant="secondary" @click="router.push(listPath(type))">返回列表</UiButton>
     </div>
 
-    <ModalFrame
-      v-if="referenceData"
-      title="资源引用"
-      @dismiss="referenceData = null"
-    >
-      <div v-if="referenceData.total" class="reference-groups">
-        <section v-for="group in referenceData.groups" :key="group.module">
-          <h3>{{ group.label }}</h3>
-          <button
-            v-for="item in group.items"
-            :key="item.owner_id + item.usage"
-            type="button"
-            @click="
-              referenceData = null;
-              router.push(item.href);
-            "
-          >
-            <span
-              ><strong>{{ item.owner_name }}</strong
-              ><small>{{ item.usage }}</small></span
-            ><span>前往 →</span>
-          </button>
-        </section>
-      </div>
-      <p v-else class="empty-state">当前没有其他配置引用此项。</p>
-    </ModalFrame>
-
-    <ModalFrame
-      v-if="topologyData"
-      title="远程 Agent 调用拓扑"
-      description="从当前 Agent 出发，递归检查已挂载的 MeldFabric Remote 调用链。"
-      @dismiss="topologyData = null"
-    >
-      <div class="topology-summary">
-        <span
-          ><strong>{{ topologyData.nodes.length }}</strong
-          >节点</span
-        >
-        <span
-          ><strong>{{ topologyData.edges.length }}</strong
-          >连接</span
-        >
-        <span
-          ><strong>{{ topologyData.cycles.length }}</strong
-          >回环</span
-        >
-        <span
-          ><strong>{{ topologyData.unreachable.length }}</strong
-          >不可达</span
-        >
-      </div>
-      <div v-if="topologyData.edges.length" class="topology-list">
-        <article
-          v-for="edge in topologyData.edges"
-          :key="`${edge.source}:${edge.target}`"
-        >
-          <code>{{ edge.source }}</code
-          ><span>→</span><code>{{ edge.target }}</code>
+    <ModalFrame v-if="topologyData" title="远程 Agent 调用拓扑" @dismiss="topologyData = null">
+      <div v-if="topologyData.bindings.length" class="topology-list">
+        <article v-for="binding in topologyData.bindings" :key="binding.id">
+          <span>{{ topologyData.agent.name }}</span>
+          <span aria-hidden="true">→</span>
+          <span>{{ binding.name }}</span>
+          <small v-if="!binding.enabled">已禁用</small>
         </article>
       </div>
       <p v-else class="empty-copy">当前 Agent 没有远程挂载。</p>
-      <div v-if="topologyData.cycles.length" class="topology-warning">
-        <strong>发现调用回环</strong>
-        <p v-for="cycle in topologyData.cycles" :key="cycle.join(':')">
-          {{ cycle.join(" → ") }}
-        </p>
-      </div>
-      <div v-if="topologyData.unreachable.length" class="topology-warning">
-        <strong>无法完成检查</strong>
-        <p
-          v-for="item in topologyData.unreachable"
-          :key="item.remote_agent_ref"
-        >
-          {{ item.remote_agent_ref }}：{{ item.message }}
-        </p>
-      </div>
     </ModalFrame>
   </div>
 </template>

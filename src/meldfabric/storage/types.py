@@ -21,7 +21,6 @@ class StoredRemoteInteraction:
     parent_thread_id: str
     remote_thread_id: str
     remote_run_id: str
-    remote_context: dict[str, Any]
     stages: list[dict[str, Any]]
     status: str
 
@@ -41,6 +40,7 @@ class StoredAgentRun:
     owner_instance_id: str | None = None
     fencing_token: int | None = None
     terminal_reason: str | None = None
+    parent_run_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

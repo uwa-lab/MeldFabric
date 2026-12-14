@@ -161,12 +161,7 @@
   min-height: 220px;
   display: grid;
   place-content: center;
-  gap: 5px;
   text-align: center;
-}
-.reconciliation-empty span {
-  color: var(--muted);
-  font-size: var(--font-12);
 }
 @media (max-width: 640px) {
   .reconciliation-item > header {

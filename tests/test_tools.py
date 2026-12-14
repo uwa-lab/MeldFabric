@@ -5,12 +5,12 @@ from typing import Annotated, Any, Literal
 import pytest
 from pydantic import BaseModel, Field
 
-from meldfabric import AgentKit, register
+from meldfabric import register
 from meldfabric.config.models import ToolBinding
 from meldfabric.errors import ToolRegistrationError, ToolResultError
 from meldfabric.tools import build_strands_tool, get_registered_tools
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 class UnsupportedReturn:
@@ -140,13 +140,13 @@ def test_tool_compiles_annotated_field_metadata_and_nested_models() -> None:
 
 
 def test_executed_decorators_are_visible_without_config_changes(tmp_path) -> None:
-    first = AgentKit(state_dir=tmp_path / "first")
+    first = prepare_test_kit(state_dir=tmp_path / "first")
 
     @register.tool(id="tool_registered_after_first_workspace")
     def late_tool(value: str) -> str:
         return value
 
-    second = AgentKit(state_dir=tmp_path / "second")
+    second = prepare_test_kit(state_dir=tmp_path / "second")
 
     assert "tool_registered_after_first_workspace" in {item["id"] for item in first.tool_catalog()}
     assert "tool_registered_after_first_workspace" in {item["id"] for item in second.tool_catalog()}
@@ -166,7 +166,7 @@ async def test_decorated_tool_gets_one_config_resource_and_can_be_executed(tmp_p
             else "tool completed"
         )
     )
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(kit, model, include_orchestrations=False)
     agent = kit.config.agents[0].model_copy(
         update={"tool_bindings": [ToolBinding(tool_ref="tool_auto_echo")]}

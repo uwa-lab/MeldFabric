@@ -2,15 +2,17 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api, post } from "../api.js";
-import { load, logout, notify, state } from "../store.js";
+import { logout, notify, refreshAfterMutation, state } from "../store.js";
 import { confirmAction } from "../dialogs.js";
+import { validateFields } from "../formValidation.js";
 import StructuredSettings from "../components/StructuredSettings.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import SelectControl from "../components/SelectControl.vue";
 import SettingRow from "../components/SettingRow.vue";
-import ToggleSwitch from "../components/ToggleSwitch.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 import ConfigurationModes from "../components/ConfigurationModes.vue";
+import Icon from "../components/Icon.vue";
+import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const snapshots = ref([]);
 const label = ref("");
@@ -20,8 +22,13 @@ const keyBusy = ref(false);
 const newAdminKey = ref("");
 const confirmAdminKey = ref("");
 const savingSystem = ref(false);
-const suspendBusy = ref(false);
-const runtimeAccessEnabled = ref(true);
+const systemForm = ref();
+const closingManagement = ref(false);
+const startupForm = ref();
+const startupSettings = ref(null);
+const startupDraft = ref({});
+const startupBusy = ref(false);
+const startupNeedsReload = ref(false);
 const backupOpen = ref(false);
 const backupBusy = ref(false);
 const backupResult = ref(null);
@@ -31,7 +38,29 @@ const router = useRouter();
 
 const systemDraft = reactive({
   workspace: clone(state.config.workspace),
-  runtime: clone(state.config.runtime),
+});
+const startupPath = "/admin/system/startup-settings";
+const startupFields = [
+  { key: "host", label: "HOST", type: "text" },
+  { key: "port", label: "PORT", type: "number", max: 65535 },
+  { key: "workers", label: "WORKERS", type: "number" },
+  { key: "management_path", label: "ADMIN PATH", type: "text" },
+];
+const lockedFields = computed(() => new Set(startupSettings.value?.locked_fields));
+const startupPatch = computed(() =>
+  Object.fromEntries(
+    Object.entries(startupDraft.value).filter(
+      ([key, value]) =>
+        !lockedFields.value.has(key) && value !== startupSettings.value?.values[key],
+    ),
+  ),
+);
+const startupDescription = computed(() => {
+  if (!startupSettings.value)
+    return startupNeedsReload.value ? "暂时无法读取启动设置，请重试。" : "正在读取启动设置…";
+  return startupSettings.value.restart_required
+    ? "启动设置待重启生效；后台关闭后，重启可恢复访问。"
+    : "启动设置重启后生效；后台关闭后，重启可恢复访问。";
 });
 const backup = reactive({
   engine: "sqlite",
@@ -52,25 +81,71 @@ async function loadSnapshots() {
 }
 
 async function saveSystem() {
+  if (savingSystem.value || !(await validateFields(systemForm.value))) return;
   savingSystem.value = true;
   try {
-    await api("/admin/config", {
+    const result = await api("/admin/config", {
       method: "PATCH",
       body: JSON.stringify({
         patch: {
           workspace: clone(systemDraft.workspace),
-          runtime: clone(systemDraft.runtime),
         },
         expected_generation: state.config.config_generation,
         expected_catalog_digest: state.features.code_catalog_digest,
       }),
     });
-    await load();
-    notify("系统设置已保存");
+    state.config.config_generation = result.config_generation;
+    await refreshAfterMutation("系统设置已保存");
   } catch (error) {
     notify(error.message, true);
   } finally {
     savingSystem.value = false;
+  }
+}
+
+function showStartupSettings(settings) {
+  startupSettings.value = settings;
+  startupDraft.value = { ...settings.values };
+  startupNeedsReload.value = false;
+}
+
+async function loadStartupSettings() {
+  startupBusy.value = true;
+  try {
+    showStartupSettings(await api(startupPath));
+  } catch (error) {
+    startupNeedsReload.value = true;
+    notify(error.message, true);
+  } finally {
+    startupBusy.value = false;
+  }
+}
+
+async function saveStartupSettings() {
+  if (
+    startupBusy.value ||
+    startupNeedsReload.value ||
+    !Object.keys(startupPatch.value).length ||
+    !(await validateFields(startupForm.value))
+  )
+    return;
+  startupBusy.value = true;
+  try {
+    showStartupSettings(
+      await api(startupPath, {
+        method: "PATCH",
+        body: JSON.stringify({
+          patch: startupPatch.value,
+          expected_revision: startupSettings.value.revision,
+        }),
+      }),
+    );
+    notify("HTTP 启动设置已保存");
+  } catch (error) {
+    startupNeedsReload.value = error.status === 409;
+    notify(error.message, true);
+  } finally {
+    startupBusy.value = false;
   }
 }
 
@@ -141,12 +216,13 @@ function openBackup() {
   backupOpen.value = true;
 }
 
-async function runBackup() {
+async function runBackup(event) {
+  if (backupBusy.value || !(await validateFields(event.currentTarget))) return;
   backupBusy.value = true;
   try {
     backupResult.value = await post("/admin/system/backups", backup);
     backup.admin_key = "";
-    notify("完整控制数据库备份已验证");
+    notify("系统库备份已验证");
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -160,7 +236,8 @@ function openKeyEditor() {
   keyOpen.value = true;
 }
 
-async function updateAdminKey() {
+async function updateAdminKey(event) {
+  if (keyBusy.value || !(await validateFields(event.currentTarget))) return;
   if (newAdminKey.value.length < 16) {
     notify("管理员 Key 至少需要 16 个字符", true);
     return;
@@ -188,157 +265,216 @@ async function updateAdminKey() {
   }
 }
 
-async function suspendRuntime(enabled) {
-  if (enabled || suspendBusy.value) return;
+async function disableManagement() {
+  if (closingManagement.value) return;
   const confirmed = await confirmAction(
-    "关闭后，本次运行期间将无法继续访问管理后台和业务接口。只有重启服务进程才能恢复访问。健康探针不会被关闭。",
+    "本次运行的管理入口将关闭。下次启动时按 management_enabled 参数重新设置。",
     {
-      title: "临时关闭服务？",
-      confirmText: "关闭服务",
+      title: "关闭管理后台？",
+      confirmText: "关闭后台",
       danger: true,
     },
   );
-  if (!confirmed) {
-    runtimeAccessEnabled.value = true;
-    return;
-  }
-  suspendBusy.value = true;
+  if (!confirmed) return;
+  closingManagement.value = true;
   try {
-    await post("/admin/runtime/suspend", { confirm: true });
-    state.runtimeSuspended = true;
+    await post("/admin/runtime/management/disable");
+    state.managementDisabled = true;
   } catch (error) {
-    runtimeAccessEnabled.value = true;
     notify(error.message, true);
   } finally {
-    suspendBusy.value = false;
+    closingManagement.value = false;
   }
 }
 
-onMounted(loadSnapshots);
+const databasePath = "/admin/system/database";
+const databaseTargets = [
+  { key: "system_db", label: "系统库" },
+  { key: "agent_db", label: "Agent 存储库" },
+];
+const databaseSettings = ref(null);
+const databaseBusy = ref("");
+
+async function loadDatabase() {
+  databaseBusy.value = "load";
+  try {
+    databaseSettings.value = await api(databasePath);
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    databaseBusy.value = "";
+  }
+}
+
+async function testDatabaseConnection({ key, label }) {
+  if (databaseBusy.value) return;
+  databaseBusy.value = key;
+  try {
+    const result = await post(`${databasePath}/test`, { target: key });
+    notify(
+      result.reachable ? `${label}连接正常` : `${label}连接失败（${result.error}）`,
+      !result.reachable,
+    );
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    databaseBusy.value = "";
+  }
+}
+
+onMounted(async () => {
+  try {
+    await Promise.all([loadSnapshots(), loadStartupSettings(), loadDatabase()]);
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
 </script>
 
 <template>
   <div class="route-view">
     <div class="page system-page">
       <section class="management-hero">
-        <div>
-          <p class="eyebrow">SYSTEM CONTROL</p>
-          <h1 :title="systemDraft.workspace.name">
-            {{ systemDraft.workspace.name }}
-          </h1>
-          <UiDescription
-            >运行地址等设置重启后生效；快照与安全操作立即生效。</UiDescription
-          >
-        </div>
-        <UiButton variant="primary" :busy="savingSystem" @click="saveSystem"
-          >保存设置</UiButton
-        >
+        <PageHeadingCopy
+          eyebrow="SYSTEM CONTROL"
+          :title="systemDraft.workspace.name"
+          description="管理工作空间、服务启动设置、配置快照与数据库备份。"
+        />
+        <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
       </section>
 
       <div class="system-config-grid">
-        <section class="workspace-card">
+        <form ref="systemForm" class="workspace-card" novalidate @submit.prevent="saveSystem">
           <header>
             <div>
               <h2>工作空间</h2>
-              <UiDescription
-                >在后台、发现信息与 Prompt 中识别当前服务。</UiDescription
-              >
             </div>
           </header>
           <div class="workspace-fields">
-            <TechnicalId
-              label="Workspace ID"
-              :value="systemDraft.workspace.id"
-            />
+            <TechnicalId label="Workspace ID" :value="systemDraft.workspace.id" />
             <label
-              >工作空间名称<input
-                v-model="systemDraft.workspace.name"
-                class="field"
-                required
+              ><span>工作空间名称<RequiredMark /></span
+              ><input v-model="systemDraft.workspace.name" class="field" required
             /></label>
             <label
-              >时区<input
-                v-model="systemDraft.workspace.timezone"
-                class="field"
-                required
+              >时区<input v-model="systemDraft.workspace.timezone" class="field" required
             /></label>
           </div>
-        </section>
+        </form>
 
-        <section class="runtime-console">
+        <form
+          ref="startupForm"
+          class="runtime-console"
+          novalidate
+          @submit.prevent="saveStartupSettings"
+        >
           <header>
             <div>
-              <span class="console-dot" /><span class="console-dot" /><span
-                class="console-dot"
-              />
+              <span class="console-dot" /><span class="console-dot" /><span class="console-dot" />
             </div>
-            <small>service.runtime</small>
+            <small>HTTP 启动设置</small>
           </header>
-          <div class="console-grid">
-            <label
-              ><span>HOST</span
-              ><input
-                v-model="systemDraft.runtime.host"
-                class="console-input"
-                required
-            /></label>
-            <label
-              ><span>PORT</span
-              ><input
-                v-model.number="systemDraft.runtime.port"
-                class="console-input"
-                type="number"
-                min="1"
-                max="65535"
-            /></label>
-            <label
-              ><span>WORKERS</span
-              ><input
-                v-model.number="systemDraft.runtime.workers"
-                class="console-input"
-                type="number"
-                min="1"
-            /></label>
-            <label
-              ><span>ADMIN PATH</span
-              ><input
-                v-model="systemDraft.runtime.management.path"
-                class="console-input"
-                required
-            /></label>
+          <div v-if="startupSettings" class="console-grid">
+            <label v-for="field in startupFields" :key="field.key">
+              <span class="console-label">{{ field.label }}</span>
+              <span class="console-field" :class="{ locked: lockedFields.has(field.key) }">
+                <input
+                  v-model="startupDraft[field.key]"
+                  class="console-input"
+                  :aria-label="field.label"
+                  :aria-description="
+                    lockedFields.has(field.key) ? '由启动代码指定，无法在后台修改' : undefined
+                  "
+                  :title="lockedFields.has(field.key) ? '由启动代码指定' : undefined"
+                  :type="field.type"
+                  :min="field.type === 'number' ? 1 : undefined"
+                  :max="field.max"
+                  :readonly="lockedFields.has(field.key)"
+                  :disabled="startupBusy"
+                  required
+                />
+                <Icon v-if="lockedFields.has(field.key)" name="lock" />
+              </span>
+            </label>
           </div>
-          <footer>
-            <div>
-              <strong>运行时访问</strong>
-              <small>临时关闭管理后台与业务接口，重启服务后自动恢复</small>
+          <footer class="subsection-heading">
+            <div class="heading-copy">
+              <strong>管理后台</strong>
+              <UiDescription role="status">{{ startupDescription }}</UiDescription>
             </div>
-            <ToggleSwitch
-              v-model="runtimeAccessEnabled"
-              label="正在运行"
-              :disabled="suspendBusy"
-              aria-label="运行时访问"
-              @update:model-value="suspendRuntime"
-            />
+            <div class="button-row console-actions">
+              <UiButton v-if="startupNeedsReload" :busy="startupBusy" @click="loadStartupSettings">
+                重新读取
+              </UiButton>
+              <UiButton
+                v-else
+                type="submit"
+                :busy="startupBusy"
+                :disabled="!startupSettings || !Object.keys(startupPatch).length"
+              >
+                保存配置
+              </UiButton>
+              <UiButton variant="danger" :busy="closingManagement" @click="disableManagement">
+                关闭后台
+              </UiButton>
+            </div>
           </footer>
-          <p>监听地址、端口与 Worker 数量在进程重启后生效。</p>
-        </section>
+        </form>
       </div>
+
+      <section id="database" class="workspace-card">
+        <header>
+          <div>
+            <h2>数据库</h2>
+            <UiDescription>连接由部署配置指定，修改后重启生效。</UiDescription>
+          </div>
+        </header>
+        <div v-if="databaseSettings" class="workspace-fields">
+          <div class="settings-group">
+            <SettingRow
+              v-if="databaseSettings.service"
+              :title="databaseSettings.service.engine === 'sqlite' ? '状态目录' : '数据库服务'"
+            >
+              <code>{{ databaseSettings.service.address }}</code>
+            </SettingRow>
+            <SettingRow
+              v-for="target in databaseTargets"
+              :key="target.key"
+              :title="target.label"
+              :description="databaseSettings[target.key].address"
+            >
+              <code>{{ databaseSettings[target.key].name }}</code>
+            </SettingRow>
+          </div>
+          <div class="action-strip">
+            <UiButton
+              v-for="target in databaseTargets"
+              :key="target.key"
+              type="button"
+              variant="secondary"
+              :busy="databaseBusy === target.key"
+              :disabled="Boolean(databaseBusy)"
+              @click="testDatabaseConnection(target)"
+              >测试{{ target.label }}连接</UiButton
+            >
+          </div>
+        </div>
+        <UiButton v-else variant="secondary" :busy="databaseBusy === 'load'" @click="loadDatabase"
+          >读取数据库设置</UiButton
+        >
+      </section>
 
       <section class="snapshot-workbench">
         <header>
           <div>
             <p class="eyebrow">CONFIG HISTORY</p>
             <h2>配置快照</h2>
-            <UiDescription
-              >每次保存都会保留修订记录；只有主动创建快照才会增加快照版本号。</UiDescription
-            >
+            <UiDescription>创建快照时分配版本号，保存配置时版本号不变。</UiDescription>
           </div>
           <div class="snapshot-composer">
             <input v-model="label" class="field" placeholder="快照名称" />
             <input v-model="note" class="field" placeholder="备注（可选）" />
-            <UiButton variant="secondary" @click="createSnapshot"
-              >创建快照</UiButton
-            >
+            <UiButton variant="secondary" @click="createSnapshot">创建快照</UiButton>
           </div>
         </header>
         <div v-if="snapshots.length" class="snapshot-timeline">
@@ -352,11 +488,8 @@ onMounted(loadSnapshots);
             </div>
             <time>{{ new Date(item.created_at).toLocaleString() }}</time>
             <div class="button-row">
-              <UiButton variant="secondary" @click="restore(item)"
-                >恢复</UiButton
-              ><UiButton variant="danger" @click="removeSnapshot(item)"
-                >删除</UiButton
-              >
+              <UiButton variant="secondary" @click="restore(item)">恢复</UiButton
+              ><UiButton variant="danger" @click="removeSnapshot(item)">删除</UiButton>
             </div>
           </article>
         </div>
@@ -366,19 +499,14 @@ onMounted(loadSnapshots);
       <section class="system-actions">
         <article class="backup-action">
           <div>
-            <h3>控制数据库备份</h3>
-            <UiDescription
-              >把配置历史、快照和密文完整复制到一次性提供的目标数据库。</UiDescription
-            >
+            <h3>系统库备份</h3>
+            <UiDescription>将配置历史、快照和加密凭据复制到另一个数据库。</UiDescription>
           </div>
           <UiButton variant="secondary" @click="openBackup">创建备份</UiButton>
         </article>
         <article class="key-action">
           <div>
             <h3>管理员 Key</h3>
-            <UiDescription
-              >设置新的管理员 Key；保存后当前登录会立即退出。</UiDescription
-            >
           </div>
           <UiButton variant="danger" @click="openKeyEditor">修改 Key</UiButton>
         </article>
@@ -387,19 +515,14 @@ onMounted(loadSnapshots);
 
     <ModalFrame
       v-if="backupOpen"
-      title="备份控制数据库"
-      description="连接仅用于本次操作，不写入配置、日志或运行内存池。"
+      title="备份系统库"
+      description="使用另一个数据库保存备份。连接信息仅用于本次操作。"
       @dismiss="backupOpen = false"
     >
-      <form class="backup-form" @submit.prevent="runBackup">
-        <ConfigurationModes
-          v-model="backupConfigurationMode"
-          advanced-label="连接选项"
-        >
+      <form class="backup-form" novalidate @submit.prevent="runBackup">
+        <ConfigurationModes v-model="backupConfigurationMode" advanced-label="连接选项">
           <template #basic>
-            <SettingRow
-              title="数据库类型"
-              description="目标数据库必须与当前控制库不同。"
+            <SettingRow title="数据库类型"
               ><SelectControl
                 v-model="backup.engine"
                 :options="[
@@ -408,9 +531,7 @@ onMounted(loadSnapshots);
                   { value: 'mysql', label: 'MySQL' },
                 ]"
             /></SettingRow>
-            <SettingRow
-              title="连接 URL"
-              description="可包含用户名与密码，提交后不会持久化。"
+            <SettingRow title="连接 URL" required
               ><input
                 v-model="backup.url"
                 class="field control-wide"
@@ -428,9 +549,7 @@ onMounted(loadSnapshots);
             />
           </template>
         </ConfigurationModes>
-        <SettingRow
-          title="管理员 Key"
-          description="备份属于高风险操作，需要现场二次验证。"
+        <SettingRow title="管理员 Key" required
           ><input
             v-model="backup.admin_key"
             class="field control-wide"
@@ -438,9 +557,7 @@ onMounted(loadSnapshots);
             autocomplete="current-password"
             required
         /></SettingRow>
-        <SettingRow
-          title="覆盖同一工作空间"
-          description="允许覆盖目标库中属于本工作空间的旧备份。"
+        <SettingRow title="覆盖此工作空间的已有备份"
           ><ToggleSwitch v-model="backup.overwrite"
         /></SettingRow>
         <div v-if="backupResult" class="operation-result">
@@ -451,11 +568,8 @@ onMounted(loadSnapshots);
           </dl>
         </div>
         <div class="dialog-actions">
-          <UiButton variant="secondary" @click="backupOpen = false"
-            >关闭</UiButton
-          ><UiButton variant="primary" type="submit" :busy="backupBusy"
-            >开始备份</UiButton
-          >
+          <UiButton variant="secondary" @click="backupOpen = false">关闭</UiButton
+          ><UiButton variant="primary" type="submit" :busy="backupBusy">开始备份</UiButton>
         </div>
       </form>
     </ModalFrame>
@@ -466,9 +580,9 @@ onMounted(loadSnapshots);
       description="保存后旧 Key 立即失效，当前工作台会退出登录。"
       @dismiss="keyOpen = false"
     >
-      <form class="admin-key-form" @submit.prevent="updateAdminKey">
+      <form class="admin-key-form" novalidate @submit.prevent="updateAdminKey">
         <label
-          >新的管理员 Key
+          ><span>新的管理员 Key<RequiredMark /></span>
           <input
             v-model="newAdminKey"
             class="field"
@@ -477,10 +591,10 @@ onMounted(loadSnapshots);
             autocomplete="new-password"
             required
           />
-          <small>至少 16 个字符。建议使用密码管理器生成并保存。</small>
+          <small>至少 16 个字符</small>
         </label>
         <label
-          >再次输入
+          ><span>再次输入<RequiredMark /></span>
           <input
             v-model="confirmAdminKey"
             class="field"
@@ -492,9 +606,7 @@ onMounted(loadSnapshots);
         </label>
         <div class="dialog-actions">
           <UiButton variant="secondary" @click="keyOpen = false">取消</UiButton>
-          <UiButton variant="danger" type="submit" :busy="keyBusy"
-            >保存并退出</UiButton
-          >
+          <UiButton variant="danger" type="submit" :busy="keyBusy">保存并退出</UiButton>
         </div>
       </form>
     </ModalFrame>

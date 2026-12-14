@@ -7,9 +7,16 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, model_validator
 
-from meldfabric.config.models import ModelProvider, ModelResource
+from meldfabric.config.models import (
+    Identifier,
+    ModelCapabilities,
+    ModelCategory,
+    ModelProvider,
+    ModelResource,
+    RemoteAgentAuth,
+)
 from meldfabric.config.structured import validate_database_options
-from meldfabric.errors import ConfigurationError
+from meldfabric.errors import ConfigurationError, format_error_message
 
 CatalogDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -25,6 +32,11 @@ class ConfigApplyRequest(BaseModel):
     expected_catalog_digest: CatalogDigest
 
 
+class HTTPStartupPatchRequest(BaseModel):
+    patch: dict[str, Any]
+    expected_revision: int = Field(ge=1)
+
+
 class RuntimeSuspendRequest(BaseModel):
     confirm: bool = False
 
@@ -35,11 +47,22 @@ class EntityMutationRequest(BaseModel):
     expected_catalog_digest: CatalogDigest
 
 
+class SystemDatabaseTestRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    target: Literal["system_db", "agent_db"]
+
+
+class AgentDatabaseTestRequest(BaseModel):
+    field: Literal["session_manager", "memory_manager"]
+    agent_id: Identifier | None = None
+    database_url: SecretStr | None = None
+
+
 class ToolOverrideRequest(BaseModel):
     enabled: bool | None = None
     display_name: str | None = None
     description: str | None = None
-    requires_sandbox: bool | None = None
     parameter_descriptions: dict[str, str] | None = None
     expected_generation: int | None = None
     expected_catalog_digest: CatalogDigest
@@ -70,11 +93,26 @@ class ModelPreviewRequest(ProviderPreviewRequest):
     model: ModelResource
 
 
+class ModelImportItem(BaseModel):
+    model_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
+    ]
+    category: ModelCategory
+    capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
+
+
+class ModelImportRequest(BaseModel):
+    models: list[ModelImportItem] = Field(min_length=1)
+    expected_generation: int = Field(ge=1)
+    expected_catalog_digest: CatalogDigest
+
+
 class RemoteDiscoveryRequest(BaseModel):
     base_url: str = Field(min_length=1)
-    access_key: SecretStr
+    credential: SecretStr | None = None
+    auth: RemoteAgentAuth = Field(default_factory=RemoteAgentAuth)
+    resource_id: str | None = None
     timeout_seconds: float = Field(default=60, gt=0)
-    protocol: Literal["auto", "meldfabric_remote", "a2a"] = "auto"
 
 
 class InvokeRequest(BaseModel):
@@ -138,7 +176,7 @@ class BackupRequest(BaseModel):
         try:
             options = validate_database_options(self.options, engine=self.engine)
         except ConfigurationError as exc:
-            raise ValueError(exc.message) from exc
+            raise ValueError(format_error_message(exc.message, exc.details)) from exc
         object.__setattr__(self, "options", options)
         return self
 

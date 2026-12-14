@@ -1,10 +1,9 @@
-"""Skill discovery and overlay management."""
+"""Skill discovery and loading."""
 
 from meldfabric.skills.manager import (
     DiscoveredSkill,
-    SkillCatalog,
     SkillManager,
     SkillSourceScan,
 )
 
-__all__ = ["DiscoveredSkill", "SkillCatalog", "SkillManager", "SkillSourceScan"]
+__all__ = ["DiscoveredSkill", "SkillManager", "SkillSourceScan"]

@@ -7,16 +7,19 @@ import {
   dirty,
   load,
   logout,
+  notify,
   applyLatestConfig,
   dismissNotification,
 } from "./store.js";
 import { confirmAction, confirmation } from "./dialogs.js";
 import { titles } from "./domain/metadata.js";
+import BrandMark from "./components/BrandMark.vue";
 import Icon from "./components/Icon.vue";
 import MotionPresence from "./components/MotionPresence.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import ToastStack from "./components/ToastStack.vue";
 import ReconciliationDialog from "./components/ReconciliationDialog.vue";
+import DraftRecovery from "./components/DraftRecovery.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -25,12 +28,10 @@ const loginError = ref("");
 const authenticating = ref(false);
 const starting = ref(true);
 const mobileMenu = ref(false);
-const mainContent = ref(null);
+const mainScroll = ref(null);
 const reconciliationOpen = ref(false);
 const reconciliationCount = computed(
-  () =>
-    (state.reconciliation?.active?.total || 0) +
-    (state.reconciliation?.latest?.total || 0),
+  () => (state.reconciliation?.active?.total || 0) + (state.reconciliation?.latest?.total || 0),
 );
 
 const groups = [
@@ -64,13 +65,14 @@ const groups = [
 const section = computed(() => route.path.split("/")[1] || "welcome");
 const pageTitle = computed(() => titles[section.value] || "MeldFabric");
 const viewKey = computed(() => route.matched[0]?.name || route.name);
+const contentLayout = computed(() => route.meta.contentLayout || "document");
 
 watch(
   () => route.fullPath,
   async () => {
     mobileMenu.value = false;
     await nextTick();
-    mainContent.value?.scrollTo({ top: 0, behavior: "instant" });
+    mainScroll.value?.scrollTo({ top: 0, behavior: "instant" });
   },
 );
 
@@ -84,24 +86,23 @@ async function login() {
     key.value = "";
   } catch (error) {
     credentials.set("");
-    loginError.value = error.status === 401 ? "管理员 Key 无效" : error.message;
+    loginError.value = error.message;
   } finally {
     authenticating.value = false;
   }
 }
 
 async function reload() {
-  if (dirty.value && !(await confirmAction("放弃当前页面尚未保存的修改？")))
-    return;
-  await load();
+  if (dirty.value && !(await confirmAction("放弃当前页面尚未保存的修改？"))) return;
+  try {
+    await load();
+  } catch (error) {
+    notify(error.message, true);
+  }
 }
 
 async function exit() {
-  if (
-    dirty.value &&
-    !(await confirmAction("放弃当前页面尚未保存的修改并退出？"))
-  )
-    return;
+  if (dirty.value && !(await confirmAction("放弃当前页面尚未保存的修改并退出？"))) return;
   logout();
   router.replace("/");
 }
@@ -114,20 +115,24 @@ function beforeUnload(event) {
 }
 
 function unauthorized() {
-  if (!state.config) return;
+  if (!state.config && !state.configStatus?.draft_error) return;
   logout();
   loginError.value = "管理员 Key 已失效，请重新登录。";
+}
+
+function managementDisabled() {
+  state.managementDisabled = true;
 }
 
 onMounted(async () => {
   window.addEventListener("beforeunload", beforeUnload);
   window.addEventListener("meldfabric:unauthorized", unauthorized);
+  window.addEventListener("meldfabric:management-disabled", managementDisabled);
   try {
     if (credentials.get()) await load();
   } catch (error) {
     credentials.set("");
-    loginError.value =
-      error.status === 401 ? "请重新输入管理员 Key" : error.message;
+    loginError.value = error.message;
   } finally {
     starting.value = false;
   }
@@ -136,41 +141,37 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("beforeunload", beforeUnload);
   window.removeEventListener("meldfabric:unauthorized", unauthorized);
+  window.removeEventListener("meldfabric:management-disabled", managementDisabled);
 });
 </script>
 
 <template>
-  <section
-    v-if="starting && credentials.get()"
-    class="session-loading"
-    role="status"
-  >
-    <div class="brand-mark">MF</div>
+  <section v-if="starting && credentials.get()" class="session-loading" role="status">
+    <BrandMark />
     <p>正在打开工作空间…</p>
   </section>
 
   <section
-    v-else-if="state.runtimeSuspended"
+    v-else-if="state.managementDisabled"
     class="session-loading runtime-suspended-screen"
     role="status"
   >
-    <div class="brand-mark large">MF</div>
+    <BrandMark large />
     <div>
-      <h1>服务已临时关闭</h1>
-      <UiDescription
-        >管理后台与业务接口将在服务进程重启后恢复访问。</UiDescription
-      >
+      <h1>管理后台已关闭</h1>
+      <UiDescription>下次启动时按 management_enabled 参数重新设置。</UiDescription>
     </div>
   </section>
 
+  <DraftRecovery v-else-if="state.configStatus?.draft_error" @exit="exit" />
+
   <section v-else-if="!state.config" class="login-screen">
     <form class="login-card" @submit.prevent="login">
-      <div class="brand-mark large">MF</div>
+      <BrandMark large />
       <div class="login-heading">
         <h1>MeldFabric</h1>
-        <UiDescription>使用管理员 Key 进入配置控制台</UiDescription>
       </div>
-      <label for="adminKey">管理员 Key</label>
+      <label for="adminKey">管理员 Key<RequiredMark /></label>
       <input
         id="adminKey"
         v-model="key"
@@ -178,14 +179,10 @@ onUnmounted(() => {
         type="password"
         autocomplete="current-password"
         placeholder="meldfabric_admin_…"
+        pattern=".*\S.*"
         required
       />
-      <UiButton
-        type="submit"
-        variant="primary"
-        class="wide"
-        :busy="authenticating"
-      >
+      <UiButton type="submit" variant="primary" class="wide" :busy="authenticating">
         {{ authenticating ? "正在验证…" : "进入工作台" }}
       </UiButton>
       <p v-if="loginError" class="form-error" role="alert">{{ loginError }}</p>
@@ -195,10 +192,8 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <aside class="sidebar" :class="{ open: mobileMenu }">
       <div class="brand">
-        <div class="brand-mark">MF</div>
-        <div class="brand-copy">
-          <strong>MeldFabric</strong><small>Strands 控制台</small>
-        </div>
+        <BrandMark />
+        <div class="brand-copy"><strong>MeldFabric</strong><small>Strands 控制台</small></div>
       </div>
       <nav class="primary-nav" aria-label="主导航">
         <section v-for="group in groups" :key="group.label" class="nav-group">
@@ -215,9 +210,7 @@ onUnmounted(() => {
         </section>
       </nav>
       <div class="sidebar-footer">
-        <a :href="rootPath + '/docs'" target="_blank" rel="noopener"
-          >API 文档 ↗</a
-        >
+        <a :href="rootPath + '/docs'" target="_blank" rel="noopener">API 文档 ↗</a>
         <button type="button" @click="exit">退出</button>
       </div>
     </aside>
@@ -225,16 +218,10 @@ onUnmounted(() => {
     <main class="main-shell">
       <header class="topbar">
         <div class="topbar-title">
-          <button
-            class="mobile-menu"
-            type="button"
-            @click="mobileMenu = !mobileMenu"
-          >
+          <button class="mobile-menu" type="button" @click="mobileMenu = !mobileMenu">
             <Icon name="menu" />
           </button>
-          <span :title="state.config.workspace.name">{{
-            state.config.workspace.name
-          }}</span>
+          <span :title="state.config.workspace.name">{{ state.config.workspace.name }}</span>
           <span class="breadcrumb-separator">/</span>
           <strong :title="pageTitle">{{ pageTitle }}</strong>
         </div>
@@ -250,10 +237,7 @@ onUnmounted(() => {
             <span v-if="reconciliationCount">{{ reconciliationCount }}</span>
           </button>
           <span v-if="dirty" class="draft-state">未保存</span>
-          <span
-            v-else-if="state.configStatus?.has_unapplied_changes"
-            class="apply-state"
-          >
+          <span v-else-if="state.configStatus?.has_unapplied_changes" class="apply-state">
             有配置更新待应用
           </span>
           <UiButton
@@ -263,17 +247,17 @@ onUnmounted(() => {
             @click="applyLatestConfig"
             >应用配置</UiButton
           >
-          <UiButton variant="ghost" :disabled="state.saving" @click="reload"
-            >刷新</UiButton
-          >
+          <UiButton variant="ghost" :disabled="state.saving" @click="reload">刷新</UiButton>
         </div>
       </header>
-      <div ref="mainContent" class="main-content">
-        <RouterView v-slot="{ Component }">
-          <MotionPresence enter-only>
-            <component :is="Component" :key="viewKey" />
-          </MotionPresence>
-        </RouterView>
+      <div ref="mainScroll" class="main-scroll" :data-layout="contentLayout">
+        <div class="main-content">
+          <RouterView v-slot="{ Component }">
+            <MotionPresence enter-only>
+              <component :is="Component" :key="viewKey" />
+            </MotionPresence>
+          </RouterView>
+        </div>
       </div>
     </main>
   </div>

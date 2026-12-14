@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from sqlalchemy import event
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -78,16 +79,20 @@ class AsyncDatabase:
         bridge_safe: bool = False,
     ) -> None:
         self.connection = connection
+        url: str | URL
         if isinstance(connection, ControlDatabaseSpec):
-            self.url = connection.async_url
-            engine_options = dict(connection.options)
-            is_sqlite = connection.engine == "sqlite"
+            if connection.engine == "sqlite":
+                driver = "sqlite+aiosqlite"
+            elif connection.engine == "postgresql":
+                driver = "postgresql+asyncpg"
+            else:
+                driver = "mysql+asyncmy"
+            url = connection.url.set(drivername=driver)
         else:
             if config_dir is None:
                 raise ValueError("config_dir is required for database resources")
-            self.url = resolve_database_url(connection, config_dir=config_dir)
-            engine_options = dict(connection.options)
-            is_sqlite = connection.engine is DatabaseEngine.SQLITE
+            url = resolve_database_url(connection, config_dir=config_dir)
+        engine_options = dict(connection.options)
         if bridge_safe:
             # Strands' synchronous session callbacks bridge async Storage calls
             # through short-lived event loops in worker threads. A pooled async
@@ -104,11 +109,11 @@ class AsyncDatabase:
                 engine_options.pop(option, None)
             engine_options["poolclass"] = NullPool
         self.engine: AsyncEngine = create_async_engine(
-            self.url,
+            url,
             pool_pre_ping=True,
             **engine_options,
         )
-        if is_sqlite:
+        if connection.engine == DatabaseEngine.SQLITE:
             # Runtime polling reads, run bookkeeping and checkpoints can share one
             # SQLite resource across workers. WAL allows readers during a write.
             @event.listens_for(self.engine.sync_engine, "connect")

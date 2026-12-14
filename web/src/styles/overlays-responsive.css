@@ -9,7 +9,13 @@ dialog {
   background: transparent;
 }
 dialog::backdrop {
+  background: transparent;
+}
+.dialog-shade {
+  position: absolute;
+  inset: 0;
   background: var(--overlay);
+  pointer-events: none;
 }
 .dialog-surface {
   width: min(720px, calc(100vw - 32px));
@@ -20,7 +26,7 @@ dialog::backdrop {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transform: translate(-50%, -50%);
+  translate: -50% -50%;
   border-radius: var(--radius-lg);
   background: var(--white);
   box-shadow: var(--shadow);
@@ -127,49 +133,6 @@ dialog::backdrop {
 .context-menu-leave-active {
   pointer-events: none;
 }
-.model-discovery-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.model-discovery-toolbar .search-control {
-  flex: 1;
-}
-.model-discovery-toolbar > span {
-  flex: none;
-  color: var(--muted);
-  font-size: var(--font-12);
-}
-.model-discovery-list {
-  max-height: 480px;
-  overflow: auto;
-  border-top: 1px solid var(--line);
-}
-.model-discovery-list article {
-  min-height: 58px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 4px;
-  border-bottom: 1px solid var(--line);
-}
-.model-discovery-list article > div {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-.model-discovery-list article > div > :is(strong, small) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.registered-mark {
-  color: var(--success);
-  font-size: var(--font-12);
-  font-weight: 500;
-}
 .modal-loading {
   min-height: 200px;
   display: grid;
@@ -226,7 +189,7 @@ dialog::backdrop {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 120;
+  z-index: 200;
   width: min(420px, calc(100vw - 40px));
   display: flex;
   flex-direction: column;
@@ -265,6 +228,7 @@ dialog::backdrop {
 }
 .toast p {
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 .toast button {
   width: 28px;
@@ -293,6 +257,24 @@ dialog::backdrop {
 }
 .toast-list-leave-active {
   position: absolute;
+}
+
+@container (max-width: 480px) {
+  .code-catalog-list article {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .code-catalog-actions {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .code-catalog-copy footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .code-catalog-copy footer code,
+  .code-catalog-copy footer small {
+    max-width: 100%;
+  }
 }
 
 @media (max-width: 1100px) {
@@ -338,9 +320,6 @@ dialog::backdrop {
   .topbar-title > span:first-of-type,
   .breadcrumb-separator {
     display: none;
-  }
-  .main-content {
-    padding: 24px 18px 48px;
   }
   .pool-page {
     display: block;
@@ -426,24 +405,6 @@ dialog::backdrop {
   }
   .template-grid {
     grid-template-columns: 1fr;
-  }
-  .code-catalog-list article {
-    grid-template-columns: 38px minmax(0, 1fr);
-  }
-  .code-catalog-list article > .ui-button,
-  .code-catalog-usage {
-    grid-column: 2;
-    justify-self: start;
-  }
-  .code-catalog-copy footer {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-  .code-catalog-copy footer code {
-    max-width: 100%;
-  }
-  .code-catalog-copy footer small {
-    max-width: 100%;
   }
 }
 

@@ -8,7 +8,15 @@ defineEmits(["update:modelValue"]);
 </script>
 
 <template>
-  <div class="configuration-modes">
+  <div
+    class="configuration-modes"
+    @reveal-invalid-field="
+      $emit(
+        'update:modelValue',
+        $event.target.closest('[data-config-mode]')?.dataset.configMode || modelValue,
+      )
+    "
+  >
     <div class="target-switch configuration-mode-switch" role="tablist">
       <button
         type="button"
@@ -30,8 +38,10 @@ defineEmits(["update:modelValue"]);
       </button>
     </div>
     <div class="configuration-mode-content">
-      <slot v-if="modelValue === 'basic'" name="basic" />
-      <slot v-else name="advanced" />
+      <div v-show="modelValue === 'basic'" data-config-mode="basic"><slot name="basic" /></div>
+      <div v-show="modelValue === 'advanced'" data-config-mode="advanced">
+        <slot name="advanced" />
+      </div>
     </div>
   </div>
 </template>

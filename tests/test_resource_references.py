@@ -1,7 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from meldfabric import AgentKit
 from meldfabric.config.models import (
     AgentDefinition,
     MemoryManagerConfig,
@@ -9,11 +8,12 @@ from meldfabric.config.models import (
     ModelResource,
     SessionManagerConfig,
 )
+from tests.support.workspace import prepare_test_kit
 
 
 @pytest.mark.asyncio
 async def test_reference_api_groups_named_owners_and_routes_without_writes(tmp_path) -> None:
-    kit = AgentKit(state_dir=tmp_path, admin_key="test-admin-key")
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     provider = ModelProvider(
         id="provider_one",
         name="Provider",

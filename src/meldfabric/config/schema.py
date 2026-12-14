@@ -13,29 +13,20 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     BigInteger,
-    DateTime,
     Integer,
     LargeBinary,
     String,
     Text,
     UniqueConstraint,
-    func,
 )
+from sqlalchemy.dialects.mysql import LONGBLOB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from meldfabric.config.sql_types import UTCDateTime, utc_now
 
 
 class ControlBase(DeclarativeBase):
     pass
-
-
-class ControlSchemaMigration(ControlBase):
-    __tablename__ = "meldfabric_control_schema_migrations"
-
-    module: Mapped[str] = mapped_column(String(128), primary_key=True)
-    version: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(128))
-    checksum: Mapped[str] = mapped_column(String(64))
-    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ControlWorkspace(ControlBase):
@@ -47,10 +38,37 @@ class ControlWorkspace(ControlBase):
     config_schema_version: Mapped[str] = mapped_column(String(32))
     maintenance_state: Mapped[str] = mapped_column(String(32), default="active")
     encryption_key_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
+
+
+class ControlHTTPStartupSettings(ControlBase):
+    __tablename__ = "meldfabric_control_http_startup_settings"
+
+    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    host: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer)
+    workers: Mapped[int] = mapped_column(Integer)
+    management_path: Mapped[str] = mapped_column(String(255))
+    revision: Mapped[int] = mapped_column(BigInteger, default=1)
+
+
+class ControlModelDiscovery(ControlBase):
+    __tablename__ = "meldfabric_control_model_discoveries"
+
+    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    provider_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    connection_fingerprint: Mapped[str] = mapped_column(String(64))
+    model_ids: Mapped[list[str]] = mapped_column(JSON)
+    discovered_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class ControlSkillPackage(ControlBase):
+    __tablename__ = "meldfabric_control_skill_packages"
+
+    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    archive: Mapped[bytes] = mapped_column(LargeBinary().with_variant(LONGBLOB(), "mysql"))
 
 
 class ControlConfigGeneration(ControlBase):
@@ -63,7 +81,7 @@ class ControlConfigGeneration(ControlBase):
     fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     reason: Mapped[str] = mapped_column(String(64), default="save")
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class ControlConfigSnapshot(ControlBase):
@@ -80,7 +98,7 @@ class ControlConfigSnapshot(ControlBase):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class ControlAdminCredential(ControlBase):
@@ -91,10 +109,8 @@ class ControlAdminCredential(ControlBase):
     key_prefix: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="active")
     rotation_counter: Mapped[int] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class ControlSecretVersion(ControlBase):
@@ -106,7 +122,7 @@ class ControlSecretVersion(ControlBase):
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
     kind: Mapped[str] = mapped_column(String(64), index=True)
     encrypted_value: Mapped[bytes] = mapped_column(LargeBinary)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class ControlGenerationSecretRef(ControlBase):
@@ -126,8 +142,9 @@ class ControlBackupManifest(ControlBase):
     workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     backup_id: Mapped[str] = mapped_column(String(64), unique=True)
     source_fingerprint: Mapped[str] = mapped_column(String(64))
+    schema_revision: Mapped[str] = mapped_column(String(64))
     active_generation: Mapped[int] = mapped_column(BigInteger)
     last_snapshot_version: Mapped[int] = mapped_column(Integer)
     content_hash: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="complete")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

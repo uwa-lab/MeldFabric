@@ -1,7 +1,10 @@
 <script setup>
+import { computed } from "vue";
+import { missingRequiredField } from "../domain/structuredData.js";
+import RequiredValue from "./RequiredValue.vue";
 import StructuredField from "./StructuredField.vue";
 
-defineProps({
+const props = defineProps({
   modelValue: { default: () => ({}) },
   schema: { type: Object, default: () => ({}) },
   optionSources: { type: Object, default: () => ({}) },
@@ -11,6 +14,7 @@ defineProps({
   layout: { type: String, default: "standard" },
 });
 defineEmits(["update:modelValue"]);
+const missingField = computed(() => missingRequiredField(props.modelValue, props.schema));
 </script>
 
 <template>
@@ -27,6 +31,7 @@ defineEmits(["update:modelValue"]);
       root
       @update:model-value="$emit('update:modelValue', $event)"
     />
+    <RequiredValue v-if="missingField" :label="missingField" />
     <p
       v-if="
         schema.type === 'object' &&

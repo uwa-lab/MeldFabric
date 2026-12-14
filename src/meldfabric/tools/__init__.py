@@ -3,7 +3,6 @@
 from meldfabric.tools.registry import (
     ToolDefinition,
     ToolResult,
-    build_sandboxed_strands_tool,
     build_strands_tool,
     get_registered_tools,
 )
@@ -14,7 +13,6 @@ __all__ = [
     "ToolImportIssue",
     "ToolResult",
     "WorkspaceToolRegistry",
-    "build_sandboxed_strands_tool",
     "build_strands_tool",
     "get_registered_tools",
 ]

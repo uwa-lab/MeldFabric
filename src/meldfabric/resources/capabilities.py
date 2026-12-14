@@ -70,6 +70,8 @@ class CapabilityRegistry:
         self,
         database: DatabaseConnection,
     ) -> set[Capability]:
+        if database.use_agent_database or database.database_secret_ref:
+            return self._common_capabilities()
         if database.engine is DatabaseEngine.SQLITE:
             return self._common_capabilities()
         if database.engine is DatabaseEngine.POSTGRESQL:
