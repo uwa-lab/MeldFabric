@@ -3,6 +3,8 @@ import { adminBase } from "./api.js";
 import OverviewView from "./views/OverviewView.vue";
 import DirectoryView from "./views/DirectoryView.vue";
 import EntityEditorView from "./views/EntityEditorView.vue";
+import ModelCatalogView from "./views/ModelCatalogView.vue";
+import SkillImportView from "./views/SkillImportView.vue";
 import PoolLayout from "./views/PoolLayout.vue";
 import DiagnosticsView from "./views/DiagnosticsView.vue";
 import SystemView from "./views/SystemView.vue";
@@ -63,6 +65,7 @@ export const router = createRouter({
       path: "/playground/:conversationId?",
       name: "playground",
       component: PlaygroundView,
+      meta: { contentLayout: "workspace" },
     },
     {
       path: "/resources",
@@ -74,6 +77,16 @@ export const router = createRouter({
           path: "",
           name: "resources-index",
           redirect: "/resources/models",
+        },
+        {
+          path: "models",
+          name: "model-catalog",
+          component: ModelCatalogView,
+        },
+        {
+          path: "skill_sources/new",
+          name: "skill-import",
+          component: SkillImportView,
         },
         {
           path: ":type",
@@ -135,9 +148,16 @@ export const router = createRouter({
       path: "/developer/:section?",
       name: "developer",
       component: DeveloperDocsView,
+      meta: { contentLayout: "reference" },
     },
     { path: "/:pathMatch(.*)*", name: "not-found", component: NotFoundView },
   ],
+});
+
+router.beforeEach(({ name, params, query }) => {
+  if (name !== "resource-editor" || params.type !== "models" || params.id === "new") return;
+  if (query.entity === "model_providers") return modelProviderRoute(params.id);
+  return { name: "model-catalog", query: { tab: "providers", edit_model: params.id } };
 });
 
 export function listPath(type) {
@@ -148,3 +168,7 @@ export function listPath(type) {
 }
 
 export const editorPath = (type, id) => `${listPath(type)}/${encodeURIComponent(id)}`;
+
+export function modelProviderRoute(id) {
+  return { name: "model-catalog", query: { tab: "providers", provider: id } };
+}

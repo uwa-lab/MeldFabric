@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from meldfabric import AgentKit
 from meldfabric.config.defaults import create_default_config
 from meldfabric.runtime import RuntimeSnapshot, SnapshotRegistry
+from tests.support.workspace import prepare_test_kit
 
 
 def test_in_flight_run_keeps_old_snapshot() -> None:
@@ -34,7 +34,7 @@ async def test_explicit_apply_keeps_revision_scoped_storage_until_run_releases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_MASTER_KEY", "snapshot-resource-master-key")
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     await kit.storage.initialize(kit.config)
     await kit.persistence.initialize(kit.config)
     original_revision = kit.config.config_generation

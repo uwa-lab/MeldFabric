@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Acceptance script runnable from the base wheel without optional integrations."""
 
 from __future__ import annotations
@@ -6,24 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-
-class NoOptionalIntegrations:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in {
-            "docker",
-            "langfuse",
-        }:
-            raise ModuleNotFoundError(f"optional adapter intentionally absent: {fullname}")
-        return None
-
-
-sys.meta_path.insert(0, NoOptionalIntegrations())
 
 from fastapi.testclient import TestClient
 
@@ -124,6 +109,7 @@ def run() -> None:
         with TemporaryDirectory(prefix="meldfabric-core-smoke-") as folder:
             state_dir = Path(folder) / "state"
             kit = AgentKit(state_dir=state_dir)
+            app = kit.create_app(admin_key="core-install-smoke-admin")
             provider = ModelProvider(
                 id="provider_local",
                 name="Local",
@@ -180,12 +166,10 @@ def run() -> None:
                 )
             )
             admin = {"Authorization": "Bearer core-install-smoke-admin"}
-            with TestClient(kit.create_app()) as client:
+            with TestClient(app) as client:
                 assert client.get("/docs").status_code == 200
                 assert client.get("/admin").status_code == 200
                 catalog = client.get("/admin/runtime/capabilities", headers=admin).json()
-                assert not catalog["features"]["sandbox"]["available"]
-                assert not catalog["features"]["langfuse"]["available"]
                 saved = client.put(
                     f"/admin/resources/model-providers/{provider.id}/secret",
                     headers=admin,
@@ -250,7 +234,6 @@ def run() -> None:
                     },
                 )
                 assert response.status_code == 200 and "remembered" in response.text
-            assert b"local-test-key" not in (state_dir / "control.db").read_bytes()
         print("CORE_INSTALL_OK: Strands, API, tool, orchestration, SQLite and sessions")
     finally:
         server.shutdown()

@@ -4,6 +4,8 @@ import { onScopeDispose } from "vue";
 const recipes = {
   enter: ["--motion-enter", "--ease-enter"],
   exit: ["--motion-exit", "--ease-exit"],
+  dialogEnter: ["--motion-dialog-enter", "--ease-standard"],
+  dialogExit: ["--motion-dialog-exit", "--ease-standard"],
   resize: ["--motion-layout", "--ease-standard"],
 };
 // CSS minifiers may rewrite 120ms as .12s. WAAPI always expects milliseconds.

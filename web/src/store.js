@@ -12,7 +12,7 @@ export const state = reactive({
   loading: false,
   saving: false,
   applying: false,
-  runtimeSuspended: false,
+  managementDisabled: false,
   editorDirty: false,
   notifications: [],
 });
@@ -51,18 +51,26 @@ export function setEditorDirty(value) {
 export async function load(key = credentials.get()) {
   state.loading = true;
   try {
-    const [config, schema, features, configStatus, reconciliation, overview, tools] =
-      await Promise.all(
-        [
-          "/admin/config",
-          "/admin/config-schema",
-          "/admin/runtime/capabilities",
-          "/admin/runtime/config-status",
-          "/admin/runtime/reconciliation",
-          "/admin/overview",
-          "/admin/resources/tools",
-        ].map((path) => api(path, { key })),
-      );
+    const configStatus = await api("/admin/runtime/config-status", { key });
+    if (configStatus.draft_error) {
+      Object.assign(state, {
+        config: null,
+        configStatus,
+        reconciliation: null,
+        editorDirty: false,
+      });
+      return null;
+    }
+    const [config, schema, features, reconciliation, overview, tools] = await Promise.all(
+      [
+        "/admin/config",
+        "/admin/config-schema",
+        "/admin/runtime/capabilities",
+        "/admin/runtime/reconciliation",
+        "/admin/overview",
+        "/admin/resources/tools",
+      ].map((path) => api(path, { key })),
+    );
     Object.assign(state, {
       config,
       schema,
@@ -90,7 +98,7 @@ export function logout() {
     reconciliation: null,
     overview: null,
     toolCatalog: [],
-    runtimeSuspended: false,
+    managementDisabled: false,
     editorDirty: false,
   });
 }
@@ -112,33 +120,109 @@ function entityPath(type, id = null) {
   return id ? `${root}/${encodeURIComponent(id)}` : root;
 }
 
-export async function saveEntity(type, draft, id = null) {
+export async function refreshAfterMutation(message) {
+  try {
+    await load();
+    notify(message);
+  } catch (error) {
+    notify(`${message}；刷新页面数据失败：\n${error.message}`, true);
+  }
+}
+
+async function mutateAndRefresh(operation, message, { reportError = true } = {}) {
   if (state.saving) return null;
   state.saving = true;
   try {
-    const result = await api(entityPath(type, id), {
-      method: id ? "PUT" : "POST",
-      body: JSON.stringify({
-        resource: draft,
-        expected_generation: state.config.config_generation,
-        expected_catalog_digest: state.features.code_catalog_digest,
-      }),
-    });
-    await load();
-    notify("配置已保存");
+    const result = await operation();
+    state.config.config_generation = result.config_generation;
+    await refreshAfterMutation(message);
     return result;
   } catch (error) {
-    notify(error.message, true);
+    if (reportError) notify(error.message, true);
     throw error;
   } finally {
     state.saving = false;
   }
 }
 
+function rememberEntity(type, result) {
+  const { config_generation, ...entity } = result;
+  state.config.config_generation = config_generation;
+  const items = collection(type);
+  const index = items.findIndex((item) => item.id === entity.id);
+  if (index === -1) items.push(entity);
+  else items.splice(index, 1, entity);
+}
+
+export async function saveEntity(type, draft, id = null, secret = null) {
+  return mutateAndRefresh(
+    async () => {
+      let result = await api(entityPath(type, id), {
+        method: id ? "PUT" : "POST",
+        body: JSON.stringify({
+          resource: draft,
+          expected_generation: state.config.config_generation,
+          expected_catalog_digest: state.features.code_catalog_digest,
+        }),
+      });
+      rememberEntity(type, result);
+      if (secret) {
+        try {
+          const saved = await saveSecret(type, result.id, secret);
+          result = { ...saved.resource, config_generation: saved.config_generation };
+          rememberEntity(type, result);
+        } catch (error) {
+          error.savedEntity = result;
+          error.message = `Configuration saved, but credentials could not be saved:\n${error.message}`;
+          throw error;
+        }
+      }
+      return result;
+    },
+    secret ? "配置与凭据已保存" : "配置已保存",
+  );
+}
+
+export async function importModels(providerId, models) {
+  return mutateAndRefresh(async () => {
+    const result = await post(
+      `/admin/resources/model-providers/${encodeURIComponent(providerId)}/models`,
+      {
+        models,
+        expected_generation: state.config.config_generation,
+        expected_catalog_digest: state.features.code_catalog_digest,
+      },
+    );
+    for (const model of result.items) {
+      rememberEntity("models", { ...model, config_generation: result.config_generation });
+    }
+    return result;
+  }, `已注册 ${models.length} 个模型`);
+}
+
+export async function importSkills(form) {
+  return mutateAndRefresh(
+    async () => {
+      const params = new URLSearchParams({
+        expected_generation: state.config.config_generation,
+        expected_catalog_digest: state.features.code_catalog_digest,
+      });
+      const result = await api(`/admin/resources/skill-sources/import?${params}`, {
+        method: "POST",
+        body: form,
+      });
+      for (const skill of result.items) {
+        rememberEntity("skill_sources", { ...skill, config_generation: result.config_generation });
+      }
+      return result;
+    },
+    "Skill 已导入",
+    { reportError: false },
+  );
+}
+
 export async function saveTool(id, patch) {
-  if (state.saving) return null;
-  state.saving = true;
-  try {
+  return mutateAndRefresh(async () => {
     const result = await api(`/admin/resources/tools/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify({
@@ -147,15 +231,9 @@ export async function saveTool(id, patch) {
         expected_catalog_digest: state.features.code_catalog_digest,
       }),
     });
-    await load();
-    notify("工具配置已保存");
+    rememberEntity("tools", result);
     return result;
-  } catch (error) {
-    notify(error.message, true);
-    throw error;
-  } finally {
-    state.saving = false;
-  }
+  }, "工具配置已保存");
 }
 
 export async function setEntityEnabled(type, item, enabled) {
@@ -165,37 +243,34 @@ export async function setEntityEnabled(type, item, enabled) {
       enabled,
       display_name: item.display_name,
       description: item.description_overridden ? item.description : "",
-      requires_sandbox: item.requires_sandbox,
       parameter_descriptions: item.parameter_descriptions,
     });
   return saveEntity(type, draft, item.id);
 }
 
 export async function deleteEntity(type, id) {
-  if (state.saving) return null;
-  state.saving = true;
-  try {
+  return mutateAndRefresh(async () => {
     const result = await api(
       `${entityPath(type, id)}?expected_generation=${state.config.config_generation}&expected_catalog_digest=${encodeURIComponent(state.features.code_catalog_digest)}`,
       { method: "DELETE" },
     );
-    await load();
-    notify("配置已删除，相关挂载已解除");
+    const items = collection(type);
+    const index = items.findIndex((item) => item.id === id);
+    if (index !== -1) items.splice(index, 1);
+    const removedEndpoints = new Set(result.removed_endpoint_ids);
+    state.config.endpoints = state.config.endpoints.filter(
+      (item) => !removedEndpoints.has(item.id),
+    );
     return result;
-  } catch (error) {
-    notify(error.message, true);
-    throw error;
-  } finally {
-    state.saving = false;
-  }
+  }, "配置已删除，相关挂载已解除");
 }
 
-export async function saveSecret(type, id, value) {
+async function saveSecret(type, id, value) {
   const path =
     type === "model_providers"
       ? `/admin/resources/model-providers/${encodeURIComponent(id)}/secret`
       : `/admin/resources/${type}/${encodeURIComponent(id)}/secret`;
-  const result = await api(path, {
+  return api(path, {
     method: "PUT",
     body: JSON.stringify({
       value,
@@ -203,9 +278,6 @@ export async function saveSecret(type, id, value) {
       expected_catalog_digest: state.features.code_catalog_digest,
     }),
   });
-  await load();
-  notify("凭据已加密保存");
-  return result;
 }
 
 export async function refreshConfigStatus() {

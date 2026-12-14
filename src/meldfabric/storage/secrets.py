@@ -19,7 +19,6 @@ from meldfabric.config.types import EncryptedSecretWrite
 from meldfabric.security import SecretCipher, hash_inbound_key, verify_inbound_key
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.schema import SecretRecord
-from meldfabric.storage.sql import create_mapped_table
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,11 +61,6 @@ class SecretRepository:
         self._cache_lock = asyncio.Lock()
         self._verified_keys: OrderedDict[bytes, _CachedVerification] = OrderedDict()
         self._pending_key_usage: dict[str, datetime] = {}
-
-    async def initialize(self) -> None:
-        async with self.database.engine.begin() as connection:
-            await create_mapped_table(connection, ControlSecretVersion)
-            await create_mapped_table(connection, SecretRecord)
 
     async def put_secret(self, secret_id: str, *, kind: str, value: str) -> None:
         associated_data = f"{secret_id}:{kind}"

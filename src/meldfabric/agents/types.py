@@ -41,6 +41,7 @@ class PausedRun:
     run_id: str
     revision: int
     record_id: str | None = None
+    origin_run_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -54,6 +55,7 @@ class ActiveRun:
     system_repository: SystemRepository | None = None
     lease: RuntimeLease | None = None
     abort_error: Exception | None = None
+    origin_run_id: str | None = None
 
 
 __all__ = ["ActiveRun", "NativeExecutionResult", "PausedRun"]

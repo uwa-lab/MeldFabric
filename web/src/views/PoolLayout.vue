@@ -10,10 +10,8 @@ const sections = computed(() => {
   const source = props.group === "extensions" ? extensionSections : resourceSections;
   const result = { ...source };
   if (props.group === "resources") {
+    delete result.databases;
     if (!state.features?.resource_pools?.mcp_servers) delete result.mcp_servers;
-    if (!state.features?.resource_pools?.sandbox_profiles) delete result.sandbox_profiles;
-    if (!state.features?.resource_pools?.observability_providers)
-      delete result.observability_providers;
   }
   return result;
 });

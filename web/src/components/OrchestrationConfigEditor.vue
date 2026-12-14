@@ -6,6 +6,7 @@ import SelectControl from "./SelectControl.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import GraphCanvas from "./GraphCanvas.vue";
 import WorkflowCanvas from "./WorkflowCanvas.vue";
+import RequiredValue from "./RequiredValue.vue";
 
 defineProps({ creating: Boolean });
 const draft = defineModel("draft", { type: Object, required: true });
@@ -133,7 +134,8 @@ function enableSession(value) {
     <section class="editor-panel identity-panel">
       <div class="stacked-fields">
         <label
-          >名称<input v-model="draft.name" class="field" required placeholder="research_team"
+          ><span>名称<RequiredMark /></span
+          ><input v-model="draft.name" class="field" required placeholder="research_team"
         /></label>
         <label
           >用途描述<textarea
@@ -149,7 +151,7 @@ function enableSession(value) {
       <header>
         <div>
           <h3>选择协作方式</h3>
-          <UiDescription>创建后不能更换模式；不同模式具有不同的入口与执行边界。</UiDescription>
+          <UiDescription v-if="creating">保存后编排模式固定。</UiDescription>
         </div>
       </header>
       <div class="mode-grid">
@@ -183,13 +185,18 @@ function enableSession(value) {
       <div class="coordinator-card">
         <span class="stage-label">COORDINATOR</span>
         <div><strong>协调 Agent</strong><small>接收请求并决定调用哪个成员。</small></div>
-        <SelectControl v-model="draft.coordinator_ref" :options="agentOptions" />
+        <SelectControl
+          v-model="draft.coordinator_ref"
+          :options="agentOptions"
+          aria-label="协调 Agent"
+          required
+        />
       </div>
       <div class="member-bench">
         <header>
           <div>
             <h3>成员工作台</h3>
-            <UiDescription>点选候选 Agent 加入；加入后会作为原生 Agent Tool。</UiDescription>
+            <UiDescription>协调 Agent 可以把成员作为工具调用。</UiDescription>
           </div>
           <span>{{ draft.members.length }} 名成员</span>
         </header>
@@ -258,10 +265,13 @@ function enableSession(value) {
         <header>
           <div>
             <h3>Swarm 成员</h3>
-            <UiDescription>点选 Agent 进入协作网络，再指定入口成员。</UiDescription>
           </div>
           <strong>{{ draft.agent_refs.length }}</strong>
         </header>
+        <RequiredValue
+          label="Swarm 成员（至少两个）"
+          :valid="agents.filter((agent) => draft.agent_refs.includes(agent.id)).length >= 2"
+        />
         <div class="swarm-grid">
           <button
             v-for="agent in agents"
@@ -296,6 +306,7 @@ function enableSession(value) {
             v-model.number="draft.max_handoffs"
             class="field"
             type="number"
+            required
             min="1"
         /></label>
         <label
@@ -303,6 +314,7 @@ function enableSession(value) {
             v-model.number="draft.max_iterations"
             class="field"
             type="number"
+            required
             min="1"
         /></label>
       </div>
@@ -315,7 +327,6 @@ function enableSession(value) {
       <header class="stage-heading">
         <div>
           <h3>Graph 画布</h3>
-          <UiDescription>拖拽整理节点；右击或长按节点可设置入口、发起连接或删除。</UiDescription>
         </div>
       </header>
       <GraphCanvas
@@ -331,7 +342,6 @@ function enableSession(value) {
       <header class="stage-heading">
         <div>
           <h3>Workflow 画布</h3>
-          <UiDescription>拖拽整理任务；右击或长按任务可编辑并连接后续任务。</UiDescription>
         </div>
       </header>
       <WorkflowCanvas v-model:draft="draft" :agents="agents" />
@@ -340,13 +350,15 @@ function enableSession(value) {
     <section v-if="['swarm', 'graph'].includes(draft.kind)" class="editor-panel session-dock">
       <div>
         <span class="stage-label">PERSISTENCE</span><strong>编排会话快照</strong
-        ><small>保存协作过程、节点状态与恢复信息。</small>
+        ><small>保存节点执行状态，供中断后恢复。</small>
       </div>
       <div class="session-dock-controls">
         <SelectControl
           v-if="draft.session_manager"
           v-model="draft.session_manager.database_ref"
           :options="databaseOptions"
+          aria-label="编排会话快照数据库"
+          required
         />
         <ToggleSwitch
           :model-value="!!draft.session_manager"

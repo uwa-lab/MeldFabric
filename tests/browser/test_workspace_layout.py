@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+from tests.support.strands_model import ScriptedStrandsModel
+from tests.support.workspace import configure_strands_workspace, prepare_test_kit
+
+
+@pytest.mark.parametrize("viewport", [(1440, 900), (1100, 800), (390, 844)])
+def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewport(
+    tmp_path, serve_admin, viewport
+) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
+    asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
+    origin = serve_admin(kit)
+    routes = [
+        ("/", ".welcome-page"),
+        ("/agents", ".directory-page"),
+        ("/agents/new", ".entity-editor-page"),
+        ("/orchestrations/new", ".orchestration-editor"),
+        ("/orchestrations/orch_graph", ".orchestration-editor"),
+        ("/orchestrations/orch_workflow", ".orchestration-editor"),
+        ("/endpoints/new", ".entity-editor-page"),
+        ("/resources/models", ".directory-page"),
+        ("/resources/databases/db_default", ".entity-editor-page"),
+        ("/extensions/plugins/new", ".entity-editor-page"),
+        ("/system", ".system-actions"),
+        ("/diagnostics", ".diagnostics-page"),
+        ("/playground", ".playground-layout"),
+    ]
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
+        page.goto(origin + "/admin/ui")
+        page.get_by_label("管理员 Key").fill("layout-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        expect(page.locator(".main-scroll")).to_be_visible()
+        for route, selector in routes:
+            page.goto(origin + "/admin/ui" + route)
+            expect(page.locator(selector).first).to_be_visible()
+            measurements = page.locator(".main-scroll").evaluate(
+                """(scroll, selector) => {
+                    scroll.scrollTop = scroll.scrollHeight;
+                    const frame = scroll.querySelector('.main-content');
+                    const content = frame.firstElementChild;
+                    const bounds = scroll.getBoundingClientRect();
+                    const style = getComputedStyle(frame);
+                    const end = frame.querySelector(selector).getBoundingClientRect().bottom;
+                    return {
+                        gap: bounds.bottom - end,
+                        expected: parseFloat(
+                            style.getPropertyValue('--main-content-padding-bottom')),
+                        left: content.getBoundingClientRect().left - bounds.left,
+                        right: bounds.right - content.getBoundingClientRect().right,
+                        inline: parseFloat(style.paddingLeft),
+                        overflow: document.body.scrollWidth - window.innerWidth,
+                    };
+                }""",
+                selector,
+            )
+            assert measurements["gap"] >= measurements["expected"] - 1, (route, measurements)
+            assert abs(measurements["left"] - measurements["inline"]) < 1, (route, measurements)
+            assert abs(measurements["right"] - measurements["inline"]) < 1, (route, measurements)
+            assert measurements["overflow"] <= 1, (route, measurements)
+
+        page.goto(origin + "/admin/ui/developer/tools")
+        docs = page.locator(".docs-content")
+        expect(docs).to_be_visible()
+        measurements = docs.evaluate(
+            """scroll => {
+                scroll.scrollTop = scroll.scrollHeight;
+                const bounds = scroll.getBoundingClientRect();
+                const end = scroll.lastElementChild.getBoundingClientRect().bottom;
+                return {
+                    viewportGap: window.innerHeight - bounds.bottom,
+                    contentGap: bounds.bottom - end,
+                    expected: parseFloat(getComputedStyle(scroll).paddingBottom),
+                    outerScroll: document.querySelector('.main-scroll').scrollTop,
+                };
+            }"""
+        )
+        assert abs(measurements["viewportGap"]) < 1
+        assert abs(measurements["contentGap"] - measurements["expected"]) < 1
+        assert measurements["outerScroll"] == 0
+        page.locator('.docs-index a[href$="/plugins"]').click()
+        expect(docs.get_by_role("heading", name="注册插件", exact=True)).to_be_visible()
+        assert docs.evaluate("element => element.scrollTop") == 0
+        browser.close()

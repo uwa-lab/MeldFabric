@@ -1,314 +1,294 @@
-"""Official A2A SDK client adapter for protocol-neutral remote Agents."""
+"""A2A 0.3 discovery, authentication and JSON-RPC through the official SDK."""
 
 from __future__ import annotations
 
-import hashlib
+import asyncio
 import json
-import uuid
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from uuid import uuid4
 
 import httpx
-from a2a.client import A2ACardResolver, ClientConfig, ClientFactory
+from a2a.client import A2ACardResolver, Client, ClientConfig, ClientFactory
+from a2a.client.errors import A2AClientHTTPError
 from a2a.types import (
+    AgentCard,
     DataPart,
+    FilePart,
     Message,
     Part,
     Role,
     Task,
     TaskIdParams,
+    TaskQueryParams,
     TaskState,
     TextPart,
+    TransportProtocol,
 )
 
-from meldfabric.errors import RemoteAgentUnreachableError
-from meldfabric.protocols.a2a import A2A_PROTOCOL
-from meldfabric.remote.models import (
-    RemoteAgentDescriptor,
-    RemoteCallContext,
-    RemoteResumeEntry,
-    RemoteRunResult,
-    RemoteTopology,
-    TopologyNode,
+from meldfabric.config.models import RemoteAgentAuth
+from meldfabric.errors import (
+    RemoteAgentError,
+    RemoteAgentUnreachableError,
+    RemoteInteractionNotSupportedError,
+    RemoteTaskFailedError,
 )
+from meldfabric.remote.auth import credential_headers, discovery_options, select_auth
+from meldfabric.remote.models import RemoteAgentDescriptor, RemoteRunResult
 
 
 class A2ARemoteClient:
-    """Translate MeldFabric's remote contract through the official A2A 0.3 client SDK."""
-
     def __init__(
         self,
         base_url: str,
-        access_key: str,
+        credential: str | None = None,
         *,
+        auth: RemoteAgentAuth | None = None,
         timeout_seconds: float = 60.0,
-        service_id: str | None = None,
-        agent_id: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.access_key = access_key
+        self.base_url = base_url
+        self.credential = credential
+        self.auth = auth or RemoteAgentAuth()
         self.timeout_seconds = timeout_seconds
         self.transport = transport
-        self._service_id = service_id
-        self._agent_id = agent_id
-        self._descriptor: RemoteAgentDescriptor | None = None
-        self._card: Any | None = None
+        self._card: AgentCard | None = None
 
-    async def discover(self) -> RemoteAgentDescriptor:
+    async def agent_card(self) -> AgentCard:
+        if self._card is not None:
+            return self._card
+        url = self._url(self.base_url)
+        origin = str(url.copy_with(raw_path=b"/"))
+        card_path = url.raw_path.decode("ascii") if url.raw_path != b"/" else None
         try:
-            async with self._http_client() as client:
-                resolver = A2ACardResolver(httpx_client=client, base_url=self.base_url)
-                card = await resolver.get_agent_card()
-        except Exception as exc:
-            raise self._unreachable("A2A Agent Card discovery failed", exc) from exc
-        if not card.url:
-            raise self._invalid("A2A Agent Card has no JSON-RPC URL")
-        skills = card.skills or []
-        first_skill = skills[0] if skills else None
-        service_id = self._service_id or self._derived_service_id()
-        agent_id = self._agent_id or (
-            first_skill.id
-            if first_skill is not None
-            else f"agent_{hashlib.sha256(card.name.encode()).hexdigest()[:16]}"
-        )
-        descriptor = RemoteAgentDescriptor(
-            service_id=service_id,
-            agent_id=agent_id,
-            name=card.name or agent_id,
-            display_name=card.name or None,
-            description=card.description or "",
-            status="active",
-            config_generation=0,
-            protocols=[A2A_PROTOCOL],
-            capabilities={
-                "invoke": True,
-                "topology": False,
-                "interrupt_resume": True,
-                "streaming": bool(card.capabilities and card.capabilities.streaming),
-                "opaque_topology_leaf": True,
-                "protocol_version": card.protocol_version,
-            },
-        )
-        self._card = card
-        self._service_id = service_id
-        self._agent_id = agent_id
-        self._descriptor = descriptor
-        return descriptor
-
-    async def invoke(
-        self,
-        *,
-        messages: list[dict[str, Any]],
-        user_id: str,
-        thread_id: str,
-        remote_context: RemoteCallContext,
-    ) -> RemoteRunResult:
-        content = self._last_user_content(messages)
-        part = (
-            Part(root=TextPart(text=content))
-            if isinstance(content, str)
-            else Part(root=DataPart(data={"value": content}))
-        )
-        message = Message(
-            message_id=f"message_{uuid.uuid4().hex}",
-            context_id=thread_id,
-            role=Role.user,
-            parts=[part],
-            metadata={
-                "userId": user_id,
-                "meldfabric": {"remoteContext": remote_context.model_dump(mode="json")},
-            },
-        )
-        task = await self._send(message)
-        return self._task_result(task, user_id=user_id, thread_id=thread_id)
-
-    async def resume(
-        self,
-        *,
-        run_id: str,
-        user_id: str,
-        thread_id: str,
-        remote_context: RemoteCallContext,
-        resume: list[RemoteResumeEntry | dict[str, Any]],
-    ) -> RemoteRunResult:
-        entries = [
-            item if isinstance(item, RemoteResumeEntry) else RemoteResumeEntry.model_validate(item)
-            for item in resume
-        ]
-        parts = [
-            Part(
-                root=DataPart(
-                    data={
-                        "interruptResponse": {
-                            "interruptId": item.interrupt_id,
-                            "response": self._resume_payload(item),
-                        }
-                    }
-                )
-            )
-            for item in entries
-        ]
-        message = Message(
-            message_id=f"message_{uuid.uuid4().hex}",
-            context_id=thread_id,
-            task_id=run_id,
-            role=Role.user,
-            parts=parts,
-            metadata={
-                "userId": user_id,
-                "meldfabric": {"remoteContext": remote_context.model_dump(mode="json")},
-            },
-        )
-        task = await self._send(message)
-        return self._task_result(task, user_id=user_id, thread_id=thread_id)
-
-    async def cancel(self, *, run_id: str, user_id: str, thread_id: str) -> None:
-        del user_id, thread_id
-        try:
-            async with self._client() as client:
-                await client.cancel_task(TaskIdParams(id=run_id))
-        except Exception as exc:
-            raise self._unreachable("A2A task cancellation failed", exc) from exc
-
-    async def topology(self, *, max_depth: int = 10) -> RemoteTopology:
-        del max_depth
-        descriptor = self._descriptor or await self.discover()
-        return RemoteTopology(
-            nodes=[
-                TopologyNode(
-                    service_id=descriptor.service_id,
-                    agent_id=descriptor.agent_id,
-                    name=descriptor.name,
-                    status=descriptor.status,
-                    config_generation=None,
-                )
-            ],
-            truncated=False,
-        )
-
-    async def _send(self, message: Message) -> Task:
-        try:
-            task: Task | None = None
-            async with self._client() as client:
-                async for event in client.send_message(message):
-                    if isinstance(event, tuple) and isinstance(event[0], Task):
-                        task = event[0]
-                    elif isinstance(event, Task):
-                        task = event
-                    elif isinstance(event, Message):
-                        raise self._invalid("A2A Agent returned a direct Message instead of a Task")
-            if task is None:
-                raise self._invalid("A2A Agent returned no Task")
-            return task
+            if self.auth.kind in {"auto", "none"}:
+                try:
+                    card = await self._fetch_card(origin, card_path)
+                except A2AClientHTTPError as exc:
+                    if exc.status_code not in {401, 403} or self.auth.kind != "auto":
+                        raise
+                    if not self.credential:
+                        raise self._error("A2A Agent Card requires discovery credentials") from exc
+                    card = await self._fetch_card(origin, card_path, RemoteAgentAuth(kind="bearer"))
+            else:
+                try:
+                    card = await self._fetch_card(origin, card_path)
+                except A2AClientHTTPError as exc:
+                    if exc.status_code not in {401, 403}:
+                        raise
+                    card = await self._fetch_card(origin, card_path, self.auth)
+        except A2AClientHTTPError as exc:
+            raise self._error(f"A2A Agent Card discovery failed (HTTP {exc.status_code})") from exc
         except RemoteAgentUnreachableError:
             raise
         except Exception as exc:
-            raise self._unreachable("A2A message delivery failed", exc) from exc
+            raise self._error("A2A Agent Card discovery failed") from exc
+
+        if str(card.protocol_version).split(".")[:2] != ["0", "3"]:
+            raise self._error(f"Unsupported A2A protocol version: {card.protocol_version}")
+        # Use one validated binding for both credential checks and SDK dispatch.
+        rpc_url = self._rpc_url(card)
+        self._card = card.model_copy(
+            update={
+                "url": str(rpc_url),
+                "preferred_transport": TransportProtocol.jsonrpc,
+                "additional_interfaces": [],
+            }
+        )
+        return self._card
+
+    async def _fetch_card(
+        self, origin: str, path: str | None, auth: RemoteAgentAuth | None = None
+    ) -> AgentCard:
+        headers = (
+            await credential_headers(auth, self.credential, self.timeout_seconds, self.transport)
+            if auth is not None
+            else {}
+        )
+        async with self._http_client(headers) as client:
+            resolver = A2ACardResolver(httpx_client=client, base_url=origin)
+            return await resolver.get_agent_card(relative_card_path=path)
+
+    async def discover(self) -> RemoteAgentDescriptor:
+        card = await self.agent_card()
+        return RemoteAgentDescriptor(
+            name=card.name,
+            description=card.description,
+            url=str(self._rpc_url(card)),
+            protocol_version=card.protocol_version or "0.3.0",
+            streaming=bool(card.capabilities.streaming),
+            auth_options=discovery_options(card),
+        )
+
+    async def client_config(self, *, streaming: bool) -> ClientConfig:
+        card = await self.agent_card()
+        auth = select_auth(card, self.auth, self.credential)
+        card_url, rpc_url = self._url(self.base_url), self._rpc_url(card)
+        if auth.kind != "none" and (card_url.scheme, card_url.netloc) != (
+            rpc_url.scheme,
+            rpc_url.netloc,
+        ):
+            raise self._error("Credentialed A2A calls require the Card and JSON-RPC on one origin")
+        headers = await credential_headers(
+            auth, self.credential, self.timeout_seconds, self.transport
+        )
+        return ClientConfig(
+            httpx_client=self._http_client(headers),
+            streaming=streaming,
+            supported_transports=[TransportProtocol.jsonrpc],
+            accepted_output_modes=card.default_output_modes,
+        )
+
+    async def invoke(self, content: str, *, context_id: str | None = None) -> RemoteRunResult:
+        return await self.send([Part(root=TextPart(text=content))], context_id=context_id)
+
+    async def resume(
+        self, *, task_id: str, context_id: str, parts: list[Part], message_id: str | None = None
+    ) -> RemoteRunResult:
+        return await self.send(parts, context_id=context_id, task_id=task_id, message_id=message_id)
+
+    async def get_task(self, task_id: str, *, wait: bool = False) -> Task:
+        try:
+            async with asyncio.timeout(self.timeout_seconds), self._client() as client:
+                task = await client.get_task(TaskQueryParams(id=task_id))
+                return await self._wait_for_task(client, task) if wait else task
+        except RemoteAgentUnreachableError:
+            raise
+        except Exception as exc:
+            raise self._error("Could not retrieve the A2A task") from exc
+
+    async def cancel(self, *, task_id: str) -> None:
+        try:
+            async with asyncio.timeout(self.timeout_seconds), self._client() as client:
+                await client.cancel_task(TaskIdParams(id=task_id))
+        except RemoteAgentUnreachableError:
+            raise
+        except Exception as exc:
+            raise self._error("A2A task cancellation failed") from exc
+
+    async def send(
+        self,
+        parts: list[Part],
+        *,
+        context_id: str | None = None,
+        task_id: str | None = None,
+        message_id: str | None = None,
+    ) -> RemoteRunResult:
+        message = Message(
+            message_id=message_id or str(uuid4()),
+            role=Role.user,
+            parts=parts,
+            context_id=context_id,
+            task_id=task_id,
+        )
+        try:
+            result: Message | Task | None = None
+            async with asyncio.timeout(self.timeout_seconds), self._client() as client:
+                async for event in client.send_message(message):
+                    result = event[0] if isinstance(event, tuple) else event
+                if isinstance(result, Task):
+                    result = await self._wait_for_task(client, result)
+            if result is None:
+                raise self._error("A2A endpoint returned no response")
+            if isinstance(result, Task) and task_id is not None and result.id != task_id:
+                raise self._error("The A2A response refers to a different task")
+            if context_id is not None and result.context_id not in {None, context_id}:
+                raise self._error("The A2A response refers to a different context")
+            return self.task_result(result)
+        except RemoteAgentError:
+            raise
+        except Exception as exc:
+            raise self._error("A2A message delivery failed") from exc
+
+    @staticmethod
+    async def _wait_for_task(client: Client, task: Task) -> Task:
+        while task.status.state in {TaskState.submitted, TaskState.working}:
+            await asyncio.sleep(0.25)
+            task = await client.get_task(TaskQueryParams(id=task.id))
+        return task
 
     @asynccontextmanager
-    async def _client(self) -> AsyncIterator[Any]:
-        card = self._card
-        if card is None:
-            await self.discover()
-            card = self._card
-        if card is None:
-            raise self._invalid("A2A Agent Card is unavailable")
-        async with self._http_client() as http_client:
-            # MeldFabric's remote-interaction state machine consumes one aggregated Task.
-            # The server still supports native A2A streaming for direct clients.
-            config = ClientConfig(httpx_client=http_client, streaming=False)
+    async def _client(self):
+        card = await self.agent_card()
+        config = await self.client_config(streaming=False)
+        assert config.httpx_client is not None
+        async with config.httpx_client:
             yield ClientFactory(config).create(card)
 
-    def _http_client(self) -> httpx.AsyncClient:
+    def _http_client(self, headers: dict[str, str]) -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            base_url=self.base_url,
             timeout=self.timeout_seconds,
             transport=self.transport,
-            headers={"Authorization": f"Bearer {self.access_key}"},
+            headers=headers,
+            follow_redirects=False,
         )
 
-    def _task_result(
-        self,
-        task: Task,
-        *,
-        user_id: str,
-        thread_id: str,
-    ) -> RemoteRunResult:
-        meldfabric = (task.metadata or {}).get("meldfabric", {})
-        revision = int(meldfabric.get("configGeneration") or 0)
-        if task.status.state in {TaskState.input_required, TaskState.auth_required}:
-            interrupts: list[Any] = []
-            if task.status.message:
-                for part in task.status.message.parts:
-                    root = part.root
-                    if isinstance(root, DataPart) and isinstance(root.data.get("interrupts"), list):
-                        interrupts.extend(root.data["interrupts"])
+    def task_result(self, value: Task | Message) -> RemoteRunResult:
+        if isinstance(value, Message):
+            return RemoteRunResult(context_id=value.context_id, text=self._text(value.parts))
+        message_parts = value.status.message.parts if value.status.message else []
+        if value.status.state == TaskState.input_required:
+            interrupts = [
+                {"id": entry["interruptId"], "reason": entry.get("reason")}
+                for part in message_parts
+                if isinstance(part.root, DataPart)
+                and isinstance(entries := part.root.data.get("interrupts"), list)
+                for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get("interruptId"), str)
+            ]
             return RemoteRunResult(
-                run_id=task.id,
-                agent_id=self._agent_id or "a2a-agent",
-                user_id=user_id,
-                thread_id=thread_id,
-                config_generation=revision,
-                status="interrupted",
-                result={"__interrupt__": interrupts},
+                task_id=value.id,
+                context_id=value.context_id,
+                input_required=True,
+                status_message_id=value.status.message.message_id if value.status.message else None,
+                text=self._text(
+                    [part for part in message_parts if isinstance(part.root, TextPart)]
+                ),
+                interrupts=interrupts,
             )
-        if task.status.state != TaskState.completed:
-            raise RemoteAgentUnreachableError(
-                f"A2A task ended in state {task.status.state.value!r}",
-                details={"task_id": task.id, "state": task.status.state.value},
+        if value.status.state == TaskState.auth_required:
+            raise RemoteInteractionNotSupportedError(
+                "The A2A task requires additional authorization"
             )
-        content = self._task_content(task)
+        if value.status.state != TaskState.completed:
+            raise RemoteTaskFailedError(
+                f"A2A task ended in state {value.status.state.value!r}",
+                details={"task_id": value.id, "state": value.status.state.value},
+            )
+        parts = [part for artifact in value.artifacts or [] for part in artifact.parts]
         return RemoteRunResult(
-            run_id=task.id,
-            agent_id=self._agent_id or "a2a-agent",
-            user_id=user_id,
-            thread_id=thread_id,
-            config_generation=revision,
-            result={"messages": [{"role": "assistant", "content": content}]},
+            task_id=value.id, context_id=value.context_id, text=self._text(parts or message_parts)
         )
 
     @staticmethod
-    def _task_content(task: Task) -> Any:
-        artifact = task.artifacts[-1] if task.artifacts else None
-        values: list[Any] = []
-        for part in artifact.parts if artifact else []:
-            root = part.root
-            if isinstance(root, TextPart) and root.text:
-                values.append(root.text)
-            elif isinstance(root, DataPart):
-                values.append(root.data)
-        if len(values) == 1:
-            return values[0]
-        if values:
-            return values
-        return json.dumps(
-            task.status.model_dump(mode="json", by_alias=True),
-            ensure_ascii=False,
-        )
+    def _text(parts: list[Part]) -> str:
+        values: list[str] = []
+        for part in parts:
+            if isinstance(part.root, TextPart):
+                if part.root.text:
+                    values.append(part.root.text)
+            elif isinstance(part.root, DataPart):
+                values.append(json.dumps(part.root.data, ensure_ascii=False))
+            elif isinstance(part.root, FilePart):
+                values.append(json.dumps(part.root.file.model_dump(exclude_none=True)))
+        return "\n".join(values)
+
+    def _rpc_url(self, card: AgentCard) -> httpx.URL:
+        for interface in reversed(card.additional_interfaces or []):
+            if interface.transport == TransportProtocol.jsonrpc:
+                return self._url(interface.url)
+        if (card.preferred_transport or TransportProtocol.jsonrpc) == TransportProtocol.jsonrpc:
+            return self._url(card.url)
+        raise self._error("A2A Agent Card does not offer JSON-RPC")
+
+    def _url(self, value: str) -> httpx.URL:
+        try:
+            url = httpx.URL(value)
+        except (ValueError, httpx.InvalidURL) as exc:
+            raise self._error("Invalid A2A URL") from exc
+        if url.scheme not in {"https", "http"} or not url.host or url.userinfo or url.fragment:
+            raise self._error("A2A requires an HTTP(S) URL without credentials or a fragment")
+        return url
 
     @staticmethod
-    def _resume_payload(item: RemoteResumeEntry) -> Any:
-        if item.status == "cancelled":
-            return {"decisions": [{"type": "reject", "message": "Cancelled by the user"}]}
-        return item.payload
-
-    @staticmethod
-    def _last_user_content(messages: list[dict[str, Any]]) -> Any:
-        for message in reversed(messages):
-            if message.get("role") in {"user", "human"}:
-                return message.get("content", "")
-        return {"messages": messages}
-
-    def _derived_service_id(self) -> str:
-        return f"a2a_{hashlib.sha256(self.base_url.encode()).hexdigest()[:20]}"
-
-    def _invalid(self, message: str) -> RemoteAgentUnreachableError:
-        return RemoteAgentUnreachableError(message, details={"base_url": self.base_url})
-
-    def _unreachable(self, message: str, exc: Exception) -> RemoteAgentUnreachableError:
-        return RemoteAgentUnreachableError(
-            f"{message} for {self.base_url!r}",
-            details={"base_url": self.base_url, "reason": str(exc)},
-        )
+    def _error(message: str) -> RemoteAgentUnreachableError:
+        return RemoteAgentUnreachableError(message)

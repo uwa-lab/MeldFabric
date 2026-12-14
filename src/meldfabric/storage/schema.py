@@ -11,29 +11,19 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
-    DateTime,
-    ForeignKey,
     Integer,
     LargeBinary,
     String,
     Text,
     UniqueConstraint,
-    func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from meldfabric.config.sql_types import UTCDateTime, utc_now
 
 
 class Base(DeclarativeBase):
     pass
-
-
-class SchemaMigrationRecord(Base):
-    __tablename__ = "meldfabric_schema_migrations"
-
-    version: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(128), unique=True)
-    checksum: Mapped[str] = mapped_column(String(64))
-    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class SecretRecord(Base):
@@ -47,12 +37,10 @@ class SecretRecord(Base):
     agent_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     scopes: Mapped[list[str]] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(32), default="active", index=True)
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class RemoteSessionMappingRecord(Base):
@@ -66,10 +54,8 @@ class RemoteSessionMappingRecord(Base):
     parent_thread_id: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
     remote_thread_id: Mapped[str] = mapped_column(String(256))
     policy: Mapped[str] = mapped_column(String(32))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class RemoteInteractionRecord(Base):
@@ -86,13 +72,10 @@ class RemoteInteractionRecord(Base):
     parent_thread_id: Mapped[str] = mapped_column(String(256), index=True)
     remote_thread_id: Mapped[str] = mapped_column(String(256), index=True)
     remote_run_id: Mapped[str] = mapped_column(String(256), index=True)
-    remote_context: Mapped[dict[str, Any]] = mapped_column(JSON)
     stages: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class DeletedAgentResidualRecord(Base):
@@ -104,10 +87,8 @@ class DeletedAgentResidualRecord(Base):
     namespaces: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     available_cleanup_types: Mapped[list[str]] = mapped_column(JSON, default=list)
     cleaned_types: Mapped[list[str]] = mapped_column(JSON, default=list)
-    deleted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    deleted_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class AgentSessionRecord(Base):
@@ -121,10 +102,8 @@ class AgentSessionRecord(Base):
     internal_thread_id: Mapped[str] = mapped_column(String(256), unique=True, index=True)
     session_database_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
     memory_database_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    last_run_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    last_run_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class PlaygroundConversationRecord(Base):
@@ -149,9 +128,9 @@ class PlaygroundConversationRecord(Base):
     created_generation: Mapped[int] = mapped_column(Integer)
     message_count: Mapped[int] = mapped_column(Integer, default=0)
     last_message_preview: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), index=True
+        UTCDateTime(), default=utc_now, onupdate=utc_now, index=True
     )
 
 
@@ -175,7 +154,7 @@ class PlaygroundMessageRecord(Base):
     id: Mapped[str] = mapped_column(String(128), index=True)
     workspace_id: Mapped[str] = mapped_column(String(128), index=True)
     conversation_id: Mapped[str] = mapped_column(
-        ForeignKey("meldfabric_playground_conversations.id", ondelete="CASCADE"),
+        String(128),
         index=True,
     )
     run_id: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
@@ -183,7 +162,7 @@ class PlaygroundMessageRecord(Base):
     role: Mapped[str | None] = mapped_column(String(32), nullable=True)
     content: Mapped[str] = mapped_column(Text, default="")
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
 
 
 class AgentRunRecord(Base):
@@ -204,10 +183,8 @@ class AgentRunRecord(Base):
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     interrupt_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
     parent_run_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class A2ATaskRecord(Base):
@@ -227,9 +204,9 @@ class A2ATaskRecord(Base):
     state: Mapped[str] = mapped_column(String(64), index=True)
     owner_instance_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     task: Mapped[dict[str, Any]] = mapped_column(JSON)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), index=True
+        UTCDateTime(), default=utc_now, onupdate=utc_now, index=True
     )
 
 
@@ -246,10 +223,8 @@ class ToolExecutionRecord(Base):
     arguments: Mapped[dict[str, Any]] = mapped_column(JSON)
     result: Mapped[dict[str, Any]] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(32), default="executed", index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)
 
 
 class RuntimeInstanceRecord(Base):
@@ -264,11 +239,9 @@ class RuntimeInstanceRecord(Base):
     status: Mapped[str] = mapped_column(String(32), default="ready", index=True)
     config_generation: Mapped[int] = mapped_column(Integer)
     catalog_digest: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    last_heartbeat_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), index=True
-    )
-    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    last_heartbeat_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, index=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class ThreadLeaseRecord(Base):
@@ -284,8 +257,6 @@ class ThreadLeaseRecord(Base):
     owner_instance_id: Mapped[str] = mapped_column(String(128), index=True)
     run_id: Mapped[str] = mapped_column(String(256), index=True)
     fencing_token: Mapped[int] = mapped_column(Integer)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-    )
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now)

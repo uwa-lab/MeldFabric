@@ -177,6 +177,75 @@ export function defaultValue(schema = {}, root = schema) {
   return "";
 }
 
+export function missingRequiredField(
+  value,
+  schema,
+  root = schema,
+  label = "配置",
+  required = false,
+) {
+  const definition = resolveSchema(schema, root);
+  const name = definition.title || label;
+  if (value === undefined && Object.hasOwn(definition, "default")) value = definition.default;
+  if (
+    value === undefined ||
+    (typeof value === "string" && !value.trim()) ||
+    (value === null && !acceptsNull(definition, root))
+  )
+    return required ? name : null;
+  const type = valueType(value);
+  const matching = variantsFor(definition, root).filter(
+    ({ schema }) =>
+      !schema.type || schema.type === type || (schema.type === "number" && type === "integer"),
+  );
+  const missing = requiredChildren(value, definition, root, name);
+  if (missing || !matching.length) return missing;
+  const variantFields = matching.map(({ schema }) => requiredChildren(value, schema, root, name));
+  return variantFields.every(Boolean) ? variantFields[0] : null;
+}
+
+export function acceptsNull(definition, root) {
+  const types = [definition.type].flat();
+  const variants = variantsFor(definition, root);
+  return (
+    definition.nullable ||
+    types.includes("null") ||
+    definition.const === null ||
+    definition.enum?.includes(null) ||
+    variants.some(({ schema }) => schema.type === "null") ||
+    (!definition.type &&
+      !variants.length &&
+      !definition.enum &&
+      !Object.hasOwn(definition, "const"))
+  );
+}
+
+function requiredChildren(value, definition, root, name) {
+  if (Array.isArray(value)) {
+    if (value.length < (definition.minItems || 0)) return name;
+    if (!definition.items) return null;
+    for (const [index, item] of value.entries()) {
+      const missing = missingRequiredField(item, definition.items, root, `${name} ${index + 1}`);
+      if (missing) return missing;
+    }
+  } else if (value && typeof value === "object") {
+    if (Object.keys(value).length < (definition.minProperties || 0)) return name;
+    const properties = definition.properties || {};
+    const requiredKeys = new Set(definition.required || []);
+    const keys = new Set([...Object.keys(properties), ...requiredKeys]);
+    if (definition.additionalProperties && typeof definition.additionalProperties === "object")
+      Object.keys(value).forEach((key) => keys.add(key));
+    for (const key of keys) {
+      const field = Object.hasOwn(properties, key)
+        ? properties[key]
+        : definition.additionalProperties;
+      const missing = missingRequiredField(value[key], field, root, key, requiredKeys.has(key));
+      if (missing) return missing;
+    }
+  }
+  return null;
+}
+
 export function typeLabel(schema, value, root = schema) {
   const type = schemaType(schema, value, root);
   return (

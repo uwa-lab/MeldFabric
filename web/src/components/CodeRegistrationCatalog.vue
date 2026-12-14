@@ -2,11 +2,10 @@
 defineProps({
   items: { type: Array, default: () => [] },
   title: { type: String, default: "代码注册项" },
-  description: { type: String, default: "当前进程通过装饰器登记的代码能力。" },
   actionLabel: { type: String, default: "创建配置" },
   actionable: { type: Boolean, default: true },
   usageLabel: { type: String, default: "仅供配置引用" },
-  emptyText: { type: String, default: "当前进程还没有发现此类代码注册项。" },
+  emptyText: { type: String, default: "暂无注册项。请确认启动时已导入注册模块。" },
 });
 
 defineEmits(["create"]);
@@ -51,7 +50,6 @@ function memberLabel(item) {
     <header>
       <div>
         <h2>{{ title }}</h2>
-        <UiDescription>{{ description }}</UiDescription>
       </div>
       <span>{{ items.length }}</span>
     </header>
@@ -59,20 +57,22 @@ function memberLabel(item) {
       <article v-for="item in items" :key="item.id">
         <span class="code-catalog-mark">&lt;/&gt;</span>
         <div class="code-catalog-copy">
-          <div>
-            <strong>{{ item.name }}</strong>
-            <span>{{ kindLabel(item.kind) }}</span>
-          </div>
-          <UiDescription>{{ item.description }}</UiDescription>
+          <strong class="code-catalog-name" :title="item.name">{{ item.name }}</strong>
+          <UiDescription :title="item.description">{{ item.description }}</UiDescription>
           <footer>
-            <code>{{ item.python_path }}</code>
-            <small v-if="item.members?.length">{{ memberLabel(item) }}</small>
+            <code :title="item.python_path">{{ item.python_path }}</code>
+            <small v-if="item.members?.length" :title="memberLabel(item)">{{
+              memberLabel(item)
+            }}</small>
           </footer>
         </div>
-        <UiButton v-if="actionable" variant="secondary" @click="$emit('create', item)">
-          {{ actionLabel }}
-        </UiButton>
-        <span v-else class="code-catalog-usage">{{ usageLabel }}</span>
+        <div class="code-catalog-actions">
+          <span class="code-catalog-kind">{{ kindLabel(item.kind) }}</span>
+          <UiButton v-if="actionable" variant="secondary" @click="$emit('create', item)">
+            {{ actionLabel }}
+          </UiButton>
+          <span v-else class="code-catalog-usage">{{ usageLabel }}</span>
+        </div>
       </article>
     </div>
     <p v-else class="empty-state">{{ emptyText }}</p>

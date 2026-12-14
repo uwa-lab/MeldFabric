@@ -7,8 +7,10 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from a2a.types import Message, Part, Role, Task, TaskState, TaskStatus, TextPart
 from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meldfabric.domain.identity import identity_digest
 from meldfabric.errors import (
@@ -17,7 +19,6 @@ from meldfabric.errors import (
     ThreadBusyError,
 )
 from meldfabric.storage.database import AsyncDatabase
-from meldfabric.storage.migrations import SystemSchemaMigrator
 from meldfabric.storage.schema import (
     A2ATaskRecord,
     AgentRunRecord,
@@ -43,11 +44,6 @@ from meldfabric.storage.types import (
 class SystemRepository:
     def __init__(self, database: AsyncDatabase) -> None:
         self.database = database
-        self.schema_version = 0
-
-    async def initialize(self) -> None:
-        self.schema_version = await SystemSchemaMigrator(self.database.engine).migrate()
-        await self.cleanup_expired_runtime_state()
 
     @staticmethod
     def thread_lease_id(
@@ -60,14 +56,21 @@ class SystemRepository:
 
     @staticmethod
     async def _database_now(session) -> datetime:
-        value = await session.scalar(select(func.current_timestamp()))
+        dialect = session.bind.dialect.name
+        if dialect == "mysql":
+            clock = func.utc_timestamp()
+        elif dialect == "postgresql":
+            clock = func.timezone("UTC", func.clock_timestamp())
+        else:
+            clock = func.current_timestamp()
+        value = await session.scalar(select(clock))
         if isinstance(value, str):
             value = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if not isinstance(value, datetime):
-            value = datetime.now(UTC)
+            raise TypeError("the control database did not return a valid UTC timestamp")
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
-        return value.astimezone(UTC)
+        return value.astimezone(UTC).replace(microsecond=0)
 
     async def register_runtime_instance(
         self,
@@ -168,6 +171,7 @@ class SystemRepository:
                 .where(RuntimeInstanceRecord.id == instance_id)
                 .values(status="stopped", last_heartbeat_at=now, stopped_at=now)
             )
+            await self._fail_owned_a2a_tasks(session, {instance_id}, now, reason="INSTANCE_STOPPED")
 
     async def acquire_thread_lease(
         self,
@@ -295,6 +299,7 @@ class SystemRepository:
                     ThreadLeaseRecord.id == lease.id,
                     ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
                     ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                    ThreadLeaseRecord.run_id == lease.run_id,
                     ThreadLeaseRecord.expires_at > now,
                 )
                 .values(expires_at=expires_at, updated_at=now)
@@ -328,6 +333,7 @@ class SystemRepository:
                     ThreadLeaseRecord.id == lease.id,
                     ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
                     ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                    ThreadLeaseRecord.run_id == lease.run_id,
                 )
             )
             return bool(affected_rows(result))
@@ -388,48 +394,9 @@ class SystemRepository:
                 instance.status = "lost"
                 instance.stopped_at = now
 
-            abandoned_tasks = 0
-            if stale_ids:
-                tasks = list(
-                    (
-                        await session.scalars(
-                            select(A2ATaskRecord).where(
-                                A2ATaskRecord.owner_instance_id.in_(stale_ids),
-                                A2ATaskRecord.state.in_(["submitted", "working"]),
-                            )
-                        )
-                    ).all()
-                )
-                for task_record in tasks:
-                    payload = dict(task_record.task)
-                    payload["status"] = {
-                        "state": "failed",
-                        "message": {
-                            "kind": "message",
-                            "messageId": f"message_{uuid.uuid4().hex}",
-                            "role": "agent",
-                            "parts": [
-                                {
-                                    "kind": "text",
-                                    "text": (
-                                        "The runtime instance executing this task "
-                                        "became unavailable."
-                                    ),
-                                }
-                            ],
-                            "taskId": task_record.id,
-                            "contextId": task_record.context_id,
-                        },
-                        "timestamp": now.isoformat(),
-                    }
-                    payload.setdefault("metadata", {}).setdefault("meldfabric", {})[
-                        "failureReason"
-                    ] = "INSTANCE_LEASE_EXPIRED"
-                    task_record.task = payload
-                    task_record.state = "failed"
-                    task_record.owner_instance_id = None
-                    task_record.updated_at = now
-                    abandoned_tasks += 1
+            abandoned_tasks = await self._fail_owned_a2a_tasks(
+                session, stale_ids, now, reason="INSTANCE_LEASE_EXPIRED"
+            )
 
             return {
                 "leases": len(expired),
@@ -437,6 +404,49 @@ class SystemRepository:
                 "instances": len(stale_instances),
                 "a2a_tasks": abandoned_tasks,
             }
+
+    @staticmethod
+    async def _fail_owned_a2a_tasks(
+        session: AsyncSession, instance_ids: set[str], now: datetime, *, reason: str
+    ) -> int:
+        if not instance_ids:
+            return 0
+        owned = (
+            A2ATaskRecord.owner_instance_id.in_(instance_ids),
+            A2ATaskRecord.state.in_(("submitted", "working")),
+        )
+        count = 0
+        tasks = await session.scalars(select(A2ATaskRecord).where(*owned))
+        for record in tasks:
+            task = Task.model_validate(record.task)
+            task.status = TaskStatus(
+                state=TaskState.failed,
+                timestamp=now.isoformat(),
+                message=Message(
+                    message_id=f"message_{uuid.uuid4().hex}",
+                    role=Role.agent,
+                    task_id=task.id,
+                    context_id=task.context_id,
+                    parts=[
+                        Part(root=TextPart(text="The runtime executing this task is unavailable."))
+                    ],
+                ),
+            )
+            metadata = dict(task.metadata or {})
+            metadata.setdefault("meldfabric", {})["failureReason"] = reason
+            task.metadata = metadata
+            result = await session.execute(
+                update(A2ATaskRecord)
+                .where(A2ATaskRecord.id == task.id, *owned)
+                .values(
+                    task=task.model_dump(mode="json", by_alias=True, exclude_none=True),
+                    state="failed",
+                    owner_instance_id=None,
+                    updated_at=now,
+                )
+            )
+            count += affected_rows(result)
+        return count
 
     async def runtime_coordination_status(self) -> dict[str, Any]:
         async with self.database.session() as session:
@@ -695,9 +705,18 @@ class SystemRepository:
         local_agent_id: str,
         binding_id: str,
         parent_thread_id: str,
+        origin_run_id: str,
+        tool_use_id: str,
     ) -> str:
-        identity = ":".join([workspace_id, local_agent_id, binding_id, parent_thread_id])
-        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return identity_digest(
+            "a2a",
+            workspace_id,
+            local_agent_id,
+            binding_id,
+            parent_thread_id,
+            origin_run_id,
+            tool_use_id,
+        )
 
     async def get_remote_interaction(
         self,
@@ -707,7 +726,19 @@ class SystemRepository:
             record = await session.get(RemoteInteractionRecord, interaction_id)
             return self._stored_remote_interaction(record) if record is not None else None
 
-    async def put_remote_interaction(
+    async def remote_interactions_for_thread(
+        self, workspace_id: str, parent_thread_id: str
+    ) -> list[StoredRemoteInteraction]:
+        statement = select(RemoteInteractionRecord).where(
+            RemoteInteractionRecord.workspace_id == workspace_id,
+            RemoteInteractionRecord.parent_thread_id == parent_thread_id,
+        )
+        async with self.database.session() as session:
+            return [
+                self._stored_remote_interaction(row) for row in await session.scalars(statement)
+            ]
+
+    async def start_remote_interaction(
         self,
         *,
         interaction_id: str,
@@ -719,37 +750,35 @@ class SystemRepository:
         parent_thread_id: str,
         remote_thread_id: str,
         remote_run_id: str,
-        remote_context: dict[str, Any],
         stages: list[dict[str, Any]],
-        status: str = "pending",
     ) -> StoredRemoteInteraction:
         async with self.database.session() as session, session.begin():
-            record = await session.get(RemoteInteractionRecord, interaction_id)
-            if record is None:
-                record = RemoteInteractionRecord(
-                    id=interaction_id,
-                    workspace_id=workspace_id,
-                    local_agent_id=local_agent_id,
-                    binding_id=binding_id,
-                    remote_agent_id=remote_agent_id,
-                    user_id=user_id,
-                    parent_thread_id=parent_thread_id,
-                    remote_thread_id=remote_thread_id,
-                    remote_run_id=remote_run_id,
-                    remote_context=remote_context,
-                    stages=stages,
-                    status=status,
-                )
-                session.add(record)
-                await session.flush()
-            else:
-                record.remote_run_id = remote_run_id
-                record.remote_context = remote_context
-                record.stages = stages
-                record.status = status
-                record.updated_at = datetime.now(UTC)
-                await session.flush()
+            record = RemoteInteractionRecord(
+                id=interaction_id,
+                workspace_id=workspace_id,
+                local_agent_id=local_agent_id,
+                binding_id=binding_id,
+                remote_agent_id=remote_agent_id,
+                user_id=user_id,
+                parent_thread_id=parent_thread_id,
+                remote_thread_id=remote_thread_id,
+                remote_run_id=remote_run_id,
+                stages=stages,
+                status="pending",
+            )
+            session.add(record)
+            await session.flush()
             return self._stored_remote_interaction(record)
+
+    async def update_remote_interaction(
+        self, interaction_id: str, *, stages: list[dict[str, Any]], status: str = "pending"
+    ) -> None:
+        async with self.database.session() as session, session.begin():
+            await session.execute(
+                update(RemoteInteractionRecord)
+                .where(RemoteInteractionRecord.id == interaction_id)
+                .values(stages=stages, status=status, updated_at=datetime.now(UTC))
+            )
 
     async def delete_remote_interaction(self, interaction_id: str) -> bool:
         async with self.database.session() as session, session.begin():
@@ -770,7 +799,6 @@ class SystemRepository:
             parent_thread_id=record.parent_thread_id,
             remote_thread_id=record.remote_thread_id,
             remote_run_id=record.remote_run_id,
-            remote_context=dict(record.remote_context),
             stages=[dict(item) for item in record.stages],
             status=record.status,
         )
@@ -838,15 +866,35 @@ class SystemRepository:
         status: str,
         interrupt_ids: list[str] | None = None,
         terminal_reason: str | None = None,
-        owner_instance_id: str | None = None,
-        fencing_token: int | None = None,
+        lease: RuntimeLease | None = None,
+        superseded_record_id: str | None = None,
     ) -> bool:
         async with self.database.session() as session, session.begin():
             conditions = [AgentRunRecord.id == record_id]
-            if owner_instance_id is not None:
-                conditions.append(AgentRunRecord.owner_instance_id == owner_instance_id)
-            if fencing_token is not None:
-                conditions.append(AgentRunRecord.fencing_token == fencing_token)
+            if lease is not None:
+                now = await self._database_now(session)
+                # Lock the same row a competing Worker must update to take over.
+                owned = await session.execute(
+                    update(ThreadLeaseRecord)
+                    .where(
+                        ThreadLeaseRecord.id == lease.id,
+                        ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
+                        ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                        ThreadLeaseRecord.run_id == lease.run_id,
+                        ThreadLeaseRecord.expires_at > now,
+                    )
+                    .values(updated_at=now)
+                )
+                if not affected_rows(owned):
+                    return False
+                conditions.extend(
+                    [
+                        AgentRunRecord.status == "running",
+                        AgentRunRecord.run_id == lease.run_id,
+                        AgentRunRecord.owner_instance_id == lease.owner_instance_id,
+                        AgentRunRecord.fencing_token == lease.fencing_token,
+                    ]
+                )
             result = await session.execute(
                 update(AgentRunRecord)
                 .where(*conditions)
@@ -856,7 +904,17 @@ class SystemRepository:
                     terminal_reason=terminal_reason,
                 )
             )
-            return bool(affected_rows(result))
+            changed = bool(affected_rows(result))
+            if changed and superseded_record_id is not None:
+                await session.execute(
+                    update(AgentRunRecord)
+                    .where(
+                        AgentRunRecord.id == superseded_record_id,
+                        AgentRunRecord.status == "interrupted",
+                    )
+                    .values(status="resumed", interrupt_ids=[])
+                )
+            return changed
 
     async def get_paused_agent_run(
         self,
@@ -875,7 +933,8 @@ class SystemRepository:
                 AgentRunRecord.external_thread_id == external_thread_id,
                 AgentRunRecord.status == "interrupted",
             )
-            .order_by(AgentRunRecord.updated_at.desc())
+            .order_by(AgentRunRecord.updated_at.desc(), AgentRunRecord.created_at.desc())
+            .limit(1)
         )
         async with self.database.session() as session:
             record = await session.scalar(statement)
@@ -963,13 +1022,30 @@ class SystemRepository:
                         "A2A task id is already owned by another identity",
                         details={"task_id": task_id},
                     )
-                record.run_id = run_id
-                record.config_generation = config_generation
-                record.state = state
-                record.owner_instance_id = owner_instance_id
-                record.task = task
-                record.updated_at = datetime.now(UTC)
-                await session.flush()
+                # The SDK can consume a cancellation and a final execution event in
+                # separate requests or workers. A terminal response remains immutable.
+                terminal_states = ("completed", "failed", "canceled", "rejected")
+                if record.state not in terminal_states and (
+                    record.run_id == run_id
+                    or (record.state == "input-required" and state == "working")
+                ):
+                    await session.execute(
+                        update(A2ATaskRecord)
+                        .where(
+                            A2ATaskRecord.id == task_id,
+                            A2ATaskRecord.state == record.state,
+                            A2ATaskRecord.run_id == record.run_id,
+                        )
+                        .values(
+                            run_id=run_id,
+                            config_generation=config_generation,
+                            state=state,
+                            owner_instance_id=owner_instance_id,
+                            task=task,
+                            updated_at=datetime.now(UTC),
+                        )
+                    )
+                    await session.refresh(record)
             return self._stored_a2a_task(record)
 
     async def get_a2a_task(
@@ -987,6 +1063,19 @@ class SystemRepository:
         async with self.database.session() as session:
             record = await session.scalar(statement)
             return self._stored_a2a_task(record) if record is not None else None
+
+    async def has_a2a_context(self, context_id: str, *, agent_id: str, access_key_id: str) -> bool:
+        statement = (
+            select(A2ATaskRecord.id)
+            .where(
+                A2ATaskRecord.context_id == context_id,
+                A2ATaskRecord.agent_id == agent_id,
+                A2ATaskRecord.access_key_id == access_key_id,
+            )
+            .limit(1)
+        )
+        async with self.database.session() as session:
+            return await session.scalar(statement) is not None
 
     async def delete_a2a_task(
         self,
@@ -1086,6 +1175,7 @@ class SystemRepository:
             owner_instance_id=record.owner_instance_id,
             fencing_token=record.fencing_token,
             terminal_reason=record.terminal_reason,
+            parent_run_id=record.parent_run_id,
         )
 
     @staticmethod

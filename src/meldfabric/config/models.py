@@ -16,6 +16,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from meldfabric.config.structured import (
     validate_database_options,
@@ -31,11 +32,10 @@ from meldfabric.domain.enums import (
 from meldfabric.domain.names import (
     http_header_name,
     http_headers,
-    management_path,
     model_name,
     version_name,
 )
-from meldfabric.errors import ConfigurationError, PromptRenderError
+from meldfabric.errors import ConfigurationError, PromptRenderError, format_error_message
 from meldfabric.prompts import PromptRenderer
 
 Identifier = Annotated[
@@ -51,6 +51,8 @@ ResourceName = Annotated[
 ]
 PromptVersionName = Annotated[str, BeforeValidator(version_name)]
 JsonObject = Annotated[dict[str, Any], AfterValidator(validate_json_object)]
+ModelCategory = Literal["llm", "embedding", "rerank"]
+DEFAULT_DATABASE_REF = "db_default"
 
 
 class StrictModel(BaseModel):
@@ -97,11 +99,15 @@ class BaseResource(StrictModel):
 
 class DatabaseConnection(BaseResource):
     engine: DatabaseEngine
-    url: str
+    url: str = ""
     options: JsonObject = Field(default_factory=dict)
+    database_secret_ref: Identifier | None = None
+    use_agent_database: bool = False
 
     @model_validator(mode="after")
     def options_match_engine(self) -> DatabaseConnection:
+        if self.use_agent_database and (self.options or self.url or self.database_secret_ref):
+            raise ValueError("the default Agent database uses deployment settings")
         try:
             options = validate_database_options(
                 self.options,
@@ -112,7 +118,7 @@ class DatabaseConnection(BaseResource):
                 ),
             )
         except ConfigurationError as exc:
-            raise ValueError(exc.message) from exc
+            raise ValueError(format_error_message(exc.message, exc.details)) from exc
         object.__setattr__(self, "options", options)
         return self
 
@@ -145,13 +151,20 @@ class ModelResource(BaseResource):
     name: str = Field(default="model", min_length=1, max_length=512)
     provider_ref: Identifier
     model_name: str
-    protocol: Literal["chat_completions", "responses"] = "chat_completions"
+    category: ModelCategory = "llm"
+    protocol: Literal["chat_completions", "responses"] | None = None
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
     timeout_seconds: float | None = Field(default=None, gt=0)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
     max_retries: int | None = Field(default=None, ge=0)
     parameters: JsonObject = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def normalize_protocol(self) -> ModelResource:
+        protocol = (self.protocol or "chat_completions") if self.category == "llm" else None
+        object.__setattr__(self, "protocol", protocol)
+        return self
 
     @field_validator("parameters")
     @classmethod
@@ -211,7 +224,6 @@ class ToolResource(BaseResource):
     description: str = ""
     managed_by: ManagedBy = ManagedBy.CODE
     python_path: str | None = None
-    requires_sandbox: bool = False
     parameter_descriptions: dict[str, str] = Field(default_factory=dict)
 
 
@@ -243,8 +255,20 @@ class MCPServer(BaseResource):
 
 
 class SkillSource(BaseResource):
-    path: str
+    path: str | None = None
+    package_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     order: int = 0
+
+    @field_validator("enabled")
+    @classmethod
+    def always_enabled(cls, _value: bool) -> bool:
+        return True
+
+    @model_validator(mode="after")
+    def one_source(self) -> SkillSource:
+        if (self.path is None) == (self.package_digest is None):
+            raise ValueError("Skill source requires a directory path or a package digest")
+        return self
 
 
 class RegisteredPluginResource(BaseResource):
@@ -255,15 +279,6 @@ class RegisteredPluginResource(BaseResource):
     registration_id: Identifier
     registration_digest: str | None = None
     config: JsonObject = Field(default_factory=dict)
-
-
-class AgentSkillsPluginResource(BaseResource):
-    """Strands AgentSkills configuration backed by reusable Skill directories."""
-
-    kind: Literal["agent_skills"] = "agent_skills"
-    name: ResourceName
-    skill_source_refs: list[Identifier] = Field(min_length=1)
-    strict: bool = False
 
 
 class ContextOffloaderPluginResource(BaseResource):
@@ -289,10 +304,7 @@ class GoalLoopPluginResource(BaseResource):
 
 
 PluginResource = Annotated[
-    RegisteredPluginResource
-    | AgentSkillsPluginResource
-    | ContextOffloaderPluginResource
-    | GoalLoopPluginResource,
+    RegisteredPluginResource | ContextOffloaderPluginResource | GoalLoopPluginResource,
     Field(discriminator="kind"),
 ]
 
@@ -331,24 +343,17 @@ InterventionResource = Annotated[
 ]
 
 
-class SandboxProfile(BaseResource):
-    provider: str = "docker"
-    network_enabled: bool = False
-    cpu_limit: float | None = Field(default=None, gt=0)
-    memory_limit_mb: int | None = Field(default=None, gt=0)
-    timeout_seconds: int = Field(default=300, gt=0)
-    ttl_seconds: int = Field(default=900, gt=0)
-    config: JsonObject = Field(default_factory=dict)
+class RemoteAgentAuth(StrictModel):
+    kind: Literal["auto", "none", "bearer", "api_key", "oauth2"] = "auto"
+    header_name: str | None = None
+    client_id: str | None = None
+    token_url: str | None = None
+    scopes: list[str] = Field(default_factory=list)
 
-
-class ObservabilityProvider(BaseResource):
-    adapter: Literal["langfuse"] = "langfuse"
-    host: str
-    public_key: str
-    secret_key_ref: Identifier | None = None
-    sample_rate: float = Field(default=1.0, ge=0, le=1)
-    fail_closed: bool = False
-    environment: str | None = None
+    @field_validator("header_name")
+    @classmethod
+    def valid_header_name(cls, value: str | None) -> str | None:
+        return http_header_name(value) if value else None
 
 
 class RemoteAgent(BaseResource):
@@ -356,10 +361,8 @@ class RemoteAgent(BaseResource):
     description: str = ""
     managed_by: ManagedBy = ManagedBy.REMOTE
     base_url: str
+    auth: RemoteAgentAuth = Field(default_factory=RemoteAgentAuth)
     credential_secret_ref: Identifier | None = None
-    remote_service_id: str | None = None
-    remote_agent_id: str | None = None
-    protocols: list[str] = Field(default_factory=list)
     timeout_seconds: float = Field(default=60.0, gt=0)
 
 
@@ -374,6 +377,11 @@ class ToolBinding(ResourceBinding):
 
 class MCPBinding(ResourceBinding):
     mcp_ref: Identifier
+
+
+class SkillBinding(StrictModel):
+    skill_source_ref: Identifier
+    skill_name: str = Field(min_length=1, max_length=64)
 
 
 class PluginBinding(ResourceBinding):
@@ -467,7 +475,7 @@ class StructuredOutputConfig(StrictModel):
                     require_object=True,
                 )
             except ConfigurationError as exc:
-                raise ValueError(exc.message) from exc
+                raise ValueError(format_error_message(exc.message, exc.details)) from exc
         return self
 
 
@@ -486,6 +494,7 @@ class AgentDefinition(BaseResource):
     tool_bindings: list[ToolBinding] = Field(default_factory=list)
     mcp_bindings: list[MCPBinding] = Field(default_factory=list)
     remote_tool_bindings: list[RemoteToolBinding] = Field(default_factory=list)
+    skill_source_refs: list[SkillBinding] = Field(default_factory=list)
     plugin_bindings: list[PluginBinding] = Field(default_factory=list)
     hook_bindings: list[HookBinding] = Field(default_factory=list)
     intervention_bindings: list[InterventionBinding] = Field(default_factory=list)
@@ -498,8 +507,6 @@ class AgentDefinition(BaseResource):
     retry_strategy: RetryStrategyConfig = Field(default_factory=RetryStrategyConfig)
     structured_output: StructuredOutputConfig = Field(default_factory=StructuredOutputConfig)
     background_tasks: BackgroundTasksConfig = Field(default_factory=BackgroundTasksConfig)
-    sandbox_ref: Identifier | None = None
-    observability_ref: Identifier | None = None
 
 
 class OrchestrationSessionConfig(StrictModel):
@@ -666,7 +673,7 @@ OrchestrationDefinition = Annotated[
     Field(discriminator="kind"),
 ]
 
-EndpointProtocol = Literal["rest", "ag_ui", "meldfabric_remote", "a2a"]
+EndpointProtocol = Literal["rest", "ag_ui", "a2a"]
 
 
 def _default_endpoint_protocols() -> list[EndpointProtocol]:
@@ -703,8 +710,6 @@ class ResourcesConfig(StrictModel):
     plugins: list[PluginResource] = Field(default_factory=list)
     hooks: list[HookResource] = Field(default_factory=list)
     interventions: list[InterventionResource] = Field(default_factory=list)
-    sandbox_profiles: list[SandboxProfile] = Field(default_factory=list)
-    observability_providers: list[ObservabilityProvider] = Field(default_factory=list)
     remote_agents: list[RemoteAgent] = Field(default_factory=list)
 
     def iter_resources(self):
@@ -712,26 +717,13 @@ class ResourcesConfig(StrictModel):
             yield from getattr(self, field_name)
 
 
-class ManagementConfig(StrictModel):
-    path: str = "/admin"
-
-    @field_validator("path", mode="before")
-    @classmethod
-    def validate_path(cls, value: str) -> str:
-        return management_path(value)
-
-
 class RuntimeConfig(StrictModel):
     driver: Literal["embedded_fastapi"] = "embedded_fastapi"
-    host: str = "127.0.0.1"
-    port: int = Field(default=8000, ge=1, le=65535)
-    workers: int = Field(default=1, ge=1)
     maintenance_interval_seconds: int = Field(default=60, ge=5, le=3600)
-    management: ManagementConfig = Field(default_factory=ManagementConfig)
 
 
 class WorkspaceConfig(StrictModel):
-    schema_version: Literal["4"] = "4"
+    schema_version: Literal["9"] = "9"
     config_generation: int = Field(default=1, ge=1)
     workspace: WorkspaceInfo
     resources: ResourcesConfig = Field(default_factory=ResourcesConfig)
@@ -739,6 +731,20 @@ class WorkspaceConfig(StrictModel):
     orchestrations: list[OrchestrationDefinition] = Field(default_factory=list)
     endpoints: list[PublishedEndpoint] = Field(default_factory=list)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    default_database_ref: Identifier = DEFAULT_DATABASE_REF
+
+    def validate_default_database(self) -> None:
+        defaults = [
+            database for database in self.resources.databases if database.use_agent_database
+        ]
+        if (
+            len(defaults) != 1
+            or defaults[0].id != self.default_database_ref
+            or not defaults[0].enabled
+        ):
+            raise ConfigurationError(
+                "the default Agent database must use the deployment connection"
+            )
 
     @model_validator(mode="after")
     def validate_identity_and_references(self) -> WorkspaceConfig:
@@ -764,9 +770,10 @@ class WorkspaceConfig(StrictModel):
                 if count > 1
             ]
             if duplicate_names:
-                raise ValueError(
-                    f"resource names must be unique within {collection_name}: "
-                    f"{sorted(duplicate_names)}"
+                raise PydanticCustomError(
+                    "duplicate_name",
+                    "Names already exist in {collection}: {names}",
+                    {"collection": collection_name, "names": ", ".join(sorted(duplicate_names))},
                 )
         for label, collection in (
             ("Agent", self.agents),
@@ -779,7 +786,11 @@ class WorkspaceConfig(StrictModel):
                 if count > 1
             ]
             if duplicate_names:
-                raise ValueError(f"{label} names must be unique: {sorted(duplicate_names)}")
+                raise PydanticCustomError(
+                    "duplicate_name",
+                    "{entity} names already exist: {names}",
+                    {"entity": label, "names": ", ".join(sorted(duplicate_names))},
+                )
 
         bindings = [
             binding
@@ -810,8 +821,6 @@ class WorkspaceConfig(StrictModel):
             self._require_ref(by_id, model.provider_ref, f"model {model.id}.provider_ref")
             if model.provider_ref not in providers:
                 raise ValueError(f"model {model.id}.provider_ref must reference a model provider")
-            if model.enabled and not by_id[model.provider_ref].enabled:
-                raise ValueError(f"model {model.id}.provider_ref references a disabled provider")
 
         pools = {
             name: {item.id for item in getattr(self.resources, name)}
@@ -824,12 +833,22 @@ class WorkspaceConfig(StrictModel):
                 raise ValueError(f"{path} references disabled resource {reference!r}")
 
         def validate_agent(agent: AgentDefinition) -> None:
-            for name, pool in (
-                ("model_ref", "models"),
-                ("sandbox_ref", "sandbox_profiles"),
-                ("observability_ref", "observability_providers"),
-            ):
-                active_ref(getattr(agent, name), pool, f"agent {agent.id}.{name}")
+            if agent.model_ref is not None:
+                model = by_id.get(agent.model_ref)
+                if not isinstance(model, ModelResource) or model.category != "llm":
+                    raise ValueError(f"agent {agent.id}.model_ref must reference an LLM model")
+            skill_names: set[str] = set()
+            for binding in agent.skill_source_refs:
+                self._typed_ref(
+                    binding.skill_source_ref,
+                    pools["skill_sources"],
+                    f"agent {agent.id}.skill_source_refs",
+                )
+                if binding.skill_name in skill_names:
+                    raise ValueError(
+                        f"agent {agent.id} already mounts Skill {binding.skill_name!r}"
+                    )
+                skill_names.add(binding.skill_name)
             for name in ("session_manager", "memory_manager"):
                 storage = getattr(agent, name)
                 if storage is not None:
@@ -856,15 +875,6 @@ class WorkspaceConfig(StrictModel):
                         continue
                     if pool != "tools" or reference in pools[pool]:
                         active_ref(reference, pool, f"binding {binding.id}")
-                    if (
-                        pool == "tools"
-                        and reference in by_id
-                        and by_id[reference].requires_sandbox
-                        and agent.sandbox_ref is None
-                    ):
-                        raise ValueError(
-                            f"tool binding {binding.id} requires agent {agent.id} to bind a sandbox"
-                        )
             resumable_intervention = any(
                 binding.enabled
                 and isinstance(
@@ -882,10 +892,7 @@ class WorkspaceConfig(StrictModel):
             validate_agent(agent)
 
         for plugin in self.resources.plugins:
-            if isinstance(plugin, AgentSkillsPluginResource):
-                for reference in plugin.skill_source_refs:
-                    active_ref(reference, "skill_sources", f"plugin {plugin.id}.skill_source_refs")
-            elif isinstance(plugin, ContextOffloaderPluginResource):
+            if isinstance(plugin, ContextOffloaderPluginResource):
                 active_ref(plugin.database_ref, "databases", f"plugin {plugin.id}.database_ref")
         for intervention in self.resources.interventions:
             if isinstance(intervention, HumanInTheLoopInterventionResource):

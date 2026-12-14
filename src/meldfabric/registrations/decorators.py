@@ -304,25 +304,17 @@ def plugin_tool(
     id: str | None = None,
     name: str | None = None,
     description: str | None = None,
-    requires_sandbox: bool = False,
 ):
     """Mark one method as a tool owned by and mounted with its plugin."""
 
     def decorate(target: Callable[..., Any]):
         from meldfabric.tools.registry import build_tool_definition
 
-        if requires_sandbox:
-            raise CodeRegistrationError(
-                "plugin tools cannot use requires_sandbox because their instance state cannot "
-                "be reconstructed safely in an isolated process; register a standalone "
-                "@register.tool instead"
-            )
         definition = build_tool_definition(
             target,
             tool_id=id,
             name=name,
             description=description,
-            requires_sandbox=requires_sandbox,
             skip_first_parameter=True,
         )
         _attach_metadata(target, "__meldfabric_plugin_tool__", _PluginToolMarker(definition))

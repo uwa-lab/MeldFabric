@@ -66,6 +66,8 @@ def _interrupt_event(interrupt: dict[str, Any]) -> dict[str, Any]:
     message = "The Agent is waiting for external input."
     if isinstance(reason, dict):
         message = str(reason.get("message") or reason.get("description") or message)
+    elif isinstance(reason, str) and reason:
+        message = reason
     return {
         "type": "RUN_INPUT_REQUIRED",
         "threadId": None,

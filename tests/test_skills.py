@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
-from meldfabric.config.defaults import create_default_config
+from fastapi.testclient import TestClient
+
 from meldfabric.config.models import SkillSource
-from meldfabric.skills import SkillManager
+from tests.support.workspace import prepare_test_kit
+from tests.test_management_api import auth, catalog_digest, generation
 
 
 def write_skill(root: Path, name: str, description: str) -> None:
@@ -16,37 +21,156 @@ def write_skill(root: Path, name: str, description: str) -> None:
     )
 
 
-def test_skill_scan_reports_deterministic_overrides_and_errors(tmp_path: Path) -> None:
-    base = tmp_path / "base-skills"
-    project = tmp_path / "project-skills"
-    write_skill(base, "review", "Base review workflow")
-    write_skill(base, "research", "Research workflow")
-    write_skill(project, "review", "Project review workflow")
-    broken = project / "broken"
-    broken.mkdir(parents=True)
-    (broken / "SKILL.md").write_text("not-frontmatter", encoding="utf-8")
-
-    config = create_default_config()
-    config.resources.skill_sources = [
-        SkillSource(id="skills_base", name="base", path=str(base), order=10),
-        SkillSource(id="skills_project", name="project", path=str(project), order=20),
-        SkillSource(
-            id="skills_missing",
-            name="missing",
-            path=str(tmp_path / "missing"),
-            order=30,
-        ),
-    ]
-    catalog = SkillManager(config_dir=tmp_path).scan_workspace(config)
-
-    effective = {item.name: item for item in catalog.effective_skills}
-    base_review = next(
-        item
-        for item in catalog.all_skills
-        if item.name == "review" and item.source_id == "skills_base"
+def test_directory_source_loads_only_bound_skills(tmp_path: Path) -> None:
+    write_skill(tmp_path, "review", "Review workflow")
+    write_skill(tmp_path, "duplicate", "Directory Skill")
+    (tmp_path / "notes-workflow.md").write_text(
+        "---\nname: notes\ndescription: Summarize notes\n---\nSummarize the decisions.",
+        encoding="utf-8",
     )
-    assert effective["review"].source_id == "skills_project"
-    assert base_review.effective is False
-    assert base_review.overridden_by == "skills_project"
-    assert catalog.sources[1].status == "partial"
-    assert catalog.sources[2].status == "error"
+    (tmp_path / "another-duplicate.md").write_text(
+        "---\nname: duplicate\ndescription: Another Skill\n---\nInstructions",
+        encoding="utf-8",
+    )
+    (tmp_path / "README.md").write_text("Ordinary documentation", encoding="utf-8")
+
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    source = SkillSource(id="skills_team", name="Team Skills", path=".")
+    config = asyncio.run(
+        kit.apatch_config(
+            {
+                "resources": {"skill_sources": [source.model_dump(mode="json")]},
+                "agents": [
+                    {
+                        "id": f"agent_{name}",
+                        "name": name,
+                        "skill_source_refs": [{"skill_source_ref": source.id, "skill_name": name}],
+                    }
+                    for name in ("notes", "review")
+                ],
+            }
+        )
+    ).config
+    scan = kit.skills.scan_source(config.resources.skill_sources[0])
+    assert scan.status == "partial"
+    assert {skill.name: skill.standalone for skill in scan.skills} == {
+        "notes": True,
+        "review": False,
+    }
+    assert scan.errors == ("Duplicate Skill name 'duplicate' in this source",)
+    for agent in config.agents:
+        [skill] = kit.skills.runtime_skills(config, agent.skill_source_refs)
+        assert skill.name == agent.name
+
+
+def test_imported_skill_package_is_immutable_and_survives_restore(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("MELDFABRIC_MASTER_KEY", "skill-package-test-master-key")
+    system_db = f"sqlite:///{tmp_path / 'system.db'}"
+    kit = prepare_test_kit(system_db, state_dir=tmp_path / "primary", admin_key="test-admin-key")
+    manifest = b"---\nname: review\ndescription: Review the result\n---\n"
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("review/SKILL.md", manifest + b"Review instructions")
+        archive.writestr("review/scripts/check.py", "print('Check the report')\n")
+        archive.writestr("review/references/internal/checklist.md", "Run the checks")
+        archive.writestr(
+            "notes/SKILL.md", "---\nname: notes\ndescription: Summarize notes\n---\nTake notes."
+        )
+    invalid = BytesIO()
+    with ZipFile(invalid, "w") as archive:
+        archive.writestr("SKILL.md", manifest + b"invalid package")
+        archive.writestr("../outside.md", "outside the package")
+
+    def mutation(client):
+        return {
+            "expected_generation": generation(client),
+            "expected_catalog_digest": catalog_digest(client),
+        }
+
+    def apply(client):
+        response = client.post("/admin/runtime/apply", headers=auth(), json=mutation(client))
+        assert response.is_success, response.text
+
+    with TestClient(kit.create_app()) as client:
+        base = "/admin/resources/skill-sources"
+        files = [
+            ("files", ("skills.zip", package.getvalue(), "application/zip")),
+            ("files", ("invalid.zip", invalid.getvalue(), "application/zip")),
+        ]
+        preview = client.post(f"{base}/import-preview", headers=auth(), files=files)
+        assert preview.is_success, preview.text
+        assert "invalid file path" in preview.json()["errors"][0]
+        uploaded = client.post(
+            f"{base}/import",
+            params=mutation(client),
+            headers=auth(),
+            files=files,
+            data={"selected": [item["id"] for item in preview.json()["items"]]},
+        )
+        assert uploaded.is_success, uploaded.text
+        skills = {item["name"]: item for item in uploaded.json()["items"]}
+        skill, notes = skills["review"], skills["notes"]
+        skill_id = skill["id"]
+        client.portal.call(
+            kit.apatch_config,
+            {
+                "agents": [
+                    {
+                        "id": "agent_review",
+                        "name": "Reviewer",
+                        "skill_source_refs": [
+                            {"skill_source_ref": skill_id, "skill_name": "review"}
+                        ],
+                    }
+                ]
+            },
+        )
+        snapshot = client.portal.call(kit.acreate_config_snapshot)
+
+        expected = mutation(client)
+        updated = {**skill, "package_digest": notes["package_digest"]}
+        resource_url = f"/admin/resources/skill_sources/{skill_id}"
+        patched = client.patch(
+            "/admin/config",
+            headers=auth(),
+            json={**expected, "patch": {"resources": {"skill_sources": [updated, notes]}}},
+        )
+        assert patched.status_code == 422, patched.text
+        assert "Imported Skill packages are immutable" in patched.text
+        assert generation(client) == expected["expected_generation"]
+        edited = client.put(
+            resource_url, headers=auth(), json={"resource": {**skill, "order": 1}, **expected}
+        )
+        assert edited.is_success, edited.text
+        apply(client)
+
+        backup_url = f"sqlite:///{tmp_path / 'backup.db'}"
+        backup = client.post(
+            "/admin/system/backups",
+            headers=auth(),
+            json={"engine": "sqlite", "url": backup_url, "admin_key": "test-admin-key"},
+        )
+        assert backup.is_success, backup.text
+
+    restored = prepare_test_kit(
+        backup_url, state_dir=tmp_path / "restored", admin_key="test-admin-key"
+    )
+    with TestClient(restored.create_app()) as client:
+        deleted = client.delete(resource_url, params=mutation(client), headers=auth())
+        assert deleted.is_success, deleted.text
+        assert not restored.config.agents[0].skill_source_refs
+        rollback = client.post(
+            f"/admin/config/snapshots/{snapshot.version}/restore",
+            headers=auth(),
+            json={"confirm": True, **mutation(client)},
+        )
+        assert rollback.is_success, rollback.text
+        apply(client)
+        [review] = restored.skills.runtime_skills(
+            restored.runtime_config, restored.runtime_config.agents[0].skill_source_refs
+        )
+        assert review.instructions == "Review instructions"
+        assert (review.path / "scripts/check.py").read_text() == "print('Check the report')\n"
+        assert (review.path / "references/internal/checklist.md").read_text() == "Run the checks"

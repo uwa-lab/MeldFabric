@@ -31,12 +31,6 @@
 .management-hero > div:first-child {
   min-width: 0;
 }
-.management-hero h1 {
-  margin-top: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .management-hero > div:first-child > .ui-description {
   max-width: 760px;
   font-size: var(--font-13);
@@ -103,6 +97,15 @@
   line-height: 1.15;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.config-progress strong.success {
+  color: var(--success);
+}
+.config-progress strong.warning {
+  color: var(--warning);
+}
+.config-progress strong.unknown {
+  color: var(--muted);
 }
 .config-progress p {
   min-width: 0;
@@ -275,6 +278,21 @@
   align-items: center;
   gap: 12px;
 }
+.workspace-card > dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin: 0;
+}
+.workspace-card > dl > div {
+  flex: 1 1 auto;
+  min-width: min(120px, 100%);
+}
+.workspace-card > dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
 .workspace-fields {
   display: grid;
   gap: 16px;
@@ -312,8 +330,7 @@
   background: var(--ink-control-muted);
 }
 .runtime-console header small,
-.runtime-console > p,
-.runtime-console footer small {
+.runtime-console footer .ui-description {
   color: var(--ink-muted);
 }
 .console-grid {
@@ -325,12 +342,28 @@
 .console-grid label {
   min-width: 0;
   display: grid;
+  align-content: start;
   gap: 5px;
 }
-.console-grid label > span {
+.console-label {
   color: var(--ink-muted);
   font-size: var(--font-10);
   letter-spacing: 0.07em;
+}
+.console-field {
+  min-width: 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.console-field.locked .console-input {
+  padding-right: 34px;
+}
+.console-field > .icon {
+  position: absolute;
+  right: 10px;
+  color: var(--ink-control-muted);
+  pointer-events: none;
 }
 .console-input {
   width: 100%;
@@ -341,31 +374,16 @@
   background: var(--ink-control-bg);
   color: var(--white);
 }
+.console-input[readonly] {
+  color: var(--ink-control-muted);
+}
 .runtime-console > footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
   margin: 0 20px;
   padding: 15px 0;
   border-top: 1px solid var(--ink-chip);
 }
-.runtime-console > footer > div {
-  display: flex;
-  flex-direction: column;
-}
-.runtime-console > footer .toggle-label {
-  color: var(--ink-muted);
-}
-.runtime-console > footer .toggle-switch input:checked + .toggle-track {
-  background: var(--white);
-}
-.runtime-console > footer .toggle-switch input:checked + .toggle-track span {
-  background: var(--ink);
-}
-.runtime-console > p {
-  padding: 0 20px 18px;
-  font-size: var(--font-11);
+.console-actions {
+  flex-shrink: 0;
 }
 .snapshot-workbench {
   padding: 22px;
@@ -513,7 +531,7 @@
   min-height: 0;
   display: grid;
   gap: 42px;
-  padding-right: 6px;
+  padding-bottom: var(--main-content-padding-bottom);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -554,7 +572,6 @@
   gap: 16px;
   padding: 10px 12px 10px 16px;
   background: var(--soft);
-  border-bottom: 1px solid var(--line);
 }
 .code-example > header > div {
   min-width: 0;
@@ -1163,13 +1180,35 @@
 .generated-key-dialog > code {
   padding: 14px;
   border: 1px solid var(--line);
+  border-radius: var(--radius-md);
   background: var(--soft);
   font-size: var(--font-13);
+  overflow-wrap: anywhere;
   user-select: all;
 }
-.generated-key-dialog > p {
-  color: var(--muted);
+.generated-key-dialog,
+.endpoint-key-connections,
+.endpoint-key-connections > section,
+.endpoint-key-examples {
+  grid-template-columns: minmax(0, 1fr);
+}
+.endpoint-key-connections,
+.endpoint-key-connections > section,
+.endpoint-key-examples {
+  display: grid;
+  gap: 10px;
+}
+.endpoint-key-connections .technical-id.has-detail {
+  grid-template-columns: clamp(72px, 12vw, 86px) minmax(0, 1fr) 30px 32px;
+}
+.endpoint-key-connections .technical-id > em {
+  text-align: right;
+}
+.generated-key-dialog > .disclosure .disclosure-trigger {
   font-size: var(--font-12);
+}
+.generated-key-dialog > .disclosure .disclosure-content {
+  padding-top: 8px;
 }
 
 @media (max-width: 1100px) {

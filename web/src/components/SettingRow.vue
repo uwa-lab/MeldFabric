@@ -11,7 +11,7 @@ const root = ref();
 function connectAccessibleNames() {
   nextTick(() => {
     const controls = root.value?.querySelectorAll(
-      "input, textarea, select, button[role='combobox'], button[role='switch']",
+      "input:not([aria-hidden='true']), textarea, select, button[role='combobox'], button[role='switch']",
     );
     controls?.forEach((control, index) => {
       const hasTextLabel = [...(control.labels || [])].some((label) =>
@@ -36,7 +36,7 @@ onUpdated(connectAccessibleNames);
 <template>
   <section ref="root" class="setting-row">
     <div class="setting-row-copy">
-      <h4>{{ title }}<span v-if="required" class="required">*</span></h4>
+      <h4>{{ title }}<RequiredMark v-if="required" /></h4>
       <UiDescription v-if="description">{{ description }}</UiDescription>
     </div>
     <div class="setting-row-control"><slot /></div>

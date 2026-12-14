@@ -18,10 +18,10 @@ import base64
 import hashlib
 import inspect
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Union
 
-import httpx
 from pydantic import BaseModel, Field, create_model
 from strands import Agent
 from strands.agent.conversation_manager import (
@@ -37,13 +37,12 @@ from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.config.models import (
     AgentAsToolOrchestration,
     AgentDefinition,
-    AgentSkillsPluginResource,
     ContextOffloaderPluginResource,
     GoalLoopPluginResource,
     GraphOrchestration,
     HumanInTheLoopInterventionResource,
     ModelCapabilities,
-    PublishedEndpoint,
+    OrchestrationDefinition,
     RegisteredInterventionResource,
     RegisteredPluginResource,
     SwarmOrchestration,
@@ -53,8 +52,6 @@ from meldfabric.config.models import (
 )
 from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
-    AgentDisabledError,
-    AgentNotFoundError,
     AgentNotReadyError,
     AgentRunError,
     InterruptResumeError,
@@ -65,13 +62,7 @@ from meldfabric.errors import (
 from meldfabric.identity import UserIdentity
 from meldfabric.prompts.renderer import PromptRenderer
 from meldfabric.registrations import RegistrationRuntime, extension_close_callback
-from meldfabric.remote.models import RemoteCallContext
-from meldfabric.sandbox import SandboxContext
-from meldfabric.tools import (
-    ToolDefinition,
-    build_sandboxed_strands_tool,
-    build_strands_tool,
-)
+from meldfabric.tools import ToolDefinition, build_strands_tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -81,7 +72,6 @@ if TYPE_CHECKING:
     from meldfabric.mcp import MCPManager
     from meldfabric.models import ModelAdapterRegistry
     from meldfabric.remote import RemoteAgentManager
-    from meldfabric.sandbox import SandboxManager
     from meldfabric.skills import SkillManager
     from meldfabric.storage import SecretReader
     from meldfabric.storage.database import AsyncDatabase
@@ -161,18 +151,15 @@ class ExecutableInstance:
     root: Any
     primary: Agent
     agents: list[Agent] = field(default_factory=list)
-    close_callbacks: list[Callable[[], Awaitable[Any]]] = field(default_factory=list)
 
     async def close(self) -> None:
-        # Preserve lifecycle order: flush Agent-owned state, then close code extensions,
-        # finally release orchestration clients and other compiler-owned resources.
+        # Flush Agent-owned state before closing code extensions.
         await _close_group(agent.shutdown_async for agent in reversed(self.agents))
         await _close_group(
             callback
             for agent in reversed(self.agents)
             for callback in reversed(getattr(agent, "_meldfabric_extension_closers", ()))
         )
-        await _close_group(reversed(self.close_callbacks))
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,8 +178,6 @@ class AgentBlueprint:
     session_storage: Storage | None
     memory_database: AsyncDatabase | None
     context_offloader_storages: dict[str, Storage]
-    sandbox_manager: SandboxManager | None
-    sandbox_profile: Any | None
     structured_output_model: type[BaseModel] | None
 
     async def create(
@@ -249,21 +234,6 @@ class AgentBlueprint:
             else None
         )
         retry_strategy = self._retry_strategy()
-        sandbox = None
-        if self.sandbox_profile is not None:
-            if self.sandbox_manager is None:
-                raise AgentNotReadyError("the configured Strands sandbox adapter is unavailable")
-            sandbox = await self.sandbox_manager.create_strands_sandbox(
-                self.sandbox_profile,
-                context=SandboxContext(
-                    workspace_id=self.workspace_id,
-                    agent_id=definition.id,
-                    user_id=user_id,
-                    thread_id=thread_id,
-                    config_generation=self.config_generation,
-                ),
-            )
-
         _validate_runtime_tool_names(
             [*self.tools, *(extra_tools or [])],
             plugins,
@@ -300,7 +270,6 @@ class AgentBlueprint:
                     if definition.session_manager is not None
                     else False
                 ),
-                sandbox=sandbox,
                 storage=None if as_orchestration_node else self.session_storage,
                 background_tasks=definition.background_tasks.enabled,
                 trace_attributes=trace_attributes,
@@ -383,7 +352,6 @@ class ExecutableBlueprint:
 
 @dataclass(frozen=True, slots=True)
 class StrandsCompiledExecutable:
-    endpoint_id: str
     primary_agent_id: str
     config_generation: int
     blueprint: ExecutableBlueprint
@@ -396,7 +364,6 @@ class StrandsCompiledExecutable:
         user_id: str,
         thread_id: str,
         identity: UserIdentity | None = None,
-        remote_context: RemoteCallContext | None = None,
     ) -> NativeExecutionResult:
         completed: NativeExecutionResult | None = None
         async for event in self.stream(
@@ -404,7 +371,6 @@ class StrandsCompiledExecutable:
             user_id=user_id,
             thread_id=thread_id,
             identity=identity,
-            remote_context=remote_context,
         ):
             if isinstance(event, NativeExecutionResult):
                 completed = event
@@ -418,30 +384,28 @@ class StrandsCompiledExecutable:
         *,
         user_id: str,
         thread_id: str,
-        remote_context: RemoteCallContext | None = None,
         metadata: dict[str, Any] | None = None,
         trace_attributes: dict[str, Any] | None = None,
         identity: UserIdentity | None = None,
         endpoint_id: str | None = None,
         run_id: str | None = None,
+        origin_run_id: str | None = None,
     ):
         instance = await self.blueprint.create(
             user_id=user_id,
             thread_id=thread_id,
             trace_attributes=trace_attributes,
             identity=identity,
-            endpoint_id=endpoint_id or self.endpoint_id,
+            endpoint_id=endpoint_id,
             run_id=run_id,
         )
         prompt = self._prompt(instance.primary, runtime_input)
         if not isinstance(instance.root, Agent):
-            prompt = self._multiagent_input(prompt)
+            prompt = self._multiagent_input(prompt, run_id=run_id)
         invocation_state = {
             "meldfabric_internal_thread_id": thread_id,
             "meldfabric_user_id": user_id,
-            "meldfabric_remote_context": (
-                remote_context.model_dump(mode="json") if remote_context is not None else None
-            ),
+            "meldfabric_origin_run_id": origin_run_id or run_id or uuid.uuid4().hex,
             "metadata": dict(metadata or {}),
         }
         result = None
@@ -475,6 +439,54 @@ class StrandsCompiledExecutable:
                 structured_output=getattr(result, "structured_output", None),
                 metrics=getattr(result, "metrics", None),
             )
+        finally:
+            await instance.close()
+
+    async def abandon_interrupt(self, *, user_id: str, thread_id: str) -> None:
+        """Finish a suspended Agent turn without running any of its pending tools."""
+        if self.blueprint.kind != "agent":
+            return
+        instance = await self.blueprint.create(user_id=user_id, thread_id=thread_id)
+        agent = instance.primary
+        try:
+            manager = agent._session_manager
+            if not isinstance(manager, SnapshotSessionManager):
+                return
+            snapshot = agent.take_snapshot(preset="session")
+            interrupted = snapshot.data["interrupt_state"]
+            if not interrupted["activated"]:
+                return
+            messages = snapshot.data["messages"]
+            pending = interrupted.get("pending_tool_execution") or {}
+            assistant = pending.get("assistant_message")
+            if messages and messages[-1]["role"] == "assistant":
+                # Keep the transcript valid for model providers requiring a tool result.
+                completed = {
+                    result["toolUseId"]: result
+                    for result in pending.get("completed_tool_results", [])
+                }
+                last = messages[-1]
+                if assistant is not None and last != assistant:
+                    completed = {}
+                results = []
+                for block in last["content"]:
+                    if "toolUse" in block:
+                        tool_id = block["toolUse"]["toolUseId"]
+                        results.append(
+                            {
+                                "toolResult": completed.get(tool_id)
+                                or {
+                                    "toolUseId": tool_id,
+                                    "status": "error",
+                                    "content": [{"text": "The pending tool call was canceled."}],
+                                }
+                            }
+                        )
+                if results:
+                    messages.append({"role": "user", "content": results})
+            snapshot.data["interrupt_state"] = {"interrupts": {}, "context": {}, "activated": False}
+            agent.load_snapshot(snapshot)
+            await manager.save_snapshot(agent, is_latest=True)
         finally:
             await instance.close()
 
@@ -556,13 +568,22 @@ class StrandsCompiledExecutable:
             )
         return normalized
 
-    @staticmethod
-    def _multiagent_input(prompt: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _multiagent_input(
+        self, prompt: list[dict[str, Any]], *, run_id: str | None
+    ) -> list[dict[str, Any]]:
         if all("interruptResponse" in item for item in prompt):
             return prompt
         latest = next((item for item in reversed(prompt) if item.get("role") == "user"), None)
         if latest is None or not latest.get("content"):
             raise AgentRunError("a multi-Agent execution requires a new user message")
+        if len(prompt) > 1:
+            logger.warning(
+                "%s %s discarded %d messages in run %s. Only the last user message is used",
+                self.blueprint.kind,
+                self.blueprint.executable_id,
+                len(prompt) - 1,
+                run_id,
+            )
         return latest["content"]
 
     def _content_blocks(self, content: Any) -> list[dict[str, Any]]:
@@ -637,7 +658,6 @@ class NativeStrandsCompiler:
         mcp_manager: MCPManager,
         remote_agent_manager: RemoteAgentManager,
         skill_manager: SkillManager,
-        sandbox_manager: SandboxManager,
         tool_definitions: dict[str, ToolDefinition] | None = None,
     ) -> None:
         self.model_adapters = model_adapters
@@ -648,37 +668,47 @@ class NativeStrandsCompiler:
         self.mcp_manager = mcp_manager
         self.remote_agent_manager = remote_agent_manager
         self.skill_manager = skill_manager
-        self.sandbox_manager = sandbox_manager
         self.tool_definitions = tool_definitions or {}
         self._agents: dict[str, AgentBlueprint] = {}
 
-    async def compile_endpoint(
+    async def compile_target(
         self,
         config: WorkspaceConfig,
-        endpoint_id: str,
+        *,
+        target_type: Literal["agent", "orchestration"],
+        target_ref: str,
     ) -> StrandsCompiledExecutable:
-        endpoint = next((item for item in config.endpoints if item.id == endpoint_id), None)
-        if endpoint is None:
-            raise AgentNotFoundError(f"published endpoint {endpoint_id!r} does not exist")
-        if not endpoint.enabled:
-            raise AgentDisabledError(f"published endpoint {endpoint_id!r} is disabled")
-        blueprint = await self._compile_executable(config, endpoint)
-        capabilities = await self._primary_capabilities(config, endpoint)
+        if target_type == "agent":
+            agent_blueprint = await self._agent(config, target_ref)
+
+            async def create_agent(**runtime: Any) -> ExecutableInstance:
+                agent = await agent_blueprint.create(**runtime)
+                return ExecutableInstance(root=agent, primary=agent, agents=[agent])
+
+            blueprint = ExecutableBlueprint(target_ref, "agent", create_agent)
+            primary_agent_id = target_ref
+            capabilities = agent_blueprint.model_capabilities
+        else:
+            orchestration = next(
+                (item for item in config.orchestrations if item.id == target_ref),
+                None,
+            )
+            if orchestration is None or not orchestration.enabled:
+                raise AgentNotReadyError(f"orchestration {target_ref!r} is unavailable")
+            primary_agent_id = self._primary_agent_ref(orchestration)
+            blueprint = await self._compile_orchestration(config, orchestration)
+            capabilities = await self._orchestration_capabilities(
+                config, orchestration, primary_agent_id
+            )
         return StrandsCompiledExecutable(
-            endpoint_id=endpoint.id,
-            primary_agent_id=self._primary_agent_ref(config, endpoint),
+            primary_agent_id=primary_agent_id,
             config_generation=config.config_generation,
             blueprint=blueprint,
             model_capabilities=capabilities,
         )
 
     @staticmethod
-    def _primary_agent_ref(config: WorkspaceConfig, endpoint: PublishedEndpoint) -> str:
-        if endpoint.target_type == "agent":
-            return endpoint.target_ref
-        orchestration = next(
-            item for item in config.orchestrations if item.id == endpoint.target_ref
-        )
+    def _primary_agent_ref(orchestration: OrchestrationDefinition) -> str:
         if isinstance(orchestration, AgentAsToolOrchestration):
             return orchestration.coordinator_ref
         if isinstance(orchestration, SwarmOrchestration):
@@ -698,27 +728,13 @@ class NativeStrandsCompiler:
                 for task in orchestration.tasks
                 if task.id == orchestration.primary_task_ref
             )
-        raise AgentNotReadyError("the endpoint has no primary Agent")
+        raise AgentNotReadyError("the orchestration has no primary Agent")
 
-    async def _compile_executable(
+    async def _compile_orchestration(
         self,
         config: WorkspaceConfig,
-        endpoint: PublishedEndpoint,
+        orchestration: OrchestrationDefinition,
     ) -> ExecutableBlueprint:
-        if endpoint.target_type == "agent":
-            blueprint = await self._agent(config, endpoint.target_ref)
-
-            async def create_agent(**runtime: Any) -> ExecutableInstance:
-                agent = await blueprint.create(**runtime)
-                return ExecutableInstance(root=agent, primary=agent, agents=[agent])
-
-            return ExecutableBlueprint(endpoint.target_ref, "agent", create_agent)
-        orchestration = next(
-            (item for item in config.orchestrations if item.id == endpoint.target_ref),
-            None,
-        )
-        if orchestration is None or not orchestration.enabled:
-            raise AgentNotReadyError(f"orchestration {endpoint.target_ref!r} is unavailable")
         if isinstance(orchestration, AgentAsToolOrchestration):
             return await self._agent_as_tool(config, orchestration)
         if isinstance(orchestration, SwarmOrchestration):
@@ -838,12 +854,11 @@ class NativeStrandsCompiler:
         storage = self._orchestration_storage(orchestration)
 
         async def create(**runtime: Any) -> ExecutableInstance:
-            from a2a.client import ClientConfig
-            from strands.agent.a2a_agent import A2AAgent
             from strands.multiagent import GraphBuilder
 
+            from meldfabric.remote.graph import RemoteGraphNode
+
             agents: list[Agent] = []
-            remote_clients: list[httpx.AsyncClient] = []
             graph_nodes: dict[str, Any] = {}
             builder = GraphBuilder()
             try:
@@ -855,31 +870,10 @@ class NativeStrandsCompiler:
                         agents.append(graph_agent)
                     else:
                         resource = remote_resources[node.id]
-                        if "a2a/0.3" not in resource.protocols:
-                            raise AgentNotReadyError(
-                                f"remote Agent {resource.id!r} does not advertise native A2A"
-                            )
-                        if resource.credential_secret_ref is None or self.secrets is None:
-                            raise AgentNotReadyError(
-                                f"remote Agent {resource.id!r} has no A2A credential configured"
-                            )
-                        credential = await self.secrets.get_secret(resource.credential_secret_ref)
-                        if credential is None:
-                            raise AgentNotReadyError(
-                                f"remote Agent credential for {resource.id!r} was not found"
-                            )
-                        client = httpx.AsyncClient(
-                            headers={"Authorization": f"Bearer {credential}"},
-                            timeout=resource.timeout_seconds,
+                        client = await self.remote_agent_manager.client_for(
+                            resource, revision=config.config_generation
                         )
-                        remote_clients.append(client)
-                        graph_agent = A2AAgent(
-                            resource.base_url,
-                            name=resource.name,
-                            description=resource.description,
-                            timeout=max(1, int(resource.timeout_seconds)),
-                            client_config=ClientConfig(httpx_client=client, streaming=True),
-                        )
+                        graph_agent = RemoteGraphNode(client, name=resource.name)
                     graph_nodes[node.id] = graph_agent
                     builder.add_node(graph_agent, node_id=node.id)
                 for edge in orchestration.edges:
@@ -919,15 +913,10 @@ class NativeStrandsCompiler:
                     root=root,
                     primary=primary,
                     agents=agents,
-                    close_callbacks=[client.aclose for client in remote_clients],
                 )
             except BaseException:
                 await asyncio.gather(
                     *(agent.shutdown_async() for agent in reversed(agents)),
-                    return_exceptions=True,
-                )
-                await asyncio.gather(
-                    *(client.aclose() for client in reversed(remote_clients)),
                     return_exceptions=True,
                 )
                 raise
@@ -1000,20 +989,6 @@ class NativeStrandsCompiler:
         plugins, offload_storages = self._plugin_factories(config, definition)
         hooks = self._hook_factories(config, definition)
         interventions = self._intervention_factories(config, definition)
-        sandbox_profile = (
-            next(
-                (
-                    item
-                    for item in config.resources.sandbox_profiles
-                    if item.id == definition.sandbox_ref and item.enabled
-                ),
-                None,
-            )
-            if definition.sandbox_ref
-            else None
-        )
-        if definition.sandbox_ref and sandbox_profile is None:
-            raise AgentNotReadyError(f"sandbox {definition.sandbox_ref!r} is unavailable")
         blueprint = AgentBlueprint(
             workspace_id=config.workspace.id,
             config_generation=config.config_generation,
@@ -1029,8 +1004,6 @@ class NativeStrandsCompiler:
             session_storage=session_storage,
             memory_database=memory_database,
             context_offloader_storages=offload_storages,
-            sandbox_manager=self.sandbox_manager,
-            sandbox_profile=sandbox_profile,
             structured_output_model=_structured_output_model(definition),
         )
         self._agents[agent_id] = blueprint
@@ -1065,7 +1038,6 @@ class NativeStrandsCompiler:
                     display_name=registered_definition.display_name,
                     description=registered_definition.description,
                     python_path=registered_definition.python_path,
-                    requires_sandbox=registered_definition.requires_sandbox,
                 ),
             )
         compiled: list[Any] = []
@@ -1080,19 +1052,14 @@ class NativeStrandsCompiler:
             if resource.name in names:
                 raise AgentNotReadyError(f"duplicate tool name {resource.name!r}")
             names.add(resource.name)
-            if resource.requires_sandbox or tool_definition.requires_sandbox:
-                compiled.append(
-                    await self._sandboxed_tool(config, agent, resource, tool_definition)
+            compiled.append(
+                build_strands_tool(
+                    tool_definition,
+                    name=resource.name,
+                    description=resource.description or tool_definition.description,
+                    parameter_descriptions=resource.parameter_descriptions,
                 )
-            else:
-                compiled.append(
-                    build_strands_tool(
-                        tool_definition,
-                        name=resource.name,
-                        description=resource.description or tool_definition.description,
-                        parameter_descriptions=resource.parameter_descriptions,
-                    )
-                )
+            )
         if agent.mcp_bindings:
             providers, mcp_names = await self.mcp_manager.strands_tools_for_agent(config, agent)
             if duplicates := names.intersection(mcp_names):
@@ -1107,40 +1074,6 @@ class NativeStrandsCompiler:
             compiled.extend(remote_tools)
         return compiled
 
-    async def _sandboxed_tool(self, config, agent, resource, definition):
-        if agent.sandbox_ref is None:
-            raise AgentNotReadyError(f"tool {resource.id!r} requires a sandbox")
-        profile = next(
-            (item for item in config.resources.sandbox_profiles if item.id == agent.sandbox_ref),
-            None,
-        )
-        if profile is None or not profile.enabled:
-            raise AgentNotReadyError(f"sandbox {agent.sandbox_ref!r} is unavailable")
-        await self.sandbox_manager.ensure_available(profile, revision=config.config_generation)
-
-        async def execute(arguments: dict[str, Any], run_context: dict[str, Any]) -> Any:
-            configurable = run_context.get("configurable", {})
-            return await self.sandbox_manager.execute_tool(
-                context=SandboxContext(
-                    workspace_id=config.workspace.id,
-                    agent_id=agent.id,
-                    user_id=str(configurable.get("meldfabric_user_id") or "anonymous"),
-                    thread_id=str(configurable.get("meldfabric_internal_thread_id") or "unscoped"),
-                    config_generation=config.config_generation,
-                ),
-                profile=profile,
-                python_path=definition.python_path,
-                arguments=arguments,
-            )
-
-        return build_sandboxed_strands_tool(
-            definition,
-            name=resource.name,
-            description=resource.description or definition.description,
-            parameter_descriptions=resource.parameter_descriptions,
-            executor=execute,
-        )
-
     def _plugin_factories(
         self,
         config: WorkspaceConfig,
@@ -1149,30 +1082,25 @@ class NativeStrandsCompiler:
         resources = {item.id: item for item in config.resources.plugins}
         factories: list[Callable[..., Any]] = []
         storages: dict[str, Storage] = {}
+
+        if agent.skill_source_refs:
+
+            async def create_skills(**_runtime: Any):
+                from strands.vended_plugins.skills import AgentSkills
+
+                skills = await asyncio.to_thread(
+                    self.skill_manager.runtime_skills, config, agent.skill_source_refs
+                )
+                return AgentSkills(list(skills))
+
+            factories.append(create_skills)
         for binding in sorted(agent.plugin_bindings, key=lambda item: item.order):
             if not binding.enabled:
                 continue
             resource = resources.get(binding.plugin_ref)
             if resource is None or not resource.enabled:
                 raise AgentNotReadyError(f"plugin {binding.plugin_ref!r} is unavailable")
-            if isinstance(resource, AgentSkillsPluginResource):
-                paths = [
-                    path
-                    for _virtual, path, _source in self.skill_manager.runtime_sources(
-                        config,
-                        set(resource.skill_source_refs),
-                    )
-                ]
-
-                strict = resource.strict
-
-                def skills_factory(*, paths=paths, strict=strict, **_runtime: Any):
-                    from strands.vended_plugins.skills import AgentSkills
-
-                    return AgentSkills(paths, strict=strict)
-
-                factories.append(skills_factory)
-            elif isinstance(resource, ContextOffloaderPluginResource):
+            if isinstance(resource, ContextOffloaderPluginResource):
                 storage = self._storage(resource.database_ref)
                 storages[resource.id] = storage
 
@@ -1267,7 +1195,6 @@ class NativeStrandsCompiler:
                     display_name=definition.display_name,
                     description=definition.description,
                     python_path=definition.python_path,
-                    requires_sandbox=definition.requires_sandbox,
                 ),
             )
         result = []
@@ -1329,39 +1256,24 @@ class NativeStrandsCompiler:
                 f"Strands memory database {reference!r} is unavailable"
             ) from exc
 
-    async def _primary_capabilities(self, config: WorkspaceConfig, endpoint: PublishedEndpoint):
-        if endpoint.target_type == "agent":
-            return (await self._agent(config, endpoint.target_ref)).model_capabilities
-        orchestration = next(
-            item for item in config.orchestrations if item.id == endpoint.target_ref
-        )
-        if isinstance(orchestration, AgentAsToolOrchestration):
-            reference = orchestration.coordinator_ref
-        elif isinstance(orchestration, SwarmOrchestration):
-            reference = orchestration.entry_agent_ref or orchestration.agent_refs[0]
-        elif isinstance(orchestration, GraphOrchestration):
+    async def _orchestration_capabilities(
+        self, config: WorkspaceConfig, orchestration: OrchestrationDefinition, primary_agent_id: str
+    ) -> ModelCapabilities:
+        if isinstance(orchestration, GraphOrchestration):
             references = [
                 node.target_ref
                 for node in orchestration.nodes
                 if node.id in orchestration.entry_points and node.target_type == "agent"
             ]
-            capabilities = [
-                (await self._agent(config, reference)).model_capabilities
-                for reference in references
-            ]
-            return _shared_capabilities(capabilities)
         elif isinstance(orchestration, WorkflowOrchestration):
             references = [
                 task.agent_ref for task in orchestration.tasks if not task.dependency_refs
             ]
-            capabilities = [
-                (await self._agent(config, reference)).model_capabilities
-                for reference in references
-            ]
-            return _shared_capabilities(capabilities)
         else:
-            raise AgentNotReadyError(f"unsupported orchestration {orchestration.kind!r}")
-        return (await self._agent(config, reference)).model_capabilities
+            return (await self._agent(config, primary_agent_id)).model_capabilities
+        return _shared_capabilities(
+            [(await self._agent(config, reference)).model_capabilities for reference in references]
+        )
 
     @staticmethod
     def _resolve_prompt(agent: AgentDefinition) -> str:

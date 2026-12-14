@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from "vue";
+import { registerDialog } from "../dialogs.js";
 import { useMotion } from "../motion.js";
 defineProps({
   labelledby: String,
@@ -7,37 +8,50 @@ defineProps({
 });
 const emit = defineEmits(["dismiss"]);
 const dialog = ref(),
+  shade = ref(),
+  surface = ref(),
   closing = ref(false);
 const previous = document.activeElement;
 const { play } = useMotion();
+let unregister;
+
 onMounted(() => {
   dialog.value.showModal();
-  document.documentElement.classList.add("modal-open");
-  play(dialog.value, [
-    { opacity: 0, transform: "translateY(6px) scale(.99)" },
-    { opacity: 1, transform: "none" },
-  ]);
+  unregister = registerDialog(dialog.value);
+  play(shade.value, [{ opacity: 0 }, { opacity: 1 }], "dialogEnter");
+  play(
+    surface.value,
+    [
+      { opacity: 0, transform: "translateY(8px) scale(.99)" },
+      { opacity: 1, transform: "none" },
+    ],
+    "dialogEnter",
+  );
 });
 async function dismiss(value = false) {
   if (closing.value) return;
   closing.value = true;
-  const current = getComputedStyle(dialog.value);
-  await play(
-    dialog.value,
-    [
-      { opacity: current.opacity, transform: current.transform },
-      { opacity: 0, transform: "translateY(4px)" },
-    ],
-    "exit",
-  );
+  const { opacity, transform } = getComputedStyle(surface.value);
+  await Promise.all([
+    play(
+      shade.value,
+      [{ opacity: getComputedStyle(shade.value).opacity }, { opacity: 0 }],
+      "dialogExit",
+    ),
+    play(
+      surface.value,
+      [
+        { opacity, transform },
+        { opacity: 0, transform: "translateY(4px)" },
+      ],
+      "dialogExit",
+    ),
+  ]);
   emit("dismiss", value);
 }
 onBeforeUnmount(() => {
   dialog.value?.close();
-  const remaining = [...document.querySelectorAll("dialog[open]")].filter(
-    (el) => el !== dialog.value,
-  );
-  if (!remaining.length) document.documentElement.classList.remove("modal-open");
+  unregister?.();
   if (previous?.isConnected && !previous.closest("[inert]"))
     previous.focus({ preventScroll: true });
   else
@@ -51,7 +65,6 @@ onBeforeUnmount(() => {
     ref="dialog"
     :aria-labelledby="labelledby"
     :aria-busy="closing"
-    :class="{ 'is-closing': closing }"
     @cancel.prevent="dismissible && dismiss()"
     @click="
       (event) => {
@@ -59,7 +72,8 @@ onBeforeUnmount(() => {
       }
     "
   >
-    <div class="dialog-surface" :class="{ 'is-closing': closing }" :inert="closing">
+    <div ref="shade" class="dialog-shade" aria-hidden="true" />
+    <div ref="surface" class="dialog-surface" :inert="closing">
       <slot :dismiss="dismiss" :closing="closing" />
     </div>
   </dialog>

@@ -6,6 +6,26 @@ from collections.abc import Mapping
 from typing import Any
 
 
+def format_error_message(message: str, details: Mapping[str, Any]) -> str:
+    """Include validation reasons in a readable message shared by API error paths."""
+    if errors := details.get("errors"):
+        reasons = []
+        for error in errors:
+            path = error["loc"]
+            if path and path[0] == "body":
+                path = path[1:]
+            location = ".".join(str(part) for part in path)
+            reason = error["msg"].removeprefix("Value error, ")
+            reasons.append(f"{location}: {reason}" if location else reason)
+        return f"{message}:\n" + "\n".join(dict.fromkeys(reasons))
+    if reason := details.get("message") or details.get("reason"):
+        location = ".".join(str(part) for part in details.get("path", []))
+        reason = f"{location}: {reason}" if location else str(reason)
+        if reason != message:
+            return f"{message}:\n{reason}"
+    return message
+
+
 class AgentKitError(Exception):
     """Base class for errors that are safe to map to a stable API error code."""
 
@@ -34,16 +54,24 @@ class CodeCatalogConflictError(ConfigurationConflictError):
     code = "CODE_CATALOG_CONFLICT"
 
 
+class HTTPStartupSettingsConflictError(ConfigurationConflictError):
+    code = "STARTUP_SETTINGS_CONFLICT"
+
+
+class HTTPStartupFieldsLockedError(ConfigurationConflictError):
+    code = "STARTUP_FIELDS_LOCKED"
+
+
 class ControlDatabaseError(AgentKitError):
-    code = "CONTROL_DATABASE_ERROR"
+    code = "SYSTEM_DATABASE_ERROR"
 
 
 class ControlDatabaseUnavailableError(ControlDatabaseError):
-    code = "CONTROL_DATABASE_UNAVAILABLE"
+    code = "SYSTEM_DATABASE_UNAVAILABLE"
 
 
 class ControlDatabaseCorruptError(ControlDatabaseError):
-    code = "CONTROL_DATABASE_CORRUPT"
+    code = "SYSTEM_DATABASE_CORRUPT"
 
 
 class ResourceNotFoundError(ConfigurationError):
@@ -159,32 +187,12 @@ class RemoteAgentUnreachableError(RemoteAgentError):
     code = "REMOTE_AGENT_UNREACHABLE"
 
 
-class RemoteAgentCycleError(RemoteAgentError):
-    code = "REMOTE_AGENT_CYCLE_DETECTED"
-
-
-class RemoteDelegationDepthError(RemoteAgentError):
-    code = "REMOTE_DELEGATION_DEPTH_EXCEEDED"
-
-
-class RemoteDelegationLimitError(RemoteAgentError):
-    code = "REMOTE_DELEGATION_LIMIT_EXCEEDED"
-
-
 class RemoteInteractionNotSupportedError(RemoteAgentError):
     code = "REMOTE_INTERACTION_NOT_SUPPORTED"
 
 
-class InterruptPendingError(RemoteAgentError):
-    code = "INTERRUPT_PENDING"
-
-
-class SandboxUnavailableError(AgentNotReadyError):
-    code = "SANDBOX_UNAVAILABLE"
-
-
-class SandboxExecutionError(AgentKitError):
-    code = "SANDBOX_EXECUTION_FAILED"
+class RemoteTaskFailedError(RemoteAgentError):
+    code = "REMOTE_TASK_FAILED"
 
 
 class RunConflictError(AgentKitError):

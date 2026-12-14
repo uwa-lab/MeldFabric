@@ -61,6 +61,7 @@ class ConfigStore:
         expected_generation: int | None = None,
         base_config: WorkspaceConfig | None = None,
         secret_writes: Sequence[EncryptedSecretWrite] = (),
+        skill_packages: Sequence[bytes] = (),
     ) -> LoadedWorkspace:
         current = self.repository.load_config()
         expected = current.config_generation if expected_generation is None else expected_generation
@@ -87,6 +88,7 @@ class ConfigStore:
             expected_generation=expected,
             reason="patch",
             secret_writes=secret_writes,
+            skill_packages=skill_packages,
         )
 
     def preview_patch(
@@ -131,6 +133,20 @@ class ConfigStore:
             )
         if self.candidate_processor is not None:
             candidate = self.candidate_processor(candidate)
+        imported_packages = {
+            source.id: source.package_digest
+            for source in current.resources.skill_sources
+            if source.package_digest is not None
+        }
+        for source in candidate.resources.skill_sources:
+            if (
+                source.id in imported_packages
+                and source.package_digest != imported_packages[source.id]
+            ):
+                raise ConfigurationError(
+                    "Imported Skill packages are immutable",
+                    details={"skill_source_id": source.id},
+                )
         self.capabilities.validate_workspace(candidate, previous=current)
         if self.feature_validator is not None:
             self.feature_validator(current, candidate)

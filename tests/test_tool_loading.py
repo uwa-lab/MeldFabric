@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from meldfabric import AgentKit, register
+from meldfabric import register
+from tests.support.workspace import prepare_test_kit
 
 
 def write_tool(path, tool_id):
@@ -14,7 +15,7 @@ def write_tool(path, tool_id):
 
 
 def test_decorators_after_kit_construction_are_available_immediately(tmp_path):
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
 
     @register.tool(id="late_startup_tool")
     def late_startup(value: str) -> str:
@@ -27,7 +28,7 @@ def test_decorators_after_kit_construction_are_available_immediately(tmp_path):
 
 
 def test_normal_import_after_server_start_needs_no_tool_modules(tmp_path, monkeypatch):
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     module = tmp_path / "runtime_tools.py"
     write_tool(module, "imported_after_startup")
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -43,7 +44,7 @@ def test_normal_import_after_server_start_needs_no_tool_modules(tmp_path, monkey
 
 
 def test_retired_paths_are_rejected_without_import(tmp_path):
-    kit = AgentKit(state_dir=tmp_path)
+    kit = prepare_test_kit(state_dir=tmp_path)
     assert "tool_modules" not in kit.config.model_json_schema()["properties"]
     from meldfabric.config.models import WorkspaceConfig
 

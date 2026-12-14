@@ -1,6 +1,8 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, useId } from "vue";
 import { confirmAction } from "../dialogs.js";
+import { hasText } from "../formValidation.js";
+import RequiredValue from "./RequiredValue.vue";
 
 const props = defineProps({ modelValue: Object });
 const emit = defineEmits(["update:modelValue"]);
@@ -14,6 +16,7 @@ const selected = ref(
 );
 const prompt = computed(() => props.modelValue);
 const version = computed(() => prompt.value.versions[selected.value]);
+const versionInput = useId();
 
 function changed() {
   emit("update:modelValue", { ...prompt.value });
@@ -33,7 +36,7 @@ function add() {
 async function remove() {
   if (prompt.value.versions.length === 1) return;
   if (
-    !(await confirmAction("此 Prompt 版本将从配置中删除。", {
+    !(await confirmAction("保存 Agent 时会移除这个版本。", {
       title: `删除 ${version.value.version}？`,
       confirmText: "删除版本",
       danger: true,
@@ -75,11 +78,21 @@ function insert(variable) {
         <span>{{ item.version }}</span>
         <small v-if="item.version === prompt.selected_version">使用中</small>
       </button>
+      <template v-for="(item, index) in prompt.versions" :key="`required-${index}`">
+        <RequiredValue
+          v-if="index !== selected"
+          :valid="hasText(item.version)"
+          label="Prompt 版本名称"
+          :focus-id="versionInput"
+          @reveal-invalid-field="selected = index"
+        />
+      </template>
     </aside>
     <section v-if="version" class="split-editor-body">
       <label
-        >版本名称
+        ><span>版本名称</span>
         <input
+          :id="versionInput"
           class="field"
           :value="version.version"
           required

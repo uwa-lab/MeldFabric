@@ -26,4 +26,3 @@ class InteractionPolicy(StrEnum):
     FAIL = "fail"
     BUBBLE_TO_PARENT = "bubble_to_parent"
     PARENT_AUTO_ANSWER = "parent_auto_answer"
-    DIRECT_INTERACTION = "direct_interaction"

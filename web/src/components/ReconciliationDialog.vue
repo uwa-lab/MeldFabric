@@ -45,15 +45,19 @@ function issueDetails(issue) {
   const details = issue.details || {};
   if (issue.code === "REGISTRATION_MISSING") {
     if (issue.registration_kind === "graph_condition")
-      return `代码中已找不到该条件。编排 ${details.orchestration_id || "—"} 的边 ${details.edge_id || "—"} 已在有效配置中改为无条件通行。已有配置记录不会被改写。`;
-    return "代码中已找不到对应的注册项。该资源及其挂载不会进入有效运行配置；已有配置记录不会被改写，下次保存时会从最新配置中剔除。";
+      return `编排 ${details.orchestration_id || "—"} 的边 ${details.edge_id || "—"} 已改为无条件通行。`;
+    return "该资源及其挂载已从有效配置中移除。";
   }
   if (issue.code === "REGISTRATION_CHANGED") {
-    return "代码公开契约已经变化，当前运行视图将使用新的函数签名、Schema 或元数据。已有资源和挂载保持不变；如果配置字段也发生变化，会另行列出调整结果。";
+    return "继续使用已有挂载，并按代码中的新签名、Schema 或元数据运行。";
   }
   if (issue.code === "CONFIG_INCOMPATIBLE") {
-    const location = details.edge_id ? `编排边 ${details.edge_id} 的条件` : "现有实例配置";
-    return `${location} 无法通过当前代码声明的 Schema 校验，因此不会进入有效配置${details.edge_id ? "，该边已改为无条件通行" : "，相关挂载也已暂时移除"}。${details.validation_error ? ` 校验信息：${details.validation_error}` : ""}`;
+    const consequence = details.edge_id
+      ? `边 ${details.edge_id} 的条件参数校验失败，已改为无条件通行。`
+      : "实例参数校验失败，已从有效配置中移除该实例及其挂载。";
+    return details.validation_error
+      ? `${consequence} 校验信息：${details.validation_error}`
+      : consequence;
   }
   const parts = [];
   const removedParameters = fieldList(details.removed_parameter_descriptions);
@@ -72,7 +76,7 @@ function issueDetails(issue) {
 <template>
   <ModalFrame
     title="资源失效预警"
-    description="代码变动可能影响资源及其挂载。失效资源不会应用于服务，下一次保存会剔除最新配置中的不合法项。"
+    description="现有版本保留。下次保存最新配置时会移除失效项。"
     @dismiss="$emit('dismiss')"
   >
     <div class="reconciliation-tabs" role="tablist">
@@ -124,7 +128,6 @@ function issueDetails(issue) {
     </div>
     <div v-else class="reconciliation-empty">
       <strong>代码目录与配置一致</strong>
-      <span>当前配置没有需要关注的代码变动影响。</span>
     </div>
   </ModalFrame>
 </template>

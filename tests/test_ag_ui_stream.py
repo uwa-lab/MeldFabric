@@ -26,6 +26,21 @@ def completed(*, interrupts=None) -> NativeExecutionResult:
 
 
 @pytest.mark.asyncio
+async def test_native_string_approval_prompt_is_visible_to_the_caller() -> None:
+    async def stream():
+        yield completed(interrupts=[{"id": "approve-note", "reason": "Allow saving this note?"}])
+
+    events = [
+        event
+        async for event in transcode_runtime_events(
+            stream(), thread_id="thread", run_id="run", parent_run_id=None, config_generation=1
+        )
+    ]
+    prompt = next(event for event in events if event["type"] == "RUN_INPUT_REQUIRED")
+    assert prompt["interrupt"]["message"] == "Allow saving this note?"
+
+
+@pytest.mark.asyncio
 async def test_tool_delta_uses_content_block_index_when_provider_omits_tool_id() -> None:
     async def stream():
         yield {
