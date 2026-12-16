@@ -1,0 +1,66 @@
+[% set previous = "gitbook/changelog/README.md" | read_file if ctx.changelog_mode == "update" else "" %]
+[% set start = '{% updates format="full" %}' %]
+[% set history = previous.partition(start)[2].partition("{% endupdates %}")[0] | trim %]
+[% set sections = {
+    "features": "新增功能",
+    "update": "功能更新",
+    "performance improvements": "性能优化",
+    "bug fixes": "问题修复",
+    "refactoring": "功能改进",
+    "documentation": "文档更新",
+    "revert": "变更回退"
+} %]
+# 更新日志
+
+{{ start }}
+
+[% for release in ctx.history.released.values() %]
+[% set tag = release.version.as_semver_tag() %]
+[% if "## " ~ tag ~ "\n" not in history %]
+{# A promotion can have no new commits. Include the matching betas in the stable entry. #}
+[% set changes = release.elements.values() | sum(start=[]) %]
+[% if not release.version.is_prerelease %]
+[% for version, beta in ctx.history.released.items() if version.is_prerelease and version.as_patch_tag() == tag %]
+[% set _ = changes.extend(beta.elements.values() | sum(start=[])) %]
+[% endfor %]
+[% endif %]
+{% update date="{{ release.tagged_date.date() }}" tags="{{ 'beta' if release.version.is_prerelease else 'stable' }}" %}
+
+## {{ tag }}
+
+[% for commit in changes if commit.breaking_descriptions %]
+[% if loop.first %]
+### 不兼容变更
+
+[% endif %]
+[% for text in commit.breaking_descriptions %]
+- {{ text }}
+[% endfor %]
+
+[% endfor %]
+[% for kind, title in sections.items() %]
+[% set commits = changes | selectattr("type", "equalto", kind) | sort(attribute="scope,descriptions.0") %]
+[% for commit in commits if commit.scope not in ["ci", "build", "release"] %]
+[% if loop.first %]
+### {{ title }}
+
+[% endif %]
+[% for text in commit.release_notices or [commit.descriptions[0]] %]
+- {{ text[:1] | upper }}{{ text[1:] }}
+[% endfor %]
+[% if loop.last %]
+
+[% endif %]
+[% endfor %]
+[% endfor %]
+[查看完整发布说明]({{ tag | create_release_url }})
+
+{% endupdate %}
+
+[% endif %]
+[% endfor %]
+[% if history %]
+{{ history }}
+
+[% endif %]
+{% endupdates %}

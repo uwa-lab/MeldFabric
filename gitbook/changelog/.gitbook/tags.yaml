@@ -1,0 +1,7 @@
+stable:
+  label: 正式版
+  color: green
+
+beta:
+  label: Beta
+  color: blue
