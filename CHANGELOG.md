@@ -131,6 +131,19 @@
 
 ## v0.1.0-beta.2 (2026-11-20)
 
+### Bug Fixes
+
+- **build**: Include admin assets in distributions
+  ([`76d7c0e`](https://github.com/uwa-lab/MeldFabric/commit/76d7c0e212c227cb8cd1ff167f4fff084cb954e0))
+
+- **ci**: Publish releases from branch context
+  ([`58c0ede`](https://github.com/uwa-lab/MeldFabric/commit/58c0edeb513b15752dddd6ae62a4d5447931f8be))
+
+### Refactoring
+
+- **web**: Standardize editor models and quality checks
+  ([`7e17256`](https://github.com/uwa-lab/MeldFabric/commit/7e17256e3b0d7722d7b8a6fe88a568a2c8e8f930))
+
 ## v0.1.0-beta.1 (2026-11-20)
 
 ### Chores
