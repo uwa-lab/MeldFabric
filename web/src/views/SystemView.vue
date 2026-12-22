@@ -222,7 +222,7 @@ async function runBackup(event) {
   try {
     backupResult.value = await post("/admin/system/backups", backup);
     backup.admin_key = "";
-    notify("系统库备份已验证");
+    notify("数据库导出完成");
   } catch (error) {
     notify(error.message, true);
   } finally {
@@ -338,7 +338,7 @@ onMounted(async () => {
         <PageHeadingCopy
           eyebrow="SYSTEM CONTROL"
           :title="systemDraft.workspace.name"
-          description="管理工作空间、服务启动设置、配置快照与数据库备份。"
+          description="管理工作空间、服务启动设置、配置快照与数据库导出。"
         />
         <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
       </section>
@@ -499,10 +499,10 @@ onMounted(async () => {
       <section class="system-actions">
         <article class="backup-action">
           <div>
-            <h3>系统库备份</h3>
-            <UiDescription>将配置历史、快照和加密凭据复制到另一个数据库。</UiDescription>
+            <h3>数据库导出</h3>
+            <UiDescription>将配置历史、快照和加密凭据等系统数据导出到另一个数据库。</UiDescription>
           </div>
-          <UiButton variant="secondary" @click="openBackup">创建备份</UiButton>
+          <UiButton variant="secondary" @click="openBackup">导出数据库</UiButton>
         </article>
         <article class="key-action">
           <div>
@@ -515,8 +515,8 @@ onMounted(async () => {
 
     <ModalFrame
       v-if="backupOpen"
-      title="备份系统库"
-      description="使用另一个数据库保存备份。连接信息仅用于本次操作。"
+      title="导出到其他数据库"
+      description="填写目标数据库的连接信息。导出后，服务仍使用当前系统库。"
       @dismiss="backupOpen = false"
     >
       <form class="backup-form" novalidate @submit.prevent="runBackup">
@@ -557,19 +557,19 @@ onMounted(async () => {
             autocomplete="current-password"
             required
         /></SettingRow>
-        <SettingRow title="覆盖此工作空间的已有备份"
+        <SettingRow title="覆盖目标库中此工作空间的已有数据"
           ><ToggleSwitch v-model="backup.overwrite"
         /></SettingRow>
         <div v-if="backupResult" class="operation-result">
-          <strong>备份已完成并验证</strong>
+          <strong>导出数据已通过校验</strong>
           <dl>
-            <dt>备份 ID</dt>
+            <dt>导出 ID</dt>
             <dd>{{ backupResult.backup_id }}</dd>
           </dl>
         </div>
         <div class="dialog-actions">
           <UiButton variant="secondary" @click="backupOpen = false">关闭</UiButton
-          ><UiButton variant="primary" type="submit" :busy="backupBusy">开始备份</UiButton>
+          ><UiButton variant="primary" type="submit" :busy="backupBusy">开始导出</UiButton>
         </div>
       </form>
     </ModalFrame>

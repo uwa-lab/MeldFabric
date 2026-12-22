@@ -121,7 +121,10 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         page.goto(origin + "/admin/ui/resources/models")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
-        page.get_by_role("link", name="模型提供商", exact=True).click()
+        tabs = page.get_by_role("navigation", name="模型页面").get_by_role("link")
+        expect(tabs).to_have_text(["模型提供商", "模型广场"])
+        expect(tabs.first).to_have_attribute("aria-current", "page")
+        expect(tabs.last).to_have_attribute("aria-current", "false")
         page.get_by_role("link", name="添加提供商").click()
 
         page.get_by_role("tab", name="自定义 Header").click()
@@ -209,6 +212,8 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         expect(overview.get_by_text("3 / 4", exact=True)).to_be_visible()
 
         page.get_by_role("link", name="模型广场", exact=True).click()
+        expect(page).to_have_url(origin + "/admin/ui/resources/models?tab=plaza")
+        expect(tabs.last).to_have_attribute("aria-current", "page")
         alpha_switch = page.get_by_role("switch", name=f"{alpha_name} 启用状态")
         beta_switch = page.get_by_role("switch", name="chat-beta 启用状态")
         models = {model.model_name: model.id for model in kit.config.resources.models}
@@ -507,7 +512,7 @@ def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeyp
         add_reviewer.click()
         expect(page.get_by_text("未保存", exact=True)).to_be_visible()
         page.get_by_role("button", name="保存", exact=True).click()
-        page.get_by_role("button", name="应用配置", exact=True).click()
+        page.get_by_role("button", name="应用更新", exact=True).click()
         expect(page.get_by_text("最新配置已应用")).to_be_visible()
 
         playground = f"{origin}/admin/playground/conversations"

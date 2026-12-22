@@ -104,7 +104,7 @@ async function copyKey() {
           </UiDescription>
         </section>
       </div>
-      <UiDescription v-else>请先开放 REST 或 AG-UI，再保存并应用配置。</UiDescription>
+      <UiDescription v-else>请先开放 REST 或 AG-UI，再保存并应用更新。</UiDescription>
 
       <Disclosure v-if="issuedKey.connections.length">
         <template #title>查看 curl 示例</template>

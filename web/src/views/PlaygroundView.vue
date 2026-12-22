@@ -662,7 +662,7 @@ onUnmounted(() => controller?.abort());
               <span v-if="!current.endpoint.exists_in_runtime">
                 该端点尚未应用，请先应用最新的配置更新。
               </span>
-              <span v-else>请先启用端点并应用配置。</span>
+              <span v-else>请先启用端点并应用更新。</span>
             </div>
             <div v-else-if="pendingInterrupt" class="interrupt-composer-state">
               <strong>Agent 正在等待你的响应</strong>

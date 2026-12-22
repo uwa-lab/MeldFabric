@@ -245,7 +245,7 @@ onUnmounted(() => {
             variant="primary"
             :busy="state.applying"
             @click="applyLatestConfig"
-            >应用配置</UiButton
+            >应用更新</UiButton
           >
           <UiButton variant="ghost" :disabled="state.saving" @click="reload">刷新</UiButton>
         </div>

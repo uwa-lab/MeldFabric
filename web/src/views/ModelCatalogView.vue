@@ -30,7 +30,8 @@ import ToggleSwitch from "../components/ToggleSwitch.vue";
 
 const route = useRoute();
 const router = useRouter();
-const manage = computed(() => route.query.tab === "providers");
+const plazaRoute = { name: "model-catalog", query: { tab: "plaza" } };
+const manage = computed(() => route.query.tab !== plazaRoute.query.tab);
 const viewKey = (tab) => `meldfabric:model-view:${adminBase}:${tab}`;
 const layouts = ref({
   plaza: localStorage.getItem(viewKey("plaza")),
@@ -174,7 +175,7 @@ async function toggle(type, item, enabled) {
     if (
       agents.length &&
       !(await confirmAction(
-        `${agents.join("、")} 使用${subject}。应用配置后，这些 Agent 的新调用会失败，重新启用并应用配置后恢复。`,
+        `${agents.join("、")} 使用${subject}。应用更新后，这些 Agent 的新调用会失败，重新启用并应用更新后恢复。`,
         { title: `停用「${name}」？`, confirmText: "停用", danger: true },
       ))
     )
@@ -440,7 +441,7 @@ onBeforeUnmount(() => {
   <div class="directory-page">
     <nav v-if="providerId" class="directory-toolbar" aria-label="模型页面">
       <RouterLink class="back-link" :to="modelProviderRoute()">← 返回提供商列表</RouterLink>
-      <RouterLink class="back-link" :to="{ name: 'model-catalog' }">模型广场</RouterLink>
+      <RouterLink class="back-link" :to="plazaRoute">模型广场</RouterLink>
     </nav>
     <header class="page-heading">
       <div v-if="provider" class="heading-copy">
@@ -566,18 +567,18 @@ onBeforeUnmount(() => {
         <div v-if="!provider" class="directory-toolbar">
           <nav class="segmented-filter" aria-label="模型页面">
             <RouterLink
-              :to="{ name: 'model-catalog' }"
-              :class="{ active: !manage }"
-              :aria-current="!manage ? 'page' : 'false'"
-            >
-              模型广场
-            </RouterLink>
-            <RouterLink
               :to="modelProviderRoute()"
               :class="{ active: manage }"
               :aria-current="manage ? 'page' : 'false'"
             >
               模型提供商
+            </RouterLink>
+            <RouterLink
+              :to="plazaRoute"
+              :class="{ active: !manage }"
+              :aria-current="!manage ? 'page' : 'false'"
+            >
+              模型广场
             </RouterLink>
           </nav>
           <ChoiceControl v-model="view" :options="viewOptions" aria-label="显示方式" />

@@ -53,9 +53,17 @@ def test_startup_console_locks_fields_and_saves_settings(
         assert stored.values.workers == 2
         assert stored.values.port == 8000
 
-        expect(page.get_by_role("heading", name="系统库备份")).to_be_visible()
-        page.get_by_role("button", name="创建备份").click()
-        expect(page.get_by_role("heading", name="备份系统库")).to_be_visible()
+        expect(page.get_by_role("heading", name="数据库导出")).to_be_visible()
+        page.get_by_role("button", name="导出数据库").click()
+        export = page.get_by_role("dialog", name="导出到其他数据库")
+        target = tmp_path / "export.sqlite"
+        export.get_by_label("连接 URL").fill(f"sqlite:///{target}")
+        export.get_by_label("管理员 Key").fill("layout-admin")
+        export.get_by_role("button", name="开始导出").click()
+        expect(export.get_by_text("导出数据已通过校验", exact=True)).to_be_visible()
+        expect(page.get_by_text("数据库导出完成", exact=True)).to_be_visible()
+        expect(export.get_by_text("导出 ID")).to_be_visible()
+        assert target.is_file()
         browser.close()
 
 
