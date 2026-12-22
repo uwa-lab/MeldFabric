@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId } from "vue";
 import { notify, state } from "../store.js";
 import { useInfiniteCanvas } from "../composables/useInfiniteCanvas.js";
+import { generateId } from "../domain/uuidGenerator.js";
 import { missingRequiredField } from "../domain/structuredData.js";
 import ContextMenu from "./ContextMenu.vue";
 import ConfigSchemaForm from "./ConfigSchemaForm.vue";
@@ -177,9 +178,6 @@ const contextItems = computed(() => {
   ];
 });
 
-function generated(prefix) {
-  return `${prefix}_${crypto.randomUUID().replaceAll("-", "")}`;
-}
 function nodePool(node) {
   return node.target_type === "remote_agent" ? props.remotes : props.agents;
 }
@@ -231,7 +229,7 @@ function normalizeEntries() {
 function addNode(targetType) {
   const pool = targetType === "remote_agent" ? props.remotes : props.agents;
   const node = {
-    id: generated("node"),
+    id: generateId("node"),
     target_type: targetType,
     target_ref: pool[0]?.id || null,
     position: canvasTools.centerWorld(),
@@ -277,7 +275,7 @@ function connectTo(node) {
     return;
   }
   draft.value.edges.push({
-    id: generated("edge"),
+    id: generateId("edge"),
     source,
     target: node.id,
     condition_registration_id: null,

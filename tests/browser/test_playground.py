@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -24,6 +25,7 @@ def test_playground_creates_streams_reopens_and_deletes_history(
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script("Object.defineProperty(crypto, 'randomUUID', {value: undefined})")
         page.goto(origin + "/admin/ui/playground")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -79,7 +81,10 @@ def test_playground_creates_streams_reopens_and_deletes_history(
             }"""
         )
         composer.fill("hello from browser")
-        page.get_by_role("button", name="发送").click()
+        with page.expect_request("**/admin/playground/conversations/*/runs") as run:
+            composer.press("Enter")
+        message_id = run.value.post_data_json["message_id"]
+        assert re.fullmatch(r"message_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", message_id)
         page.wait_for_function(
             """() => {
                 const messages = [...document.querySelectorAll(
