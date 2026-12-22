@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from meldfabric.agents.concurrency import KeyedAsyncLock
+from meldfabric.agents.logging_hooks import RunLog
 from meldfabric.agents.types import ActiveRun, NativeExecutionResult, PausedRun
 from meldfabric.domain.identity import identity_digest
 from meldfabric.errors import (
@@ -32,7 +33,7 @@ from meldfabric.errors import (
     public_run_error,
 )
 from meldfabric.identity import UserIdentity
-from meldfabric.runtime.logging import elapsed_ms, log_context
+from meldfabric.runtime.logging import log_context, log_event, resource_name
 from meldfabric.storage import RuntimeLease
 
 logger = logging.getLogger(__name__)
@@ -292,11 +293,12 @@ class AgentRuntimeManager:
                 compiled.primary_agent_id,
             )
             self._compiled[key] = compiled
-            logger.debug(
-                "Endpoint compiled endpoint_id=%s target_id=%s generation=%d",
-                endpoint_id,
-                endpoint.target_ref,
-                revision,
+            log_event(
+                "Endpoint",
+                f'Compiled "{resource_name(endpoint)}"',
+                level=logging.DEBUG,
+                target_id=endpoint.target_ref,
+                config=revision,
             )
             return compiled
 
@@ -340,15 +342,16 @@ class AgentRuntimeManager:
         revision: int | None = None,
         resume_entries: list[dict[str, Any]] | None = None,
     ):
-        started = time.perf_counter()
+        activity = RunLog(run_id, endpoint_id)
         terminal_seen = False
         orchestration_result = None
         iterator = self._stream_impl(
             endpoint_id,
             runtime_input,
+            activity=activity,
+            run_id=run_id,
             user_id=user_id,
             thread_id=thread_id,
-            run_id=run_id,
             identity=identity,
             revision=revision,
             resume_entries=resume_entries,
@@ -366,27 +369,25 @@ class AgentRuntimeManager:
                         getattr(orchestration_result or item.metrics, "accumulated_usage", None)
                         or {}
                     )
-                    logger.log(
-                        logging.ERROR if status == "failed" else logging.INFO,
-                        "Run %s run_id=%s endpoint_id=%s duration_ms=%d stop_reason=%s "
-                        "input_tokens=%s output_tokens=%s",
+                    if item.interrupts:
+                        log_event(
+                            "Interaction",
+                            "Waiting for input",
+                            run_id=run_id,
+                            count=len(item.interrupts),
+                        )
+                    activity.finish(
                         status,
-                        run_id,
-                        endpoint_id,
-                        elapsed_ms(started),
-                        item.stop_reason or "-",
-                        usage.get("inputTokens", "-"),
-                        usage.get("outputTokens", "-"),
+                        level=logging.ERROR if status == "failed" else logging.INFO,
+                        stop_reason=item.stop_reason,
+                        interrupts=len(item.interrupts) or None,
+                        input_tokens=usage.get("inputTokens"),
+                        output_tokens=usage.get("outputTokens"),
                     )
                 yield item
         except (RunCancelledError, asyncio.CancelledError, GeneratorExit):
             if not terminal_seen:
-                logger.info(
-                    "Run cancelled run_id=%s endpoint_id=%s duration_ms=%d",
-                    run_id,
-                    endpoint_id,
-                    elapsed_ms(started),
-                )
+                activity.finish("cancelled")
             raise
         except Exception as exc:
             public = public_run_error(exc)
@@ -394,14 +395,10 @@ class AgentRuntimeManager:
                 exc,
                 (RunConflictError, AgentDisabledError, AgentNotFoundError, ServiceSuspendedError),
             ) and not isinstance(exc, RunLeaseLostError)
-            logger.log(
-                logging.WARNING if rejected else logging.ERROR,
-                "Run %s run_id=%s endpoint_id=%s code=%s duration_ms=%d",
+            activity.finish(
                 "rejected" if rejected else "failed",
-                run_id,
-                endpoint_id,
-                public.code,
-                elapsed_ms(started),
+                code=public.code,
+                level=logging.WARNING if rejected else logging.ERROR,
                 exc_info=not rejected,
             )
             if public is exc:
@@ -415,9 +412,10 @@ class AgentRuntimeManager:
         endpoint_id: str,
         runtime_input: Any,
         *,
+        activity: RunLog,
+        run_id: str,
         user_id: str,
         thread_id: str,
-        run_id: str,
         identity: UserIdentity | None = None,
         revision: int | None = None,
         resume_entries: list[dict[str, Any]] | None = None,
@@ -444,6 +442,7 @@ class AgentRuntimeManager:
             with log_context(run_id=run_id, endpoint_id=endpoint_id):
                 compiled = await self.compiled_endpoint(snapshot.revision, endpoint_id)
             endpoint = next(item for item in snapshot.config.endpoints if item.id == endpoint_id)
+            activity.endpoint = resource_name(endpoint)
             agent = next(
                 item for item in snapshot.config.agents if item.id == compiled.primary_agent_id
             )
@@ -529,17 +528,22 @@ class AgentRuntimeManager:
                     system_repository=system_repository,
                     lease=lease,
                 )
-                logger.info(
-                    "Run %s run_id=%s origin_run_id=%s endpoint_id=%s target_id=%s kind=%s "
-                    "generation=%d session_ref=%s",
-                    "resumed" if resume_entries is not None else "started",
-                    run_id,
-                    control.origin_run_id or "-",
-                    endpoint_id,
-                    endpoint.target_ref,
-                    orchestration.kind if endpoint.target_type == "orchestration" else "agent",
-                    snapshot.revision,
-                    identity_digest(*session_identity)[:16],
+                target = orchestration if endpoint.target_type == "orchestration" else agent
+                verb = "resumed" if resume_entries is not None else "started"
+                if resume_entries is not None:
+                    log_event(
+                        "Interaction", "Input received", run_id=run_id, count=len(resume_entries)
+                    )
+                log_event(
+                    "Endpoint",
+                    f'Run {verb} · "{activity.endpoint}" → "{resource_name(target)}"',
+                    run_id=run_id,
+                    origin_run_id=control.origin_run_id or None,
+                    endpoint_id=endpoint_id,
+                    target_id=endpoint.target_ref,
+                    kind=orchestration.kind if endpoint.target_type == "orchestration" else "agent",
+                    config=snapshot.revision,
+                    session_ref=identity_digest(*session_identity)[:16],
                 )
                 iterator = compiled.stream(
                     effective_input,
@@ -580,9 +584,7 @@ class AgentRuntimeManager:
 
                 # Tasks copy context at creation. Never hold a ContextVar token across
                 # generator yields, as the caller may advance it from a different task.
-                with log_context(
-                    run_id=run_id, endpoint_id=endpoint_id, generation=str(snapshot.revision)
-                ):
+                with activity.observe(snapshot.revision):
                     producer = asyncio.create_task(
                         consume_stream(),
                         name=f"meldfabric-strands-stream-{run_id}",
@@ -885,7 +887,7 @@ class AgentRuntimeManager:
                 details={"run_id": run_id, "endpoint_id": endpoint_id},
             )
 
-        logger.info("Run cancellation requested run_id=%s endpoint_id=%s", run_id, endpoint_id)
+        log_event("Endpoint", "Run cancellation requested", run_id=run_id, endpoint_id=endpoint_id)
 
     def _matching_active_runs(
         self,
@@ -944,7 +946,7 @@ class AgentRuntimeManager:
                 await repository.finish_agent_run(paused.record_id, status="cancelled")
             self._paused_runs.pop(pause_key)
             self.agent_kit.snapshots.release(paused.revision)
-        logger.info("Interrupt abandoned run_id=%s endpoint_id=%s", run_id, endpoint_id)
+        log_event("Interaction", "Interrupt abandoned", run_id=run_id, endpoint_id=endpoint_id)
         await self.aprune()
 
     async def _register_run(

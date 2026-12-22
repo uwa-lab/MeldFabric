@@ -72,7 +72,11 @@ def _parser() -> argparse.ArgumentParser:
         help="Python module search directory; defaults to the current directory",
     )
     workspace = serve.add_argument_group("AgentKit initialization")
-    workspace.add_argument("--debug", action="store_true", help="print detailed runtime logs")
+    workspace.add_argument(
+        "--debug",
+        action=argparse.BooleanOptionalAction,
+        help="print detailed runtime logs to the terminal (default: enabled)",
+    )
     workspace.add_argument("--system-db", metavar="URL", help="system database connection URL")
     workspace.add_argument(
         "--agent-db", metavar="URL", help="default Agent database connection URL"

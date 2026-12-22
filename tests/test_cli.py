@@ -339,8 +339,8 @@ def test_explicit_entry_import_is_retained_even_without_registrations(
     ) == ["cli_example"]
 
 
-@pytest.mark.parametrize("workers", [1, 2])
-def test_cli_http_service_in_real_process(tmp_path, capability_project, workers) -> None:
+@pytest.mark.parametrize(("workers", "debug"), [(1, True), (2, True), (2, False)])
+def test_cli_http_service_in_real_process(tmp_path, capability_project, workers, debug) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -356,7 +356,7 @@ def test_cli_http_service_in_real_process(tmp_path, capability_project, workers)
                 "-m",
                 "meldfabric",
                 "serve",
-                *(["--debug"] if workers > 1 else []),
+                *([] if debug else ["--no-debug"]),
                 "--app-dir",
                 str(capability_project),
                 "--load",
@@ -420,5 +420,6 @@ def test_cli_http_service_in_real_process(tmp_path, capability_project, workers)
     assert events.count("Worker stopped") == workers
     assert "tool=1" in events and "cli-test-admin" not in events
     console = log_path.read_text()
-    assert console.count("Worker ready") == (workers if workers > 1 else 0)
+    assert console.count("Worker ready") == (workers if debug else 0)
+    assert ("[DEBUG]" in events) == debug
     assert "cli-test-admin" not in console

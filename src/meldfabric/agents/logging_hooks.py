@@ -1,9 +1,13 @@
-"""Read-only Strands observers, instantiated with each execution."""
+"""Read-only Strands observers. A run can include several agents and concurrent nodes."""
 
 from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 from strands.hooks import (
@@ -17,13 +21,59 @@ from strands.hooks import (
     HookRegistry,
 )
 
-from meldfabric.runtime.logging import elapsed_ms
+from meldfabric.runtime.logging import elapsed_ms, log_context, log_event
 
-logger = logging.getLogger(__name__)
+
+@dataclass
+class RunLog:
+    run_id: str
+    endpoint_id: str
+    endpoint: str = ""
+    model_calls: int = 0
+    tool_calls: int = 0
+    started: float = field(default_factory=time.perf_counter)
+
+    @contextmanager
+    def observe(self, revision: int) -> Iterator[None]:
+        token = _run.set(self)
+        try:
+            with log_context(
+                run_id=self.run_id, endpoint_id=self.endpoint_id, config=str(revision)
+            ):
+                yield
+        finally:
+            _run.reset(token)
+
+    def finish(
+        self,
+        status: str,
+        *,
+        level: int = logging.INFO,
+        exc_info: bool = False,
+        **fields: str | int | None,
+    ) -> None:
+        label = f' for "{self.endpoint}"' if self.endpoint else ""
+        log_event(
+            "Endpoint",
+            f"Run {status}{label}",
+            level=level,
+            exc_info=exc_info,
+            run_id=self.run_id,
+            endpoint_id=self.endpoint_id,
+            duration_ms=elapsed_ms(self.started),
+            model_calls=self.model_calls,
+            tool_calls=self.tool_calls,
+            **fields,
+        )
+
+
+_run: ContextVar[RunLog | None] = ContextVar("meldfabric_run_log", default=None)
 
 
 class AgentLogHooks(HookProvider):
-    def __init__(self, agent_id: str, model_id: str | None) -> None:
+    def __init__(self, agent: str, model: str, agent_id: str, model_id: str | None) -> None:
+        self.agent = agent
+        self.model = model
         self.agent_id = agent_id
         self.model_id = model_id
         self.model_start = 0.0
@@ -31,39 +81,43 @@ class AgentLogHooks(HookProvider):
     def register_hooks(self, registry: HookRegistry, **_kwargs: Any) -> None:
         registry.add_callback(BeforeModelCallEvent, self.before_model, order=HookOrder.SDK_LAST)
         registry.add_callback(AfterModelCallEvent, self.after_model, order=HookOrder.SDK_LAST)
-        # Capture intent before an intervention can interrupt the tool call.
+        # An intervention may suspend execution before a tool is dispatched.
         registry.add_callback(BeforeToolCallEvent, self.before_tool, order=HookOrder.SDK_FIRST)
         registry.add_callback(AfterToolCallEvent, self.after_tool, order=HookOrder.SDK_LAST)
 
     def before_model(self, event: BeforeModelCallEvent) -> None:
         self.model_start = time.perf_counter()
-        logger.debug(
-            "Model request %s agent_id=%s model_id=%s",
-            "blocked" if event.cancel else "started",
-            self.agent_id,
-            self.model_id,
+        run = _run.get()
+        if run and not event.cancel:
+            run.model_calls += 1
+        status = "blocked" if event.cancel else "started"
+        log_event(
+            "Model",
+            f'Request {status} · "{self.agent}" → "{self.model}"',
+            agent_id=self.agent_id,
+            model_id=self.model_id,
         )
 
     def after_model(self, event: AfterModelCallEvent) -> None:
         exc = event.exception
         status = "retry" if event.retry else "failed" if exc else "completed"
-        logger.log(
-            logging.WARNING if exc or event.retry else logging.INFO,
-            "Model request %s agent_id=%s model_id=%s duration_ms=%s error=%s status=%s",
-            status,
-            self.agent_id,
-            self.model_id,
-            elapsed_ms(self.model_start) if self.model_start else "-",
-            type(exc).__name__ if exc else "-",
-            getattr(exc, "status_code", "-"),
+        log_event(
+            "Model",
+            f'Request {status} · "{self.agent}" → "{self.model}"',
+            level=logging.WARNING if exc or event.retry else logging.INFO,
+            agent_id=self.agent_id,
+            model_id=self.model_id,
+            duration_ms=elapsed_ms(self.model_start) if self.model_start else None,
+            error=type(exc).__name__ if exc else None,
+            status=getattr(exc, "status_code", None),
         )
 
     def before_tool(self, event: BeforeToolCallEvent) -> None:
-        logger.info(
-            "Tool requested agent_id=%s tool=%s call_id=%s",
-            self.agent_id,
-            event.tool_use.get("name"),
-            event.tool_use.get("toolUseId"),
+        log_event(
+            "Tool",
+            f'"{self.agent}" requested "{event.tool_use.get("name")}"',
+            agent_id=self.agent_id,
+            call_id=event.tool_use.get("toolUseId"),
         )
 
     def after_tool(self, event: AfterToolCallEvent) -> None:
@@ -75,43 +129,59 @@ class AgentLogHooks(HookProvider):
             status = "failed"
         else:
             status = "completed"
-        logger.log(
-            logging.WARNING if status in {"retry", "failed"} else logging.INFO,
-            "Tool %s agent_id=%s tool=%s call_id=%s duration_ms=%s error=%s",
-            status,
-            self.agent_id,
-            event.tool_use.get("name"),
-            event.tool_use.get("toolUseId"),
-            round(event.duration * 1000) if event.duration is not None else "-",
-            type(event.exception).__name__ if event.exception else "-",
+        run = _run.get()
+        if run and status != "blocked":
+            run.tool_calls += 1
+        log_event(
+            "Tool",
+            f'"{event.tool_use.get("name")}" {status} for "{self.agent}"',
+            level=logging.WARNING if status in {"retry", "failed"} else logging.INFO,
+            agent_id=self.agent_id,
+            call_id=event.tool_use.get("toolUseId"),
+            duration_ms=round(event.duration * 1000) if event.duration is not None else None,
+            error=type(event.exception).__name__ if event.exception else None,
         )
 
 
 class NodeLogHooks(HookProvider):
-    """Graph can buffer stream events until after the model runs. Observe admission directly."""
+    """Observe node admission directly and read outcomes from the native event stream."""
+
+    def __init__(self, area: str, names: dict[str, str]) -> None:
+        self.area = area
+        self.names = names
 
     def register_hooks(self, registry: HookRegistry, **_kwargs: Any) -> None:
         registry.add_callback(BeforeNodeCallEvent, self.before_node)
 
     def before_node(self, event: BeforeNodeCallEvent) -> None:
-        logger.info("Node started node_id=%s", event.node_id)
+        name = self.names.get(event.node_id, event.node_id)
+        log_event(self.area, f'Node started "{name}"', node_id=event.node_id)
 
+    def on_stream(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "multiagent_handoff":
 
-def log_node_event(event: dict[str, Any]) -> None:
-    """The native stream includes node status and handoffs omitted by AfterNodeCallEvent."""
-    match event.get("type"):
-        case "multiagent_node_stop":
+            def labels(keys: list[str]) -> str:
+                return ", ".join(self.names.get(key, key) for key in keys)
+
+            source = labels(event["from_node_ids"])
+            target = labels(event["to_node_ids"])
+            log_event(self.area, f'Node handoff "{source}" → "{target}"')
+        elif kind == "multiagent_node_stop":
+            key = event["node_id"]
             result = event["node_result"]
             status = result.status.value
-            logger.log(
-                logging.ERROR if status == "failed" else logging.INFO,
-                "Node %s node_id=%s duration_ms=%d error=%s",
-                status,
-                event["node_id"],
-                result.execution_time,
-                type(result.result).__name__ if isinstance(result.result, Exception) else "-",
+            log_event(
+                self.area,
+                f'Node {status} "{self.names.get(key, key)}"',
+                level=logging.ERROR if status == "failed" else logging.INFO,
+                node_id=key,
+                duration_ms=result.execution_time,
+                error=type(result.result).__name__
+                if isinstance(result.result, Exception)
+                else None,
             )
-        case "multiagent_handoff":
-            logger.info("Node handoff from=%s to=%s", event["from_node_ids"], event["to_node_ids"])
-        case "multiagent_node_cancel" | "multiagent_node_interrupt":
-            logger.info("Node stopped node_id=%s reason=%s", event["node_id"], event["type"])
+        elif kind in {"multiagent_node_cancel", "multiagent_node_interrupt"}:
+            key = event["node_id"]
+            reason = "cancelled" if kind == "multiagent_node_cancel" else "interrupted"
+            log_event(self.area, f'Node {reason} "{self.names.get(key, key)}"', node_id=key)

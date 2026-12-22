@@ -24,11 +24,10 @@ from meldfabric.config.models import (
 )
 from meldfabric.domain import DatabaseEngine
 from meldfabric.errors import AgentNotReadyError, ConfigurationError
+from meldfabric.runtime.logging import log_event, resource_name
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.secrets import SecretReader
 from meldfabric.storage.strands import SQLStorage
-
-logger = logging.getLogger(__name__)
 
 
 def parse_storage_database_url(value: str, *, reference: str) -> DatabaseConnection:
@@ -150,19 +149,24 @@ class PersistenceManager:
                     uses = self._uses(config)
                     if required and config.default_database_ref in required:
                         uses.setdefault(config.default_database_ref, set()).add("system/database")
+                    names = {db.id: resource_name(db) for db in config.resources.databases}
                     for reference, paths in uses.items():
+                        name = names.get(reference, reference)
                         try:
                             await self._open_strands_storage(bundle, config, reference)
-                            logger.info(
-                                "Agent storage ready database_id=%s generation=%d",
-                                reference,
-                                revision,
+                            log_event(
+                                "Storage",
+                                f'Agent storage ready "{name}"',
+                                database_id=reference,
+                                config=revision,
                             )
                         except Exception as exc:
-                            logger.warning(
-                                "Agent storage unavailable database_id=%s error=%s",
-                                reference,
-                                type(exc).__name__,
+                            log_event(
+                                "Storage",
+                                f'Agent storage unavailable "{name}"',
+                                database_id=reference,
+                                level=logging.WARNING,
+                                error=type(exc).__name__,
                             )
                             bundle.issues.append(
                                 {

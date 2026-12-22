@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ from strands.types.tools import AgentTool, ToolGenerator, ToolSpec, ToolUse
 from meldfabric.config.models import AgentDefinition, MCPServer, WorkspaceConfig
 from meldfabric.domain.names import model_name
 from meldfabric.errors import AgentNotReadyError, OptionalDependencyError
+from meldfabric.runtime.logging import elapsed_ms, log_event, resource_name
 
 logger = logging.getLogger(__name__)
 
@@ -148,12 +150,20 @@ class MCPManager:
         async with lock:
             if key in self._strands_clients:
                 return self._strands_providers[key], self._strands_tool_names[key]
+            started = time.perf_counter()
             client = await self._build_strands_client(revision, server)
             provider = _NormalizedMCPProvider(client)
             try:
                 loaded = await self._load_tools(provider)
             except Exception:
-                logger.exception("MCP connection failed server_id=%s", server.id)
+                log_event(
+                    "MCP",
+                    f'Connection failed for "{resource_name(server)}"',
+                    id=server.id,
+                    level=logging.ERROR,
+                    exc_info=True,
+                    duration_ms=elapsed_ms(started),
+                )
                 await asyncio.to_thread(client.stop, None, None, None)
                 raise
             names = tuple(item.tool_name for item in loaded)
@@ -175,7 +185,13 @@ class MCPManager:
                 }
                 for item in loaded
             )
-            logger.info("MCP connected server_id=%s tools=%d", server.id, len(names))
+            log_event(
+                "MCP",
+                f'Connected to "{resource_name(server)}"',
+                id=server.id,
+                tools=len(names),
+                duration_ms=elapsed_ms(started),
+            )
             return provider, names
 
     async def _build_strands_client(self, revision: int, server: MCPServer) -> MCPClient:
@@ -215,6 +231,7 @@ class MCPManager:
         )
 
     async def test_server(self, revision: int, server: MCPServer) -> MCPServerStatus:
+        started = time.perf_counter()
         client: MCPClient | None = None
         try:
             # Diagnostics are deliberately isolated from the revision-scoped runtime cache.
@@ -230,7 +247,14 @@ class MCPManager:
                 for item in loaded
             )
         except Exception as exc:
-            logger.warning("MCP probe failed server_id=%s error=%s", server.id, type(exc).__name__)
+            log_event(
+                "MCP",
+                f'Probe failed for "{resource_name(server)}"',
+                id=server.id,
+                level=logging.WARNING,
+                error=type(exc).__name__,
+                duration_ms=elapsed_ms(started),
+            )
             return MCPServerStatus(
                 server_id=server.id,
                 reachable=False,
@@ -243,7 +267,13 @@ class MCPManager:
                     asyncio.to_thread(client.stop, None, None, None),
                     return_exceptions=True,
                 )
-        logger.info("MCP probe succeeded server_id=%s tools=%d", server.id, len(tools))
+        log_event(
+            "MCP",
+            f'Probe succeeded for "{resource_name(server)}"',
+            id=server.id,
+            tools=len(tools),
+            duration_ms=elapsed_ms(started),
+        )
         return MCPServerStatus(
             server_id=server.id,
             reachable=True,

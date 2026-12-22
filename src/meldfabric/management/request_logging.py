@@ -4,18 +4,32 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from http import HTTPStatus
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from meldfabric.runtime.logging import elapsed_ms, log_context
+from meldfabric.runtime.logging import elapsed_ms, log_context, log_event
 
 if TYPE_CHECKING:
     from meldfabric.app import AgentKit
 
-logger = logging.getLogger(__name__)
+
+def validation_summary(errors: Sequence[Mapping[str, Any]]) -> str | None:
+    """Report the first failing field and rule, never the submitted value or exception text."""
+    if not errors:
+        return None
+    error = errors[0]
+    rule = error["type"]
+    if rule == "duplicate_name":
+        # The workspace validator constructs this message from resource names alone.
+        return str(error["msg"])
+    path = ".".join(str(part) for part in error["loc"] if part != "body")
+    reason = rule.replace("_", " ")
+    return f"{path} ({reason})" if path else reason
 
 
 class RequestLoggingMiddleware:
@@ -45,10 +59,13 @@ class RequestLoggingMiddleware:
             try:
                 await self.app(scope, receive, send_response)
             except Exception:
-                logger.exception(
-                    "HTTP request failed operation=%s status=%d",
-                    getattr(scope.get("route"), "name", "-"),
-                    status,
+                log_event(
+                    "HTTP",
+                    f"{scope['method']} {getattr(scope.get('route'), 'name', 'unmatched')} failed",
+                    level=logging.ERROR,
+                    exc_info=True,
+                    status=status or None,
+                    duration_ms=elapsed_ms(started),
                 )
                 raise
             operation = getattr(scope.get("route"), "name", None)
@@ -56,19 +73,18 @@ class RequestLoggingMiddleware:
                 operation = "a2a" if scope["path"].startswith("/a2a/") else "unmatched"
             if status < 400 and scope["method"] in {"GET", "HEAD", "OPTIONS"}:
                 return
-            level = (
-                logging.ERROR
-                if status >= 500
-                else logging.WARNING
-                if status >= 400
-                else logging.INFO
-            )
-            logger.log(
-                level,
-                "HTTP %s operation=%s status=%d code=%s duration_ms=%d",
-                scope["method"],
-                operation,
-                status,
-                scope.get("meldfabric.error_code", "-"),
-                elapsed_ms(started),
+            level = logging.DEBUG
+            if status >= 400:
+                level = logging.ERROR if status >= 500 else logging.WARNING
+            try:
+                reason = HTTPStatus(status).phrase
+            except ValueError:
+                reason = ""
+            log_event(
+                "HTTP",
+                f"{scope['method']} {operation} · {status} {reason}".rstrip(),
+                level=level,
+                code=scope.get("meldfabric.error_code"),
+                reason=scope.get("meldfabric.validation"),
+                duration_ms=elapsed_ms(started),
             )

@@ -72,7 +72,7 @@ python app.py
 
 首次启动未指定管理员 Key 时，会自动生成并在终端显示；也可通过 `MELDFABRIC_ADMIN_KEY` 环境变量指定。配置与数据默认保存在当前目录的 `.meldfabric/` 中。
 
-运行日志默认保存在 `.meldfabric/log/meldfabric.log`。使用 `meldfabric serve --debug` 或 `AgentKit(debug=True)` 可开启详细日志并同步输出到终端。
+默认在终端显示详细日志，同时写入工作区的 `log/meldfabric.log`。终端显示简短 ID，文件保留完整 ID，可按 `request_id` 或 `run_id` 追踪一次请求或推理。使用 `meldfabric serve --no-debug` 或 `AgentKit(debug=False)` 可关闭终端日志，文件仍记录 INFO 及以上级别的日志。
 
 进入后台后，依次完成 **添加模型 → 创建 Agent → 发布端点 → 保存并应用配置**，即可在「端点调试」中开始对话。
 

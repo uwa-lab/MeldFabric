@@ -26,6 +26,7 @@ from meldfabric.config.models import (
     ToolResource,
 )
 from meldfabric.errors import ConfigurationError
+from meldfabric.registrations.types import EmptyConfig
 
 if TYPE_CHECKING:
     from meldfabric.app import AgentKit
@@ -89,7 +90,7 @@ def validate_registered_resource(
             details={"kind": kind, "registration_id": entity.registration_id},
         )
     try:
-        definition.config_model.model_validate(entity.config)
+        (definition.config_model or EmptyConfig).model_validate(entity.config)
     except ValidationError as exc:
         raise ConfigurationError(
             f"configuration for {kind} registration {entity.registration_id!r} is invalid",
@@ -120,7 +121,7 @@ def validate_graph_conditions(
                 },
             )
         try:
-            definition.config_model.model_validate(edge.condition_config)
+            (definition.config_model or EmptyConfig).model_validate(edge.condition_config)
         except ValidationError as exc:
             raise ConfigurationError(
                 f"configuration for graph condition {edge.condition_registration_id!r} is invalid",

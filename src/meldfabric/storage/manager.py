@@ -14,13 +14,12 @@ from meldfabric.config.models import DatabaseConnection, WorkspaceConfig
 from meldfabric.config.schema import ControlWorkspace
 from meldfabric.errors import ConfigurationError
 from meldfabric.migrations.control import control_revision
+from meldfabric.runtime.logging import elapsed_ms, log_event, resource_name
 from meldfabric.security.crypto import SecretCipher, SecretDecryptionError
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.playground import PlaygroundRepository
 from meldfabric.storage.secrets import GenerationSecretRepository, SecretRepository
 from meldfabric.storage.system import SystemRepository
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -220,6 +219,11 @@ class StorageManager:
         from sqlalchemy import text
 
         started = time.perf_counter()
+        target = (
+            f'"{resource_name(connection)}"'
+            if isinstance(connection, DatabaseConnection)
+            else "deployment database"
+        )
         database: AsyncDatabase | None = None
         try:
             database = await asyncio.to_thread(
@@ -228,8 +232,13 @@ class StorageManager:
             async with database.engine.connect() as sql_connection:
                 await sql_connection.execute(text("SELECT 1"))
         except Exception as exc:
-            logger.warning(
-                "Database probe failed engine=%s error=%s", connection.engine, type(exc).__name__
+            log_event(
+                "Database",
+                f"Probe failed for {target}",
+                engine=connection.engine,
+                level=logging.WARNING,
+                error=type(exc).__name__,
+                duration_ms=elapsed_ms(started),
             )
             return {
                 "reachable": False,
@@ -239,7 +248,12 @@ class StorageManager:
         finally:
             if database is not None:
                 await database.close()
-        logger.info("Database probe succeeded engine=%s", connection.engine)
+        log_event(
+            "Database",
+            f"Probe succeeded for {target}",
+            engine=connection.engine,
+            duration_ms=elapsed_ms(started),
+        )
         return {
             "reachable": True,
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),

@@ -30,6 +30,7 @@ from meldfabric.errors import (
 )
 from meldfabric.remote.a2a_client import A2ARemoteClient
 from meldfabric.remote.models import RemoteAgentDescriptor, RemoteRunResult
+from meldfabric.runtime.logging import log_event, resource_name
 
 if TYPE_CHECKING:
     from meldfabric.storage import SecretReader, StoredRemoteInteraction, SystemRepository
@@ -97,7 +98,13 @@ class RemoteAgentManager:
         if key not in self._clients:
             credential = await self.credential_for(resource, revision=revision)
             self._clients.setdefault(key, self._client_factory(resource, credential))
-            logger.debug("A2A client created remote_id=%s generation=%d", resource.id, revision)
+            log_event(
+                "A2A",
+                f'Created client for "{resource_name(resource)}"',
+                id=resource.id,
+                config=revision,
+                level=logging.DEBUG,
+            )
         return self._clients[key]
 
     async def strands_tools_for_agent(
@@ -198,11 +205,12 @@ class RemoteAgentManager:
         parent_thread_id: str,
         mapping_key: str | None,
     ) -> str:
-        logger.info(
-            "A2A delegation agent_id=%s remote_id=%s binding_id=%s",
-            local_agent.id,
-            resource.id,
-            binding.id,
+        log_event(
+            "A2A",
+            f'Delegated "{resource_name(local_agent)}" → "{resource_name(resource)}"',
+            agent_id=local_agent.id,
+            remote_id=resource.id,
+            binding_id=binding.id,
         )
         interaction_id = repository.remote_interaction_id(
             workspace_id=config.workspace.id,

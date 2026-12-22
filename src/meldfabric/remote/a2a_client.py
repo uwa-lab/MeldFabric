@@ -36,7 +36,7 @@ from meldfabric.errors import (
 )
 from meldfabric.remote.auth import credential_headers, discovery_options, select_auth
 from meldfabric.remote.models import RemoteAgentDescriptor, RemoteRunResult
-from meldfabric.runtime.logging import elapsed_ms
+from meldfabric.runtime.logging import elapsed_ms, log_event
 
 logger = logging.getLogger(__name__)
 
@@ -99,10 +99,11 @@ class A2ARemoteClient:
                 "additional_interfaces": [],
             }
         )
-        logger.info(
-            "A2A card discovered protocol=%s streaming=%s",
-            card.protocol_version,
-            bool(card.capabilities.streaming),
+        log_event(
+            "A2A",
+            f'Discovered "{card.name}"',
+            protocol=card.protocol_version,
+            streaming=bool(card.capabilities.streaming),
         )
         return self._card
 

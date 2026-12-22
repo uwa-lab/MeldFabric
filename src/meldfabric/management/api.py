@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager
@@ -63,7 +64,7 @@ from meldfabric.management.playground import (
     serialize_message,
 )
 from meldfabric.management.references import resource_references
-from meldfabric.management.request_logging import RequestLoggingMiddleware
+from meldfabric.management.request_logging import RequestLoggingMiddleware, validation_summary
 from meldfabric.management.schemas import (
     AdminKeyUpdateRequest,
     AgentDatabaseTestRequest,
@@ -101,7 +102,7 @@ from meldfabric.protocols.ag_ui import (
     transcode_runtime_stream,
 )
 from meldfabric.remote import A2ARemoteClient
-from meldfabric.runtime.logging import workspace_logs
+from meldfabric.runtime.logging import elapsed_ms, log_event, resource_name, workspace_logs
 from meldfabric.runtime.management_access import ManagementAccess
 from meldfabric.skills.manager import (
     MAX_SKILL_UPLOAD_BYTES,
@@ -236,6 +237,8 @@ def create_management_app(
     @app.exception_handler(AgentKitError)
     async def handle_agent_error(_request: Request, exc: AgentKitError):
         _request.scope["meldfabric.error_code"] = exc.code
+        if isinstance(exc, ConfigurationError) and exc.details.get("errors"):
+            _request.scope["meldfabric.validation"] = validation_summary(exc.details["errors"])
         status = {
             "AGENT_NOT_FOUND": 404,
             "AGENT_DISABLED": 403,
@@ -262,6 +265,7 @@ def create_management_app(
     @app.exception_handler(RequestValidationError)
     async def handle_request_error(_request: Request, exc: RequestValidationError):
         _request.scope["meldfabric.error_code"] = "REQUEST_VALIDATION_FAILED"
+        _request.scope["meldfabric.validation"] = validation_summary(exc.errors())
         return JSONResponse(
             status_code=422,
             content=error_payload(
@@ -1408,11 +1412,11 @@ def create_management_app(
             scopes=scopes,
             expires_at=payload.expires_at,
         )
-        logger.info(
-            "Access key created key_id=%s kind=%s endpoint_id=%s",
-            created.id,
-            payload.kind,
-            endpoint_id,
+        log_event(
+            "Endpoint",
+            f'Created {payload.kind} key for "{resource_name(endpoint)}"',
+            key_id=created.id,
+            endpoint_id=endpoint_id,
         )
         return {
             "id": created.id,
@@ -1452,7 +1456,7 @@ def create_management_app(
         repository = await agent_kit.storage.require_secrets(agent_kit.config)
         if not await repository.set_key_status(key_id, payload.status):
             raise HTTPException(status_code=404, detail={"code": "KEY_NOT_FOUND"})
-        logger.info("Access key updated key_id=%s status=%s", key_id, payload.status)
+        log_event("Endpoint", "Updated access key", key_id=key_id, status=payload.status)
         return {"id": key_id, "status": payload.status}
 
     @app.put(
@@ -1592,8 +1596,26 @@ def create_management_app(
                 )
             else:
                 api_key = await repository.get_secret(provider.api_key_secret_ref)
-        items = await adapter.discover(provider, api_key=api_key)
-        logger.info("Models discovered provider_id=%s count=%d", provider.id, len(items))
+        started = time.perf_counter()
+        try:
+            items = await adapter.discover(provider, api_key=api_key)
+        except Exception as exc:
+            log_event(
+                "Provider",
+                f'Model discovery failed for "{resource_name(provider)}"',
+                level=logging.WARNING,
+                id=provider.id,
+                error=type(exc).__name__,
+                duration_ms=elapsed_ms(started),
+            )
+            raise
+        count = f"{len(items)} model" if len(items) == 1 else f"{len(items)} models"
+        log_event(
+            "Provider",
+            f'Discovered {count} from "{resource_name(provider)}"',
+            id=provider.id,
+            duration_ms=elapsed_ms(started),
+        )
         result: dict[str, Any] = {"items": [jsonable(item) for item in items]}
         if persist:
             result["discovery"] = await asyncio.to_thread(
@@ -1665,15 +1687,18 @@ def create_management_app(
         if api_key is None and payload.resource.api_key_secret_ref:
             repository = await agent_kit.storage.require_secrets(agent_kit.config)
             api_key = await repository.get_secret(payload.resource.api_key_secret_ref)
+        started = time.perf_counter()
         result = await probe_model(
             agent_kit.model_adapters, payload.resource, payload.model, api_key=api_key
         )
-        logger.log(
-            logging.INFO if result["ok"] else logging.WARNING,
-            "Model probe model_id=%s ok=%s code=%s",
-            payload.model.id,
-            result["ok"],
-            result.get("error", {}).get("code", "-"),
+        outcome = "succeeded" if result["ok"] else "failed"
+        log_event(
+            "Model",
+            f'Probe {outcome} for "{payload.resource.name}/{payload.model.model_name}"',
+            level=logging.INFO if result["ok"] else logging.WARNING,
+            id=payload.model.id,
+            code=result.get("error", {}).get("code"),
+            duration_ms=elapsed_ms(started),
         )
         return result
 
@@ -1691,13 +1716,14 @@ def create_management_app(
         if source is None:
             raise HTTPException(status_code=404, detail={"code": "SKILL_SOURCE_NOT_FOUND"})
         scan = agent_kit.skills.scan_source(source, workspace_id=config.workspace.id)
-        logger.log(
-            logging.WARNING if scan.errors else logging.INFO,
-            "Skill scan source_id=%s status=%s count=%d errors=%d",
-            source_id,
-            scan.status,
-            len(scan.skills),
-            len(scan.errors),
+        log_event(
+            "Skill",
+            f'Scanned "{resource_name(source)}"',
+            level=logging.WARNING if scan.errors else logging.INFO,
+            id=source_id,
+            status=scan.status,
+            found=len(scan.skills),
+            errors=len(scan.errors),
         )
         return scan.as_dict()
 
@@ -1942,7 +1968,7 @@ def create_management_app(
     @app.delete("/admin/config/snapshots/{version}", dependencies=admin, tags=["configuration"])
     async def delete_snapshot(version: int):
         await asyncio.to_thread(agent_kit.repository.delete_snapshot, version)
-        logger.info("Snapshot deleted version=%d", version)
+        log_event("Snapshot", f"Deleted snapshot v{version}")
         return {"deleted_version": version}
 
     @app.put("/admin/security/admin-key", dependencies=admin, tags=["security"])

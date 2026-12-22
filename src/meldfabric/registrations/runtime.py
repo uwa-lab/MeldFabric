@@ -47,9 +47,8 @@ from meldfabric.registrations.types import (
     PluginAgent,
     PluginContext,
 )
+from meldfabric.runtime.logging import log_event
 from meldfabric.tools.registry import build_strands_tool
-
-logger = logging.getLogger(__name__)
 
 
 def _validated_config(definition: RegistrationDefinition, raw: Mapping[str, Any] | None):
@@ -123,17 +122,20 @@ def _construct_user_object(definition: RegistrationDefinition, context: Any) -> 
 
 @contextmanager
 def _observe_callback(context: Any, event: Any):
-    logger.debug(
-        "Callback invoked resource_id=%s event=%s", context.resource_id, type(event).__name__
-    )
+    label = f'"{context.resource_name}" · {type(event).__name__}'
+    log_event("Extension", f"Invoking {label}", id=context.resource_id, level=logging.DEBUG)
     try:
         yield
     except InterruptException:
         # A hook can suspend the run explicitly. The runtime logs its interrupted outcome.
         raise
     except Exception:
-        logger.exception(
-            "Callback failed resource_id=%s event=%s", context.resource_id, type(event).__name__
+        log_event(
+            "Extension",
+            f"Callback failed for {label}",
+            id=context.resource_id,
+            level=logging.ERROR,
+            exc_info=True,
         )
         raise
 
@@ -189,10 +191,12 @@ class _HookGroupAdapter(HookProvider):
             for event_type in member.event_types:
                 registry.add_callback(event_type, wrapped, order=member.priority)
 
-        logger.debug(
-            "Hook registered resource_id=%s agent_id=%s",
-            self.context.resource_id,
-            self.context.agent_id,
+        log_event(
+            "Hook",
+            f'Registered "{self.context.resource_name}"',
+            level=logging.DEBUG,
+            id=self.context.resource_id,
+            agent_id=self.context.agent_id,
         )
 
     async def close(self) -> None:
@@ -276,10 +280,12 @@ class _RegisteredPluginAdapter(Plugin):
             wrapped = _callback_wrapper(callback, self.context)
             for event_type in member.event_types:
                 agent.add_hook(wrapped, event_type, order=member.priority)
-        logger.debug(
-            "Plugin initialized resource_id=%s agent_id=%s",
-            self.context.resource_id,
-            self.context.agent_id,
+        log_event(
+            "Plugin",
+            f'Initialized "{self.context.resource_name}"',
+            level=logging.DEBUG,
+            id=self.context.resource_id,
+            agent_id=self.context.agent_id,
         )
 
     async def close(self) -> None:
@@ -321,12 +327,14 @@ async def _invoke_intervention(
                 "allowed_actions": [item.__name__ for item in allowed],
             },
         )
-    logger.log(
-        logging.DEBUG if isinstance(action, Proceed) else logging.INFO,
-        "Intervention resource_id=%s event=%s action=%s",
-        context.resource_id,
-        type(event).__name__,
-        action.type,
+    log_event(
+        "Intervention",
+        f'"{context.resource_name}" · {type(event).__name__} → {action.type}',
+        level=logging.DEBUG if isinstance(action, Proceed) else logging.INFO,
+        id=context.resource_id,
+        tool=event.tool_use.get("name")
+        if isinstance(event, BeforeToolCallEvent | AfterToolCallEvent)
+        else None,
     )
     return action
 
@@ -560,12 +568,12 @@ class RegistrationRuntime:
                 raise CodeRegistrationError("graph conditions must be synchronous")
             if not isinstance(result, bool):
                 raise CodeRegistrationError("graph conditions must return bool")
-            logger.info(
-                "Graph condition evaluated source=%s target=%s condition=%s matched=%s",
-                context.source_node_id,
-                context.target_node_id,
-                definition.id,
-                result,
+            log_event(
+                "Graph",
+                f'Condition "{definition.name}" → {result}',
+                source_id=context.source_node_id,
+                target_id=context.target_node_id,
+                registration_id=definition.id,
             )
             return result
 

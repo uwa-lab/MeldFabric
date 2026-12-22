@@ -19,6 +19,7 @@ from meldfabric.config import (
     WorkspaceConfig,
     reconcile_workspace,
 )
+from meldfabric.config.change_logging import log_config_changes
 from meldfabric.config.database import resolve_database_service
 from meldfabric.config.models import ModelCategory
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
@@ -39,12 +40,12 @@ from meldfabric.identity import (
 )
 from meldfabric.mcp import MCPManager
 from meldfabric.models import ModelAdapterRegistry
-from meldfabric.registrations import RegistrationRuntime
+from meldfabric.registrations.runtime import RegistrationRuntime
 from meldfabric.remote import RemoteAgentManager
 from meldfabric.resources import CapabilityRegistry
 from meldfabric.resources.features import FeatureRegistry
 from meldfabric.runtime import RuntimeDriver, RuntimeSnapshot, SnapshotRegistry, driver_for
-from meldfabric.runtime.logging import workspace_logs
+from meldfabric.runtime.logging import log_event, resource_name, workspace_logs
 from meldfabric.skills import SkillManager
 from meldfabric.storage import PersistenceManager, StorageManager
 from meldfabric.tools import WorkspaceToolRegistry
@@ -64,7 +65,7 @@ class AgentKit:
         *,
         agent_db: str | None = None,
         state_dir: str | Path = ".meldfabric",
-        debug: bool = False,
+        debug: bool = True,
         database_options: dict[str, Any] | None = None,
         capability_registry: CapabilityRegistry | None = None,
         capability_registry_path: str | None = None,
@@ -157,31 +158,39 @@ class AgentKit:
             self._loaded_raw = raw
             self._loaded = active
             self._latest_reconciliation = self._active_reconciliation
-            self._log_reconciliation("active", self._active_reconciliation)
             self.tool_registry.capture(active.config.config_generation)
             self.snapshots.publish(RuntimeSnapshot.compile(active.config))
             self._workspace_ready = True
+            self._log_reconciliation("active", self._active_reconciliation)
             config = active.config
-            logger.info(
-                "Workspace loaded workspace_id=%s generation=%s agents=%d orchestrations=%d "
-                "endpoints=%d models=%d",
-                config.workspace.id,
-                config.config_generation,
-                len(config.agents),
-                len(config.orchestrations),
-                len(config.endpoints),
-                len(config.resources.models),
+            log_event(
+                "Workspace",
+                f'Loaded "{config.workspace.name}"',
+                active=config.config_generation,
+                agents=len(config.agents),
+                orchestrations=len(config.orchestrations),
+                endpoints=len(config.endpoints),
+                models=len(config.resources.models),
             )
-            logger.info(
-                "Registered capabilities %s",
-                " ".join(
-                    f"{kind}={len(items)}"
-                    for kind, items in {
-                        "tool": config.resources.tools,
-                        **self.registrations.names(),
-                    }.items()
-                ),
-            )
+            capabilities = {
+                "tool": [tool.name for tool in config.resources.tools],
+                **self.registrations.names(),
+            }
+            summary = ", ".join(f"{kind}={len(items)}" for kind, items in capabilities.items())
+            log_event("Workspace", f"Registered capabilities · {summary}")
+            if self.debug:
+                for kind, ids in capabilities.items():
+                    if not ids:
+                        continue
+                    labels = ids
+                    if kind != "tool":
+                        labels = [
+                            entry.name if (entry := self.registrations.get(kind, key)) else key
+                            for key in ids
+                        ]
+                    log_event(
+                        "Workspace", f"Registered {kind} · {', '.join(labels)}", level=logging.DEBUG
+                    )
 
     def _prepare_management(
         self, admin_key: str | None, admin_key_env: str = DEFAULT_ADMIN_KEY_ENV
@@ -207,7 +216,7 @@ class AgentKit:
             await self.storage.initialize(self.runtime_config)
             await self.persistence.initialize(self.runtime_config)
             await self.agent_runtime.start()
-            logger.info("Worker ready generation=%s", self.runtime_config.config_generation)
+            log_event("Runtime", "Worker ready", active=self.runtime_config.config_generation)
             try:
                 yield
             finally:
@@ -314,17 +323,23 @@ class AgentKit:
                 await self.storage.require_secrets(config)
                 secrets = self.storage.secrets_for(config.config_generation)
             api_key = await self.model_adapters.resolve_api_key(provider, secrets=secrets)
-            logger.info("Model request started model_id=%s category=%s", model_ref, category)
+            name = resource_name(model)
+            log_event("Model", f'Request started for "{name}"', id=model_ref, category=category)
             try:
                 result = await self.model_adapters.invoke(
                     provider, model, arguments, api_key=api_key
                 )
             except Exception:
-                logger.exception(
-                    "Model request failed model_id=%s category=%s", model_ref, category
+                log_event(
+                    "Model",
+                    f'Request failed for "{name}"',
+                    id=model_ref,
+                    category=category,
+                    level=logging.ERROR,
+                    exc_info=True,
                 )
                 raise
-            logger.info("Model request completed model_id=%s category=%s", model_ref, category)
+            log_event("Model", f'Request completed for "{name}"', id=model_ref, category=category)
             return result
 
     @property
@@ -360,9 +375,7 @@ class AgentKit:
             repository = await self.storage.control_repository(self.runtime_config)
         await repository.suspend_runtime_instances(self.runtime_config.workspace.id)
         self._runtime_suspended = True
-        logger.info(
-            "Runtime suspension requested for workspace=%s", self.runtime_config.workspace.id
-        )
+        log_event("Runtime", "Suspension requested")
 
     async def asynchronize_management_configuration(self) -> GenerationState:
         """Refresh the saved draft without modifying the runtime snapshot."""
@@ -412,7 +425,7 @@ class AgentKit:
                 except Exception as exc:
                     self._last_reload_error = exc
                     raise
-                logger.info("Configuration synchronized generation=%d", state.active_generation)
+                log_event("Config", "Synchronized configuration", active=state.active_generation)
                 self._active_reconciliation = active_report
                 return confirmed
             raise ConfigurationConflictError(
@@ -477,55 +490,13 @@ class AgentKit:
                 skill_packages=skill_packages,
             )
             self._publish_latest(loaded)
-            logger.info(
-                "Configuration saved generation=%d active_generation=%d secrets_updated=%d",
-                loaded.config.config_generation,
-                self.runtime_config.config_generation,
-                len(secret_writes),
+            log_config_changes(
+                previous,
+                self.config,
+                active=self.runtime_config.config_generation,
+                secret_ids={write.secret_id for write in secret_writes},
             )
-            self._log_changes(previous, self.config)
             return self._loaded
-
-    @staticmethod
-    def _log_changes(previous: WorkspaceConfig, current: WorkspaceConfig) -> None:
-        """Compare committed entities by ID. Never serialize values or the submitted patch."""
-        for group, old, new in (
-            (("agents", "orchestrations", "endpoints"), previous, current),
-            (type(current.resources).model_fields, previous.resources, current.resources),
-        ):
-            for collection in group:
-                before = {item.id: item for item in getattr(old, collection)}
-                after = {item.id: item for item in getattr(new, collection)}
-                for key in sorted(before.keys() | after.keys()):
-                    if before.get(key) == after.get(key):
-                        continue
-                    action = (
-                        "created"
-                        if key not in before
-                        else "deleted"
-                        if key not in after
-                        else "updated"
-                    )
-                    fields = []
-                    if action == "updated":
-                        fields = [
-                            name
-                            for name in type(after[key]).model_fields
-                            if getattr(before[key], name, None) != getattr(after[key], name)
-                        ]
-                    logger.info(
-                        "Resource %s collection=%s id=%s generation=%d fields=%s",
-                        action,
-                        collection,
-                        key,
-                        current.config_generation,
-                        ",".join(fields) or "-",
-                    )
-        for section in ("workspace", "runtime", "default_database_ref"):
-            if getattr(previous, section) != getattr(current, section):
-                logger.info(
-                    "Settings updated section=%s generation=%d", section, current.config_generation
-                )
 
     async def aapply_latest_config(
         self,
@@ -570,10 +541,9 @@ class AgentKit:
                 self.repository.activate_latest, expected_generation=expected_generation
             )
             if not already_applied:
-                logger.info(
-                    "Configuration published previous=%d generation=%d",
-                    state.active_generation,
-                    expected_generation,
+                log_event(
+                    "Config",
+                    f"Configuration published v{state.active_generation} → v{expected_generation}",
                 )
             try:
                 if prepared.config.config_generation > self.snapshots.current.revision:
@@ -629,10 +599,8 @@ class AgentKit:
             expected_generation=expected_generation,
         )
 
-        logger.info(
-            "Snapshot created version=%d generation=%d",
-            snapshot.version,
-            snapshot.source_generation,
+        log_event(
+            "Snapshot", f"Created snapshot v{snapshot.version}", config=snapshot.source_generation
         )
         return snapshot
 
@@ -655,10 +623,11 @@ class AgentKit:
             effective, _report = self._reconcile_loaded(loaded)
             self.capabilities.validate_workspace(effective.config, allow_unavailable=True)
             self._publish_latest(loaded)
-            logger.info(
-                "Snapshot restored version=%d generation=%d",
-                version,
-                loaded.config.config_generation,
+            log_event(
+                "Snapshot",
+                f"Restored snapshot v{version}",
+                saved=loaded.config.config_generation,
+                active=self.runtime_config.config_generation,
             )
             return effective
 
@@ -730,14 +699,17 @@ class AgentKit:
     def _log_reconciliation(label: str, report: ReconciliationReport) -> None:
         if not report.issues:
             return
-        logger.warning(
-            "Reconciled %s configuration generation %s against the code catalog: "
-            "%s issue(s), %s critical",
-            label,
-            report.config_generation,
-            len(report.issues),
-            report.critical_count,
-        )
+        for issue in report.issues:
+            log_event(
+                "Config",
+                f'{issue.registration_kind} "{issue.subject_name}" · {issue.code}',
+                level=logging.WARNING,
+                view=label,
+                config=report.config_generation,
+                id=issue.resource_id,
+                registration_id=issue.registration_id,
+                affected=", ".join(effect.entity_name for effect in issue.effects) or None,
+            )
 
     async def _assert_cluster_catalog_consistency(self) -> None:
         """Reject shared configuration writes while ready Pods run different code."""
@@ -777,12 +749,13 @@ class AgentKit:
         if revision != self.snapshots.current.revision:
             if revision < self.snapshots.current.revision:
                 raise RuntimeError("runtime generation cannot move backwards")
+            previous = self.snapshots.current.revision
             next_snapshot = RuntimeSnapshot.compile(loaded.config)
             self.tool_registry.capture(revision)
             self.storage.activate(revision)
             self.persistence.activate(revision)
             self.snapshots.publish(next_snapshot)
-            logger.info("Runtime configuration activated generation=%d", revision)
+            log_event("Config", f"Runtime configuration activated v{previous} → v{revision}")
         self._last_reload_error = None
         try:
             await self.agent_runtime.aprune()

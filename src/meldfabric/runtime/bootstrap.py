@@ -44,7 +44,7 @@ def agent_kit_from_environment() -> AgentKit:
         ) from exc
     return AgentKit(
         system_db=system_db,
-        debug=os.getenv(BOOTSTRAP_DEBUG_ENV) == "1",
+        debug=os.getenv(BOOTSTRAP_DEBUG_ENV, "1") == "1",
         agent_db=os.getenv(BOOTSTRAP_AGENT_DATABASE_ENV) or None,
         state_dir=os.getenv(BOOTSTRAP_STATE_DIR_ENV, ".meldfabric"),
         database_options=json.loads(os.getenv(BOOTSTRAP_DATABASE_OPTIONS_ENV, "{}")),

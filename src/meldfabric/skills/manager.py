@@ -22,8 +22,7 @@ from strands.vended_plugins.skills import Skill
 
 from meldfabric.config.models import SkillBinding, SkillSource, WorkspaceConfig
 from meldfabric.errors import ConfigurationError
-
-logger = logging.getLogger(__name__)
+from meldfabric.runtime.logging import log_event, resource_name
 
 _FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
 _SKILL_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -335,6 +334,7 @@ class SkillManager:
     ) -> list[Skill]:
         source_ids = {binding.skill_source_ref for binding in bindings}
         discovered: dict[tuple[str, str], DiscoveredSkill] = {}
+        sources = {source.id: resource_name(source) for source in config.resources.skill_sources}
         for source in config.resources.skill_sources:
             if source.id in source_ids:
                 scan = self.scan_source(source, workspace_id=config.workspace.id)
@@ -342,12 +342,12 @@ class SkillManager:
 
         skills: list[Skill] = []
         for binding in bindings:
-            candidate = discovered.get((binding.skill_source_ref, binding.skill_name))
+            reference = binding.skill_source_ref
+            label = f'"{binding.skill_name}" from "{sources.get(reference, reference)}"'
+            candidate = discovered.get((reference, binding.skill_name))
             if candidate is None:
-                logger.warning(
-                    "Skill %r is unavailable in source %s",
-                    binding.skill_name,
-                    binding.skill_source_ref,
+                log_event(
+                    "Skill", f"Unavailable {label}", level=logging.WARNING, source_id=reference
                 )
                 continue
             path = Path(candidate.path)
@@ -358,19 +358,29 @@ class SkillManager:
                     else Skill.from_file(path)
                 )
             except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
-                logger.warning(
-                    "Skill load failed source_id=%s error=%s",
-                    binding.skill_source_ref,
-                    type(exc).__name__,
+                log_event(
+                    "Skill",
+                    f"Failed to load {label}",
+                    level=logging.WARNING,
+                    source_id=reference,
+                    error=type(exc).__name__,
                 )
                 continue
             if skill.name == binding.skill_name:
                 skills.append(skill)
             else:
-                logger.warning(
-                    "Skill name changed while loading source_id=%s", binding.skill_source_ref
+                log_event(
+                    "Skill",
+                    f"Name changed while loading {label}",
+                    level=logging.WARNING,
+                    source_id=reference,
                 )
-        logger.debug("Skills loaded count=%d requested=%d", len(skills), len(bindings))
+        if bindings:
+            log_event(
+                "Skill",
+                f"Loaded {len(skills)} of {len(bindings)} skills",
+                skills=", ".join(skill.name for skill in skills) or None,
+            )
         return skills
 
     def scan_source(

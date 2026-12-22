@@ -33,7 +33,7 @@ from strands.event_loop._retry import ModelRetryStrategy
 from strands.hooks import AgentInitializedEvent, HookProvider, HookRegistry
 from strands.session import SnapshotSessionManager
 
-from meldfabric.agents.logging_hooks import AgentLogHooks, NodeLogHooks, log_node_event
+from meldfabric.agents.logging_hooks import AgentLogHooks, NodeLogHooks
 from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.config.models import (
     AgentAsToolOrchestration,
@@ -62,7 +62,8 @@ from meldfabric.errors import (
 )
 from meldfabric.identity import UserIdentity
 from meldfabric.prompts.renderer import PromptRenderer
-from meldfabric.registrations import RegistrationRuntime, extension_close_callback
+from meldfabric.registrations.runtime import RegistrationRuntime, extension_close_callback
+from meldfabric.runtime.logging import log_event, resource_name
 from meldfabric.tools import ToolDefinition, build_strands_tool
 
 if TYPE_CHECKING:
@@ -152,6 +153,7 @@ class ExecutableInstance:
     root: Any
     primary: Agent
     agents: list[Agent] = field(default_factory=list)
+    node_logs: NodeLogHooks | None = None
 
     async def close(self) -> None:
         # Flush Agent-owned state before closing code extensions.
@@ -171,6 +173,7 @@ class AgentBlueprint:
     definition: AgentDefinition
     prompt_template: str
     model: Any
+    model_name: str
     model_capabilities: Any
     tools: tuple[Any, ...]
     plugin_factories: tuple[Callable[..., Any], ...]
@@ -215,7 +218,9 @@ class AgentBlueprint:
         ]
         hooks: list[Any] = [
             _RestoreConfiguredPrompt(prompt),
-            AgentLogHooks(definition.id, definition.model_ref),
+            AgentLogHooks(
+                resource_name(definition), self.model_name, definition.id, definition.model_ref
+            ),
         ]
         hooks.extend(
             [await _materialize(factory, **runtime_context) for factory in self.hook_factories]
@@ -224,17 +229,17 @@ class AgentBlueprint:
             await _materialize(factory, **runtime_context)
             for factory in self.intervention_factories
         ]
-        logger.debug(
-            "Building agent agent_id=%s model_id=%s tools=%d plugins=%d hooks=%d interventions=%d "
-            "session=%s memory=%s",
-            definition.id,
-            definition.model_ref,
-            len(self.tools) + len(extra_tools or []),
-            len(plugins),
-            len(self.hook_factories),
-            len(interventions),
-            definition.session_manager is not None and not as_orchestration_node,
-            definition.memory_manager is not None,
+        log_event(
+            "Agent",
+            f'Preparing "{resource_name(definition)}" with "{self.model_name}"',
+            level=logging.DEBUG,
+            agent_id=definition.id,
+            tools=len(self.tools) + len(extra_tools or []),
+            plugins=len(plugins),
+            hooks=len(self.hook_factories),
+            interventions=len(interventions),
+            session=definition.session_manager is not None and not as_orchestration_node,
+            memory=definition.memory_manager is not None,
         )
         session_manager = None
         if definition.session_manager is not None and not as_orchestration_node:
@@ -291,6 +296,13 @@ class AgentBlueprint:
                 trace_attributes=trace_attributes,
                 callback_handler=None,
             )
+            if session_manager is not None and agent.messages:
+                log_event(
+                    "Session",
+                    f'Restored conversation for "{resource_name(definition)}"',
+                    agent_id=definition.id,
+                    messages=len(agent.messages),
+                )
             closers = [
                 closer
                 for value in [*plugins, *hooks, *interventions]
@@ -431,8 +443,8 @@ class StrandsCompiledExecutable:
                 invocation_state=invocation_state,
             ):
                 if isinstance(event, dict):
-                    if not isinstance(instance.root, Agent):
-                        log_node_event(event)
+                    if instance.node_logs is not None:
+                        instance.node_logs.on_stream(event)
                     if event.get("result") is not None:
                         result = event["result"]
                 yield event
@@ -838,10 +850,13 @@ class NativeStrandsCompiler:
                 if orchestration.session_manager is not None
                 else None
             )
+            node_logs = NodeLogHooks(
+                "Swarm", {bp.definition.name: resource_name(bp.definition) for bp in blueprints}
+            )
             root = Swarm(
                 agents,
                 entry_point=entry,
-                hooks=[NodeLogHooks()],
+                hooks=[node_logs],
                 max_handoffs=orchestration.max_handoffs,
                 max_iterations=orchestration.max_iterations,
                 execution_timeout=orchestration.execution_timeout_seconds,
@@ -850,7 +865,7 @@ class NativeStrandsCompiler:
                 id=_sdk_identifier("meldfabric_swarm", config.workspace.id, orchestration.id),
                 trace_attributes=runtime.get("trace_attributes"),
             )
-            return ExecutableInstance(root=root, primary=entry, agents=agents)
+            return ExecutableInstance(root=root, primary=entry, agents=agents, node_logs=node_logs)
 
         return ExecutableBlueprint(orchestration.id, "swarm", create)
 
@@ -881,7 +896,14 @@ class NativeStrandsCompiler:
             agents: list[Agent] = []
             graph_nodes: dict[str, Any] = {}
             builder = GraphBuilder()
-            builder.set_hook_providers([NodeLogHooks()])
+            node_logs = NodeLogHooks(
+                "Graph",
+                {
+                    **{key: resource_name(bp.definition) for key, bp in local_nodes.items()},
+                    **{key: resource_name(item) for key, item in remote_resources.items()},
+                },
+            )
+            builder.set_hook_providers([node_logs])
             try:
                 for node in orchestration.nodes:
                     if node.target_type == "agent":
@@ -934,6 +956,7 @@ class NativeStrandsCompiler:
                     root=root,
                     primary=primary,
                     agents=agents,
+                    node_logs=node_logs,
                 )
             except BaseException:
                 await asyncio.gather(
@@ -959,7 +982,10 @@ class NativeStrandsCompiler:
             agents: list[Agent] = []
             graph_agents: dict[str, Agent] = {}
             builder = GraphBuilder()
-            builder.set_hook_providers([NodeLogHooks()])
+            node_logs = NodeLogHooks(
+                "Workflow", {key: resource_name(bp.definition) for key, bp in task_agents.items()}
+            )
+            builder.set_hook_providers([node_logs])
             for task in orchestration.tasks:
                 agent = await task_agents[task.id].create(
                     as_orchestration_node=True,
@@ -984,6 +1010,7 @@ class NativeStrandsCompiler:
                 root=root,
                 primary=graph_agents[root_task.id],
                 agents=agents,
+                node_logs=node_logs,
             )
 
         return ExecutableBlueprint(orchestration.id, "workflow", create)
@@ -1018,6 +1045,7 @@ class NativeStrandsCompiler:
             definition=definition,
             prompt_template=self._resolve_prompt(definition),
             model=model,
+            model_name=resource_name(model_resource),
             model_capabilities=model_resource.capabilities,
             tools=tuple(tools),
             plugin_factories=tuple(plugins),
@@ -1242,8 +1270,7 @@ class NativeStrandsCompiler:
 
                 result.append(hitl_factory)
             elif isinstance(resource, RegisteredInterventionResource):
-                definition = self.registrations.get("intervention", resource.registration_id)
-                if definition is None:
+                if self.registrations.get("intervention", resource.registration_id) is None:
                     raise AgentNotReadyError(
                         f"intervention registration {resource.registration_id!r} is not registered"
                     )
