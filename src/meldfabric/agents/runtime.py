@@ -32,6 +32,7 @@ from meldfabric.errors import (
     public_run_error,
 )
 from meldfabric.identity import UserIdentity
+from meldfabric.runtime.logging import elapsed_ms, log_context
 from meldfabric.storage import RuntimeLease
 
 logger = logging.getLogger(__name__)
@@ -149,11 +150,14 @@ class AgentRuntimeManager:
         )
 
     async def _instance_heartbeat_loop(self, repository: SystemRepository) -> None:
+        failures = 0
         while True:
             try:
                 await asyncio.sleep(self.instance_heartbeat_interval_seconds)
                 suspended = await repository.runtime_instance_is_suspended(self.instance_id)
                 if suspended:
+                    if not self.agent_kit.runtime_suspended:
+                        logger.info("Worker suspended")
                     self.agent_kit._runtime_suspended = True
                     await repository.heartbeat_runtime_instance(
                         instance_id=self.instance_id,
@@ -161,24 +165,29 @@ class AgentRuntimeManager:
                         catalog_digest=self.agent_kit.catalog_digest,
                         status="suspended",
                     )
-                    continue
-                status = (
-                    "configuration_error"
-                    if self.agent_kit.last_reload_error is not None
-                    else "ready"
-                )
-                present = await repository.heartbeat_runtime_instance(
-                    instance_id=self.instance_id,
-                    config_generation=self.agent_kit.snapshots.current.revision,
-                    catalog_digest=self.agent_kit.catalog_digest,
-                    status=status,
-                )
-                if not present:
-                    await self._register_instance(repository)
+                else:
+                    status = (
+                        "configuration_error"
+                        if self.agent_kit.last_reload_error is not None
+                        else "ready"
+                    )
+                    present = await repository.heartbeat_runtime_instance(
+                        instance_id=self.instance_id,
+                        config_generation=self.agent_kit.snapshots.current.revision,
+                        catalog_digest=self.agent_kit.catalog_digest,
+                        status=status,
+                    )
+                    if not present:
+                        await self._register_instance(repository)
+                if failures:
+                    logger.info("Heartbeat recovered failures=%d", failures)
+                    failures = 0
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("Runtime instance heartbeat failed for %s", self.instance_id)
+                failures += 1
+                if failures == 1 or failures % 20 == 0:
+                    logger.exception("Runtime heartbeat failed failures=%d", failures)
 
     async def _maintenance_loop(self, repository: SystemRepository) -> None:
         """Run eventual-consistency work outside the liveness heartbeat."""
@@ -197,13 +206,17 @@ class AgentRuntimeManager:
             secrets = self.agent_kit.storage.secrets
             if secrets is not None:
                 try:
-                    await secrets.flush_key_usage()
+                    count = await secrets.flush_key_usage()
+                    if count:
+                        logger.debug("Key usage flushed count=%d", count)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
                     logger.exception("Failed to flush inbound key usage")
             try:
-                await repository.cleanup_expired_runtime_state()
+                cleaned = await repository.cleanup_expired_runtime_state()
+                if any(cleaned.values()):
+                    logger.info("Expired runtime state cleaned counts=%s", cleaned)
                 async with self.agent_kit._async_patch_lock:
                     await self.aprune()
             except asyncio.CancelledError:
@@ -279,6 +292,12 @@ class AgentRuntimeManager:
                 compiled.primary_agent_id,
             )
             self._compiled[key] = compiled
+            logger.debug(
+                "Endpoint compiled endpoint_id=%s target_id=%s generation=%d",
+                endpoint_id,
+                endpoint.target_ref,
+                revision,
+            )
             return compiled
 
     async def invoke(
@@ -321,6 +340,9 @@ class AgentRuntimeManager:
         revision: int | None = None,
         resume_entries: list[dict[str, Any]] | None = None,
     ):
+        started = time.perf_counter()
+        terminal_seen = False
+        orchestration_result = None
         iterator = self._stream_impl(
             endpoint_id,
             runtime_input,
@@ -333,12 +355,57 @@ class AgentRuntimeManager:
         )
         try:
             async for item in iterator:
+                if isinstance(item, dict) and item.get("type") == "multiagent_result":
+                    orchestration_result = item.get("result")
+                if isinstance(item, NativeExecutionResult):
+                    terminal_seen = True
+                    status = "interrupted" if item.interrupts else "completed"
+                    if orchestration_result is not None:
+                        status = orchestration_result.status.value
+                    usage = (
+                        getattr(orchestration_result or item.metrics, "accumulated_usage", None)
+                        or {}
+                    )
+                    logger.log(
+                        logging.ERROR if status == "failed" else logging.INFO,
+                        "Run %s run_id=%s endpoint_id=%s duration_ms=%d stop_reason=%s "
+                        "input_tokens=%s output_tokens=%s",
+                        status,
+                        run_id,
+                        endpoint_id,
+                        elapsed_ms(started),
+                        item.stop_reason or "-",
+                        usage.get("inputTokens", "-"),
+                        usage.get("outputTokens", "-"),
+                    )
                 yield item
+        except (RunCancelledError, asyncio.CancelledError, GeneratorExit):
+            if not terminal_seen:
+                logger.info(
+                    "Run cancelled run_id=%s endpoint_id=%s duration_ms=%d",
+                    run_id,
+                    endpoint_id,
+                    elapsed_ms(started),
+                )
+            raise
         except Exception as exc:
             public = public_run_error(exc)
+            rejected = isinstance(
+                exc,
+                (RunConflictError, AgentDisabledError, AgentNotFoundError, ServiceSuspendedError),
+            ) and not isinstance(exc, RunLeaseLostError)
+            logger.log(
+                logging.WARNING if rejected else logging.ERROR,
+                "Run %s run_id=%s endpoint_id=%s code=%s duration_ms=%d",
+                "rejected" if rejected else "failed",
+                run_id,
+                endpoint_id,
+                public.code,
+                elapsed_ms(started),
+                exc_info=not rejected,
+            )
             if public is exc:
                 raise
-            logger.warning("Agent run %s failed (%s)", run_id, type(exc).__name__)
             raise public from exc
         finally:
             await iterator.aclose()
@@ -374,7 +441,8 @@ class AgentRuntimeManager:
         completed = False
         terminal: NativeExecutionResult | None = None
         async with self._pinned_snapshot(selected_revision) as snapshot:
-            compiled = await self.compiled_endpoint(snapshot.revision, endpoint_id)
+            with log_context(run_id=run_id, endpoint_id=endpoint_id):
+                compiled = await self.compiled_endpoint(snapshot.revision, endpoint_id)
             endpoint = next(item for item in snapshot.config.endpoints if item.id == endpoint_id)
             agent = next(
                 item for item in snapshot.config.agents if item.id == compiled.primary_agent_id
@@ -461,6 +529,18 @@ class AgentRuntimeManager:
                     system_repository=system_repository,
                     lease=lease,
                 )
+                logger.info(
+                    "Run %s run_id=%s origin_run_id=%s endpoint_id=%s target_id=%s kind=%s "
+                    "generation=%d session_ref=%s",
+                    "resumed" if resume_entries is not None else "started",
+                    run_id,
+                    control.origin_run_id or "-",
+                    endpoint_id,
+                    endpoint.target_ref,
+                    orchestration.kind if endpoint.target_type == "orchestration" else "agent",
+                    snapshot.revision,
+                    identity_digest(*session_identity)[:16],
+                )
                 iterator = compiled.stream(
                     effective_input,
                     user_id=user_id,
@@ -498,10 +578,15 @@ class AgentRuntimeManager:
                         if close is not None:
                             await close()
 
-                producer = asyncio.create_task(
-                    consume_stream(),
-                    name=f"meldfabric-strands-stream-{run_id}",
-                )
+                # Tasks copy context at creation. Never hold a ContextVar token across
+                # generator yields, as the caller may advance it from a different task.
+                with log_context(
+                    run_id=run_id, endpoint_id=endpoint_id, generation=str(snapshot.revision)
+                ):
+                    producer = asyncio.create_task(
+                        consume_stream(),
+                        name=f"meldfabric-strands-stream-{run_id}",
+                    )
                 cancellation = asyncio.create_task(self._wait_for_cancellation(control))
                 next_event: asyncio.Task[tuple[str, Any]] | None = None
                 try:
@@ -800,6 +885,8 @@ class AgentRuntimeManager:
                 details={"run_id": run_id, "endpoint_id": endpoint_id},
             )
 
+        logger.info("Run cancellation requested run_id=%s endpoint_id=%s", run_id, endpoint_id)
+
     def _matching_active_runs(
         self,
         run_id: str,
@@ -857,6 +944,7 @@ class AgentRuntimeManager:
                 await repository.finish_agent_run(paused.record_id, status="cancelled")
             self._paused_runs.pop(pause_key)
             self.agent_kit.snapshots.release(paused.revision)
+        logger.info("Interrupt abandoned run_id=%s endpoint_id=%s", run_id, endpoint_id)
         await self.aprune()
 
     async def _register_run(

@@ -116,6 +116,7 @@ def test_cli_forwards_initialization_and_run_options(tmp_path, monkeypatch) -> N
         main(
             [
                 "serve",
+                "--debug",
                 "--system-db",
                 "sqlite:///system.db",
                 "--agent-db",
@@ -147,6 +148,7 @@ def test_cli_forwards_initialization_and_run_options(tmp_path, monkeypatch) -> N
     )
     assert calls == [
         {
+            "debug": True,
             "system_db": "sqlite:///system.db",
             "agent_db": "sqlite:///agent.db",
             "state_dir": tmp_path,
@@ -220,7 +222,7 @@ def test_cli_loads_all_capability_kinds_and_object_paths(
     assert type(rebuilt.capabilities) is type(kit.capabilities)
     assert type(rebuilt.identity_resolver) is type(kit.identity_resolver)
     assert "custom" in rebuilt.capabilities.registered_database_engines()
-    assert "tool=1" in capsys.readouterr().out
+    assert capsys.readouterr().out == ""
     kit.repository.dispose()
     rebuilt.repository.dispose()
 
@@ -237,7 +239,7 @@ def test_cli_keeps_saved_http_values_and_existing_admin_key(tmp_path, monkeypatc
     monkeypatch.setattr("uvicorn.run", lambda app, **options: launches.append((app, options)))
     assert main(["serve", "--state-dir", str(tmp_path), "--admin-key", "do-not-replace"]) == 0
     app, options = launches.pop()
-    assert options == {"host": "0.0.0.0", "port": 9211}
+    assert options == {"access_log": False, "log_config": None, "host": "0.0.0.0", "port": 9211}
     with TestClient(app) as client:
         state = client.get("/ops/system/startup-settings", headers=ADMIN).json()
         assert state["locked_fields"] == []
@@ -354,6 +356,7 @@ def test_cli_http_service_in_real_process(tmp_path, capability_project, workers)
                 "-m",
                 "meldfabric",
                 "serve",
+                *(["--debug"] if workers > 1 else []),
                 "--app-dir",
                 str(capability_project),
                 "--load",
@@ -412,3 +415,10 @@ def test_cli_http_service_in_real_process(tmp_path, capability_project, workers)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
+    events = (tmp_path / "state/log/meldfabric.log").read_text()
+    assert events.count("Worker ready") == workers
+    assert events.count("Worker stopped") == workers
+    assert "tool=1" in events and "cli-test-admin" not in events
+    console = log_path.read_text()
+    assert console.count("Worker ready") == (workers if workers > 1 else 0)
+    assert "cli-test-admin" not in console

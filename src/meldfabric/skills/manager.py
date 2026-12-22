@@ -358,12 +358,19 @@ class SkillManager:
                     else Skill.from_file(path)
                 )
             except (OSError, TypeError, ValueError, yaml.YAMLError) as exc:
-                logger.warning("Unable to load Skill %s: %s", path, exc)
+                logger.warning(
+                    "Skill load failed source_id=%s error=%s",
+                    binding.skill_source_ref,
+                    type(exc).__name__,
+                )
                 continue
             if skill.name == binding.skill_name:
                 skills.append(skill)
             else:
-                logger.warning("Skill %s changed name while loading", path)
+                logger.warning(
+                    "Skill name changed while loading source_id=%s", binding.skill_source_ref
+                )
+        logger.debug("Skills loaded count=%d requested=%d", len(skills), len(bindings))
         return skills
 
     def scan_source(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import hashlib
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -11,6 +12,8 @@ from sqlalchemy import JSON, DateTime, LargeBinary, String, Text, delete, func, 
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from meldfabric.storage.database import AsyncDatabase
+
+logger = logging.getLogger(__name__)
 
 
 class StrandsStorageBase(DeclarativeBase):
@@ -99,6 +102,7 @@ class SQLStorage:
             else:
                 self._verify_key(record, key)
                 record.payload = data
+        logger.debug("Session storage write completed bytes=%d", len(data))
 
     async def read(self, key: str) -> bytes | None:
         self._validate_key(key)
@@ -108,6 +112,7 @@ class SQLStorage:
                 StrandsStorageRecord,
                 (self.namespace, self._key_hash(key)),
             )
+            logger.debug("Session storage read found=%s", record is not None)
             if record is None:
                 return None
             self._verify_key(record, key)

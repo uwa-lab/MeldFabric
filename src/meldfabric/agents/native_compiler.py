@@ -33,6 +33,7 @@ from strands.event_loop._retry import ModelRetryStrategy
 from strands.hooks import AgentInitializedEvent, HookProvider, HookRegistry
 from strands.session import SnapshotSessionManager
 
+from meldfabric.agents.logging_hooks import AgentLogHooks, NodeLogHooks, log_node_event
 from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.config.models import (
     AgentAsToolOrchestration,
@@ -212,7 +213,10 @@ class AgentBlueprint:
         plugins = [
             await _materialize(factory, **runtime_context) for factory in self.plugin_factories
         ]
-        hooks: list[Any] = [_RestoreConfiguredPrompt(prompt)]
+        hooks: list[Any] = [
+            _RestoreConfiguredPrompt(prompt),
+            AgentLogHooks(definition.id, definition.model_ref),
+        ]
         hooks.extend(
             [await _materialize(factory, **runtime_context) for factory in self.hook_factories]
         )
@@ -220,6 +224,18 @@ class AgentBlueprint:
             await _materialize(factory, **runtime_context)
             for factory in self.intervention_factories
         ]
+        logger.debug(
+            "Building agent agent_id=%s model_id=%s tools=%d plugins=%d hooks=%d interventions=%d "
+            "session=%s memory=%s",
+            definition.id,
+            definition.model_ref,
+            len(self.tools) + len(extra_tools or []),
+            len(plugins),
+            len(self.hook_factories),
+            len(interventions),
+            definition.session_manager is not None and not as_orchestration_node,
+            definition.memory_manager is not None,
+        )
         session_manager = None
         if definition.session_manager is not None and not as_orchestration_node:
             session_manager = SnapshotSessionManager(
@@ -414,8 +430,11 @@ class StrandsCompiledExecutable:
                 prompt,
                 invocation_state=invocation_state,
             ):
-                if isinstance(event, dict) and event.get("result") is not None:
-                    result = event["result"]
+                if isinstance(event, dict):
+                    if not isinstance(instance.root, Agent):
+                        log_node_event(event)
+                    if event.get("result") is not None:
+                        result = event["result"]
                 yield event
             if result is None:
                 raise AgentRunError("Strands execution stream did not provide an AgentResult")
@@ -822,6 +841,7 @@ class NativeStrandsCompiler:
             root = Swarm(
                 agents,
                 entry_point=entry,
+                hooks=[NodeLogHooks()],
                 max_handoffs=orchestration.max_handoffs,
                 max_iterations=orchestration.max_iterations,
                 execution_timeout=orchestration.execution_timeout_seconds,
@@ -861,6 +881,7 @@ class NativeStrandsCompiler:
             agents: list[Agent] = []
             graph_nodes: dict[str, Any] = {}
             builder = GraphBuilder()
+            builder.set_hook_providers([NodeLogHooks()])
             try:
                 for node in orchestration.nodes:
                     if node.target_type == "agent":
@@ -938,6 +959,7 @@ class NativeStrandsCompiler:
             agents: list[Agent] = []
             graph_agents: dict[str, Agent] = {}
             builder = GraphBuilder()
+            builder.set_hook_providers([NodeLogHooks()])
             for task in orchestration.tasks:
                 agent = await task_agents[task.id].create(
                     as_orchestration_node=True,

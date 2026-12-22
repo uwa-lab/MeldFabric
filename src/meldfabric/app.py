@@ -44,6 +44,7 @@ from meldfabric.remote import RemoteAgentManager
 from meldfabric.resources import CapabilityRegistry
 from meldfabric.resources.features import FeatureRegistry
 from meldfabric.runtime import RuntimeDriver, RuntimeSnapshot, SnapshotRegistry, driver_for
+from meldfabric.runtime.logging import workspace_logs
 from meldfabric.skills import SkillManager
 from meldfabric.storage import PersistenceManager, StorageManager
 from meldfabric.tools import WorkspaceToolRegistry
@@ -63,12 +64,16 @@ class AgentKit:
         *,
         agent_db: str | None = None,
         state_dir: str | Path = ".meldfabric",
+        debug: bool = False,
         database_options: dict[str, Any] | None = None,
         capability_registry: CapabilityRegistry | None = None,
         capability_registry_path: str | None = None,
         identity_resolver: IdentityResolver | None = None,
         identity_resolver_path: str | None = None,
     ) -> None:
+        if not isinstance(debug, bool):
+            raise TypeError("debug must be a bool")
+        self.debug = debug
         if identity_resolver is not None and identity_resolver_path is not None:
             raise ValueError("provide identity_resolver or identity_resolver_path, not both")
         if capability_registry is not None and capability_registry_path is not None:
@@ -142,6 +147,11 @@ class AgentKit:
         with self._workspace_lock:
             if self._workspace_ready:
                 return
+            logger.info(
+                "Preparing workspace system_db=%s agent_db=%s",
+                self.repository.database.engine,
+                self.agent_database.engine,
+            )
             raw = self.config_store.initialize()
             active, self._active_reconciliation = self._reconcile_loaded(raw)
             self._loaded_raw = raw
@@ -151,6 +161,27 @@ class AgentKit:
             self.tool_registry.capture(active.config.config_generation)
             self.snapshots.publish(RuntimeSnapshot.compile(active.config))
             self._workspace_ready = True
+            config = active.config
+            logger.info(
+                "Workspace loaded workspace_id=%s generation=%s agents=%d orchestrations=%d "
+                "endpoints=%d models=%d",
+                config.workspace.id,
+                config.config_generation,
+                len(config.agents),
+                len(config.orchestrations),
+                len(config.endpoints),
+                len(config.resources.models),
+            )
+            logger.info(
+                "Registered capabilities %s",
+                " ".join(
+                    f"{kind}={len(items)}"
+                    for kind, items in {
+                        "tool": config.resources.tools,
+                        **self.registrations.names(),
+                    }.items()
+                ),
+            )
 
     def _prepare_management(
         self, admin_key: str | None, admin_key_env: str = DEFAULT_ADMIN_KEY_ENV
@@ -176,7 +207,12 @@ class AgentKit:
             await self.storage.initialize(self.runtime_config)
             await self.persistence.initialize(self.runtime_config)
             await self.agent_runtime.start()
-            yield
+            logger.info("Worker ready generation=%s", self.runtime_config.config_generation)
+            try:
+                yield
+            finally:
+                logger.info("Worker stopping")
+        logger.info("Worker stopped")
 
     def _validate_structured_config(self, config: WorkspaceConfig) -> None:
         validate_workspace_structured_data(
@@ -253,25 +289,43 @@ class AgentKit:
     async def _invoke_model(
         self, model_ref: str, category: ModelCategory, arguments: dict[str, Any]
     ) -> dict[str, Any]:
-        await asyncio.to_thread(self._prepare_workspace)
-        config = self.runtime_config
-        model = next((item for item in config.resources.models if item.id == model_ref), None)
-        if model is None or not model.enabled:
-            raise ModelNotConfiguredError(f"model resource {model_ref!r} is unavailable")
-        if model.category != category:
-            raise ModelInputUnsupportedError(f"model resource {model_ref!r} must be {category}")
-        provider = next(
-            (item for item in config.resources.model_providers if item.id == model.provider_ref),
-            None,
-        )
-        if provider is None or not provider.enabled:
-            raise ModelNotConfiguredError(f"model provider {model.provider_ref!r} is unavailable")
-        secrets = self.storage.secrets_for(config.config_generation)
-        if secrets is None and provider.api_key_secret_ref:
-            await self.storage.require_secrets(config)
+        with workspace_logs(self):
+            await asyncio.to_thread(self._prepare_workspace)
+            config = self.runtime_config
+            model = next((item for item in config.resources.models if item.id == model_ref), None)
+            if model is None or not model.enabled:
+                raise ModelNotConfiguredError(f"model resource {model_ref!r} is unavailable")
+            if model.category != category:
+                raise ModelInputUnsupportedError(f"model resource {model_ref!r} must be {category}")
+            provider = next(
+                (
+                    item
+                    for item in config.resources.model_providers
+                    if item.id == model.provider_ref
+                ),
+                None,
+            )
+            if provider is None or not provider.enabled:
+                raise ModelNotConfiguredError(
+                    f"model provider {model.provider_ref!r} is unavailable"
+                )
             secrets = self.storage.secrets_for(config.config_generation)
-        api_key = await self.model_adapters.resolve_api_key(provider, secrets=secrets)
-        return await self.model_adapters.invoke(provider, model, arguments, api_key=api_key)
+            if secrets is None and provider.api_key_secret_ref:
+                await self.storage.require_secrets(config)
+                secrets = self.storage.secrets_for(config.config_generation)
+            api_key = await self.model_adapters.resolve_api_key(provider, secrets=secrets)
+            logger.info("Model request started model_id=%s category=%s", model_ref, category)
+            try:
+                result = await self.model_adapters.invoke(
+                    provider, model, arguments, api_key=api_key
+                )
+            except Exception:
+                logger.exception(
+                    "Model request failed model_id=%s category=%s", model_ref, category
+                )
+                raise
+            logger.info("Model request completed model_id=%s category=%s", model_ref, category)
+            return result
 
     @property
     def admin_key(self) -> str | None:
@@ -306,6 +360,9 @@ class AgentKit:
             repository = await self.storage.control_repository(self.runtime_config)
         await repository.suspend_runtime_instances(self.runtime_config.workspace.id)
         self._runtime_suspended = True
+        logger.info(
+            "Runtime suspension requested for workspace=%s", self.runtime_config.workspace.id
+        )
 
     async def asynchronize_management_configuration(self) -> GenerationState:
         """Refresh the saved draft without modifying the runtime snapshot."""
@@ -355,6 +412,7 @@ class AgentKit:
                 except Exception as exc:
                     self._last_reload_error = exc
                     raise
+                logger.info("Configuration synchronized generation=%d", state.active_generation)
                 self._active_reconciliation = active_report
                 return confirmed
             raise ConfigurationConflictError(
@@ -409,16 +467,65 @@ class AgentKit:
         async with self._async_patch_lock:
             self._assert_catalog_digest(expected_catalog_digest)
             await self._assert_cluster_catalog_consistency()
+            previous = self.config
             loaded = await asyncio.to_thread(
                 self.config_store.patch,
                 patch,
                 expected_generation=expected_generation,
-                base_config=self.config,
+                base_config=previous,
                 secret_writes=secret_writes,
                 skill_packages=skill_packages,
             )
             self._publish_latest(loaded)
+            logger.info(
+                "Configuration saved generation=%d active_generation=%d secrets_updated=%d",
+                loaded.config.config_generation,
+                self.runtime_config.config_generation,
+                len(secret_writes),
+            )
+            self._log_changes(previous, self.config)
             return self._loaded
+
+    @staticmethod
+    def _log_changes(previous: WorkspaceConfig, current: WorkspaceConfig) -> None:
+        """Compare committed entities by ID. Never serialize values or the submitted patch."""
+        for group, old, new in (
+            (("agents", "orchestrations", "endpoints"), previous, current),
+            (type(current.resources).model_fields, previous.resources, current.resources),
+        ):
+            for collection in group:
+                before = {item.id: item for item in getattr(old, collection)}
+                after = {item.id: item for item in getattr(new, collection)}
+                for key in sorted(before.keys() | after.keys()):
+                    if before.get(key) == after.get(key):
+                        continue
+                    action = (
+                        "created"
+                        if key not in before
+                        else "deleted"
+                        if key not in after
+                        else "updated"
+                    )
+                    fields = []
+                    if action == "updated":
+                        fields = [
+                            name
+                            for name in type(after[key]).model_fields
+                            if getattr(before[key], name, None) != getattr(after[key], name)
+                        ]
+                    logger.info(
+                        "Resource %s collection=%s id=%s generation=%d fields=%s",
+                        action,
+                        collection,
+                        key,
+                        current.config_generation,
+                        ",".join(fields) or "-",
+                    )
+        for section in ("workspace", "runtime", "default_database_ref"):
+            if getattr(previous, section) != getattr(current, section):
+                logger.info(
+                    "Settings updated section=%s generation=%d", section, current.config_generation
+                )
 
     async def aapply_latest_config(
         self,
@@ -462,6 +569,12 @@ class AgentKit:
             await asyncio.to_thread(
                 self.repository.activate_latest, expected_generation=expected_generation
             )
+            if not already_applied:
+                logger.info(
+                    "Configuration published previous=%d generation=%d",
+                    state.active_generation,
+                    expected_generation,
+                )
             try:
                 if prepared.config.config_generation > self.snapshots.current.revision:
                     if already_applied:
@@ -470,7 +583,11 @@ class AgentKit:
                 self._active_reconciliation = report
             except Exception as exc:
                 self._last_reload_error = exc
-                logger.exception("Published configuration could not be loaded by this process")
+                logger.exception(
+                    "Configuration activation failed target=%d local=%d",
+                    expected_generation,
+                    self.snapshots.current.revision,
+                )
             return prepared
 
     async def arebuild_draft(
@@ -495,6 +612,7 @@ class AgentKit:
                 reason="rebuild-draft",
             )
             self._publish_latest(loaded)
+            logger.info("Draft rebuilt generation=%d", loaded.config.config_generation)
             return self._loaded
 
     async def acreate_config_snapshot(
@@ -504,12 +622,19 @@ class AgentKit:
         note: str | None = None,
         expected_generation: int | None = None,
     ):
-        return await asyncio.to_thread(
+        snapshot = await asyncio.to_thread(
             self.repository.create_snapshot,
             label=label,
             note=note,
             expected_generation=expected_generation,
         )
+
+        logger.info(
+            "Snapshot created version=%d generation=%d",
+            snapshot.version,
+            snapshot.source_generation,
+        )
+        return snapshot
 
     async def arestore_config_snapshot(
         self,
@@ -530,6 +655,11 @@ class AgentKit:
             effective, _report = self._reconcile_loaded(loaded)
             self.capabilities.validate_workspace(effective.config, allow_unavailable=True)
             self._publish_latest(loaded)
+            logger.info(
+                "Snapshot restored version=%d generation=%d",
+                version,
+                loaded.config.config_generation,
+            )
             return effective
 
     async def atouch_config(self, *, reason: str) -> LoadedWorkspace:
@@ -548,6 +678,9 @@ class AgentKit:
                 reason=reason,
             )
             self._publish_latest(loaded)
+            logger.info(
+                "Configuration credentials updated generation=%d", loaded.config.config_generation
+            )
             return self._loaded
 
     def _publish_latest(self, loaded: LoadedWorkspace) -> None:
@@ -649,6 +782,7 @@ class AgentKit:
             self.storage.activate(revision)
             self.persistence.activate(revision)
             self.snapshots.publish(next_snapshot)
+            logger.info("Runtime configuration activated generation=%d", revision)
         self._last_reload_error = None
         try:
             await self.agent_runtime.aprune()
@@ -771,13 +905,18 @@ class AgentKit:
         admin_key_env: str = DEFAULT_ADMIN_KEY_ENV,
     ) -> None:
         """Serve Agent endpoints with optional per-launch HTTP settings and management access."""
-        self._prepare_workspace()
-        self.runtime_driver().run(
-            host=host,
-            port=port,
-            workers=workers,
-            management_path=management_path,
-            management_enabled=management_enabled,
-            admin_key=admin_key,
-            admin_key_env=admin_key_env,
-        )
+        with workspace_logs(self):
+            try:
+                self._prepare_workspace()
+                self.runtime_driver().run(
+                    host=host,
+                    port=port,
+                    workers=workers,
+                    management_path=management_path,
+                    management_enabled=management_enabled,
+                    admin_key=admin_key,
+                    admin_key_env=admin_key_env,
+                )
+            except (Exception, SystemExit):
+                logger.exception("HTTP service failed")
+                raise

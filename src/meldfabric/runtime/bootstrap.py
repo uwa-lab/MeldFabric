@@ -14,6 +14,7 @@ from meldfabric.runtime.drivers import (
     BOOTSTRAP_AGENT_DATABASE_ENV,
     BOOTSTRAP_CAPABILITY_REGISTRY_ENV,
     BOOTSTRAP_DATABASE_OPTIONS_ENV,
+    BOOTSTRAP_DEBUG_ENV,
     BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_IDENTITY_RESOLVER_ENV,
     BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
@@ -43,6 +44,7 @@ def agent_kit_from_environment() -> AgentKit:
         ) from exc
     return AgentKit(
         system_db=system_db,
+        debug=os.getenv(BOOTSTRAP_DEBUG_ENV) == "1",
         agent_db=os.getenv(BOOTSTRAP_AGENT_DATABASE_ENV) or None,
         state_dir=os.getenv(BOOTSTRAP_STATE_DIR_ENV, ".meldfabric"),
         database_options=json.loads(os.getenv(BOOTSTRAP_DATABASE_OPTIONS_ENV, "{}")),

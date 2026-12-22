@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,8 @@ from strands.types.tools import AgentTool, ToolGenerator, ToolSpec, ToolUse
 from meldfabric.config.models import AgentDefinition, MCPServer, WorkspaceConfig
 from meldfabric.domain.names import model_name
 from meldfabric.errors import AgentNotReadyError, OptionalDependencyError
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from strands.tools.mcp import MCPClient
@@ -150,6 +153,7 @@ class MCPManager:
             try:
                 loaded = await self._load_tools(provider)
             except Exception:
+                logger.exception("MCP connection failed server_id=%s", server.id)
                 await asyncio.to_thread(client.stop, None, None, None)
                 raise
             names = tuple(item.tool_name for item in loaded)
@@ -171,6 +175,7 @@ class MCPManager:
                 }
                 for item in loaded
             )
+            logger.info("MCP connected server_id=%s tools=%d", server.id, len(names))
             return provider, names
 
     async def _build_strands_client(self, revision: int, server: MCPServer) -> MCPClient:
@@ -225,6 +230,7 @@ class MCPManager:
                 for item in loaded
             )
         except Exception as exc:
+            logger.warning("MCP probe failed server_id=%s error=%s", server.id, type(exc).__name__)
             return MCPServerStatus(
                 server_id=server.id,
                 reachable=False,
@@ -237,6 +243,7 @@ class MCPManager:
                     asyncio.to_thread(client.stop, None, None, None),
                     return_exceptions=True,
                 )
+        logger.info("MCP probe succeeded server_id=%s tools=%d", server.id, len(tools))
         return MCPServerStatus(
             server_id=server.id,
             reachable=True,
@@ -267,6 +274,8 @@ class MCPManager:
 
     async def aclose(self) -> None:
         clients = list(self._strands_clients.values())
+        if clients:
+            logger.debug("Closing MCP clients count=%d", len(clients))
         self._strands_clients.clear()
         self._strands_providers.clear()
         self._strands_tool_names.clear()

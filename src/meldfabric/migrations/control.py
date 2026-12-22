@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -18,6 +19,8 @@ from sqlalchemy import MetaData, inspect, text
 from sqlalchemy.engine import Connection
 
 from meldfabric.errors import ControlDatabaseCorruptError, ControlDatabaseUnavailableError
+
+logger = logging.getLogger(__name__)
 
 VERSION_TABLE = "meldfabric_control_alembic_version"
 BACKUP_TABLE = "meldfabric_control_backup_manifest"
@@ -137,8 +140,10 @@ def migration_transaction(connection: Connection) -> Iterator[None]:
 def upgrade_locked_schema(connection: Connection) -> str:
     """Apply packaged revisions while the caller holds the database lock."""
     prepare_schema_upgrade(connection)
-    if current_revisions(connection) == (head_revision(),):
+    current = current_revisions(connection)
+    if current == (head_revision(),):
         return head_revision()
+    logger.info("Control schema upgrade started current=%s target=%s", current, head_revision())
     try:
         with alembic_lock:
             command.upgrade(migration_config(connection), "head")
@@ -147,7 +152,9 @@ def upgrade_locked_schema(connection: Connection) -> str:
             "the database revision is outside this package's supported migration history",
             details={"current_revisions": list(current_revisions(connection))},
         ) from exc
-    return control_revision(connection)
+    revision = control_revision(connection)
+    logger.info("Control schema upgraded revision=%s", revision)
+    return revision
 
 
 def upgrade_control_schema(connection: Connection) -> str:

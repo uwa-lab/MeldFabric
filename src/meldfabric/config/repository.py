@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -255,10 +256,13 @@ class ConfigRepository:
             )
             session.flush()
         if not supplied:
-            logger.warning(
-                "Generated MeldFabric administrator key; it will only be logged in full once: %s",
-                value,
+            # The one-time reveal must never pass through persistent log handlers.
+            print(
+                f"Generated MeldFabric administrator key (shown once): {value}",
+                file=sys.stderr,
+                flush=True,
             )
+        logger.info("Administrator credential initialized generated=%s", not supplied)
         return value
 
     def _loaded_workspace(self, config: WorkspaceConfig) -> LoadedWorkspace:

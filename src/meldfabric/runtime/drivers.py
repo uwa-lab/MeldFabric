@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
 
 BOOTSTRAP_SYSTEM_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_SYSTEM_DATABASE"
 BOOTSTRAP_AGENT_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_AGENT_DATABASE"
+logger = logging.getLogger(__name__)
+BOOTSTRAP_DEBUG_ENV = "MELDFABRIC_BOOTSTRAP_DEBUG"
 BOOTSTRAP_STATE_DIR_ENV = "MELDFABRIC_BOOTSTRAP_STATE_DIR"
 BOOTSTRAP_DATABASE_OPTIONS_ENV = "MELDFABRIC_BOOTSTRAP_DATABASE_OPTIONS"
 BOOTSTRAP_IDENTITY_RESOLVER_ENV = "MELDFABRIC_BOOTSTRAP_IDENTITY_RESOLVER"
@@ -101,6 +104,13 @@ class EmbeddedFastAPIDriver:
             saved.values, host=host, port=port, workers=workers, management_path=management_path
         )
         settings = startup.values
+        logger.info(
+            "HTTP server starting host=%s port=%d workers=%d management=%s",
+            settings.host,
+            settings.port,
+            settings.workers,
+            management_enabled,
+        )
         if settings.workers == 1:
             app = create_management_app(
                 self.agent_kit,
@@ -109,7 +119,9 @@ class EmbeddedFastAPIDriver:
                 admin_key=admin_key,
                 admin_key_env=admin_key_env,
             )
-            uvicorn.run(app, host=settings.host, port=settings.port)
+            uvicorn.run(
+                app, host=settings.host, port=settings.port, access_log=False, log_config=None
+            )
             return
 
         environment = bootstrap_environment(self.agent_kit)
@@ -123,6 +135,8 @@ class EmbeddedFastAPIDriver:
                 uvicorn.run(
                     "meldfabric.runtime.bootstrap:create_embedded_app",
                     factory=True,
+                    access_log=False,
+                    log_config=None,
                     host=settings.host,
                     port=settings.port,
                     workers=settings.workers,
@@ -155,6 +169,7 @@ def bootstrap_environment(agent_kit: AgentKit) -> dict[str, str]:
             if agent_kit._agent_db_explicit
             else ""
         ),
+        BOOTSTRAP_DEBUG_ENV: "1" if agent_kit.debug else "0",
         BOOTSTRAP_STATE_DIR_ENV: str(agent_kit.repository.state_dir),
         BOOTSTRAP_DATABASE_OPTIONS_ENV: json.dumps(agent_kit.repository.database.options),
     }

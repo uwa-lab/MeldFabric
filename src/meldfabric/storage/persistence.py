@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ from meldfabric.errors import AgentNotReadyError, ConfigurationError
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.secrets import SecretReader
 from meldfabric.storage.strands import SQLStorage
+
+logger = logging.getLogger(__name__)
 
 
 def parse_storage_database_url(value: str, *, reference: str) -> DatabaseConnection:
@@ -150,7 +153,17 @@ class PersistenceManager:
                     for reference, paths in uses.items():
                         try:
                             await self._open_strands_storage(bundle, config, reference)
+                            logger.info(
+                                "Agent storage ready database_id=%s generation=%d",
+                                reference,
+                                revision,
+                            )
                         except Exception as exc:
+                            logger.warning(
+                                "Agent storage unavailable database_id=%s error=%s",
+                                reference,
+                                type(exc).__name__,
+                            )
                             bundle.issues.append(
                                 {
                                     "code": "STRANDS_STORAGE_UNAVAILABLE",

@@ -55,7 +55,14 @@ def test_embedded_driver_uses_import_factory_for_multiple_workers(
     assert calls == [
         (
             "meldfabric.runtime.bootstrap:create_embedded_app",
-            {"factory": True, "host": "0.0.0.0", "port": 9000, "workers": 3},
+            {
+                "factory": True,
+                "access_log": False,
+                "log_config": None,
+                "host": "0.0.0.0",
+                "port": 9000,
+                "workers": 3,
+            },
         )
     ]
     assert BOOTSTRAP_MANAGEMENT_ACCESS_ENV not in os.environ

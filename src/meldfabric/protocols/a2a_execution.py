@@ -174,6 +174,7 @@ class RuntimeA2AExecutor(AgentExecutor):
                 last_chunk=True,
             )
             await updater.complete()
+            logger.info("A2A task completed task_id=%s", task.id)
         except (Exception, asyncio.CancelledError) as exc:
             if entries is not None:
                 try:
@@ -186,7 +187,7 @@ class RuntimeA2AExecutor(AgentExecutor):
                 if isinstance(exc, (RunCancelledError, asyncio.CancelledError)):
                     await updater.cancel()
                 else:
-                    logger.exception("A2A task %s failed", task.id)
+                    logger.error("A2A task failed task_id=%s error=%s", task.id, type(exc).__name__)
                     await updater.failed(
                         message=updater.new_agent_message(
                             [Part(root=TextPart(text="Agent execution failed."))]

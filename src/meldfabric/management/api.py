@@ -63,6 +63,7 @@ from meldfabric.management.playground import (
     serialize_message,
 )
 from meldfabric.management.references import resource_references
+from meldfabric.management.request_logging import RequestLoggingMiddleware
 from meldfabric.management.schemas import (
     AdminKeyUpdateRequest,
     AgentDatabaseTestRequest,
@@ -100,6 +101,7 @@ from meldfabric.protocols.ag_ui import (
     transcode_runtime_stream,
 )
 from meldfabric.remote import A2ARemoteClient
+from meldfabric.runtime.logging import workspace_logs
 from meldfabric.runtime.management_access import ManagementAccess
 from meldfabric.skills.manager import (
     MAX_SKILL_UPLOAD_BYTES,
@@ -134,25 +136,32 @@ def create_management_app(
     # FastAPI resolves postponed route annotations from module globals.
     globals()["Request"] = Request
 
-    agent_kit._prepare_workspace()
-    workspace_id = agent_kit.runtime_config.workspace.id
-    if startup is None:
-        saved = agent_kit.repository.initialize_http_settings(workspace_id)
-        startup = ResolvedHTTPStartupSettings.resolve(saved.values)
-    http_startup = startup
-    access = management_access if management_access is not None else ManagementAccess()
-    management_path = http_startup.values.management_path
-    if access.enabled:
-        agent_kit._prepare_management(admin_key, admin_key_env)
+    with workspace_logs(agent_kit):
+        agent_kit._prepare_workspace()
+        workspace_id = agent_kit.runtime_config.workspace.id
+        if startup is None:
+            saved = agent_kit.repository.initialize_http_settings(workspace_id)
+            startup = ResolvedHTTPStartupSettings.resolve(saved.values)
+        http_startup = startup
+        access = management_access if management_access is not None else ManagementAccess()
+        management_path = http_startup.values.management_path
+        if access.enabled:
+            agent_kit._prepare_management(admin_key, admin_key_env)
     a2a_gateway = NativeA2AGateway(agent_kit)
 
     @asynccontextmanager
     async def lifespan(_app):
-        try:
-            async with agent_kit._runtime_lifespan():
-                yield
-        finally:
-            access.close()
+        with workspace_logs(agent_kit) as logs:
+            try:
+                async with agent_kit._runtime_lifespan():
+                    yield
+            except Exception:
+                logger.exception("Worker lifecycle failed")
+                raise
+            finally:
+                access.close()
+                # Uvicorn can re-raise SIGTERM immediately after lifespan shutdown.
+                await asyncio.to_thread(logs.join)
 
     app = FastAPI(
         title="MeldFabric",
@@ -208,6 +217,8 @@ def create_management_app(
             return JSONResponse(status_code=404, content={"detail": "Not Found"})
         return await call_next(request)
 
+    app.add_middleware(RequestLoggingMiddleware, agent_kit=agent_kit)
+
     async def require_admin_key(
         authorization: str | None = Header(default=None),
         x_admin_key: str | None = Header(default=None),
@@ -224,6 +235,7 @@ def create_management_app(
 
     @app.exception_handler(AgentKitError)
     async def handle_agent_error(_request: Request, exc: AgentKitError):
+        _request.scope["meldfabric.error_code"] = exc.code
         status = {
             "AGENT_NOT_FOUND": 404,
             "AGENT_DISABLED": 403,
@@ -249,6 +261,7 @@ def create_management_app(
 
     @app.exception_handler(RequestValidationError)
     async def handle_request_error(_request: Request, exc: RequestValidationError):
+        _request.scope["meldfabric.error_code"] = "REQUEST_VALIDATION_FAILED"
         return JSONResponse(
             status_code=422,
             content=error_payload(
@@ -267,6 +280,7 @@ def create_management_app(
             details = detail.get("details")
         else:
             code, message, details = f"HTTP_{exc.status_code}", str(detail), None
+        _request.scope["meldfabric.error_code"] = code
         return JSONResponse(
             status_code=exc.status_code,
             content=error_payload(code, message, details),
@@ -424,11 +438,17 @@ def create_management_app(
             payload.patch,
             expected_revision=payload.expected_revision,
         )
+        logger.info(
+            "HTTP startup settings saved revision=%d fields=%s",
+            saved.revision,
+            ",".join(sorted(payload.patch)),
+        )
         return http_startup.for_management(saved)
 
     @app.post("/admin/runtime/management/disable", dependencies=admin, tags=["runtime"])
     async def disable_management():
         access.enabled = False
+        logger.info("Management access disabled")
         return {"enabled": False}
 
     @app.get("/admin/config", dependencies=draft_admin, tags=["configuration"])
@@ -1388,6 +1408,12 @@ def create_management_app(
             scopes=scopes,
             expires_at=payload.expires_at,
         )
+        logger.info(
+            "Access key created key_id=%s kind=%s endpoint_id=%s",
+            created.id,
+            payload.kind,
+            endpoint_id,
+        )
         return {
             "id": created.id,
             "value": created.value,
@@ -1426,6 +1452,7 @@ def create_management_app(
         repository = await agent_kit.storage.require_secrets(agent_kit.config)
         if not await repository.set_key_status(key_id, payload.status):
             raise HTTPException(status_code=404, detail={"code": "KEY_NOT_FOUND"})
+        logger.info("Access key updated key_id=%s status=%s", key_id, payload.status)
         return {"id": key_id, "status": payload.status}
 
     @app.put(
@@ -1566,6 +1593,7 @@ def create_management_app(
             else:
                 api_key = await repository.get_secret(provider.api_key_secret_ref)
         items = await adapter.discover(provider, api_key=api_key)
+        logger.info("Models discovered provider_id=%s count=%d", provider.id, len(items))
         result: dict[str, Any] = {"items": [jsonable(item) for item in items]}
         if persist:
             result["discovery"] = await asyncio.to_thread(
@@ -1637,9 +1665,17 @@ def create_management_app(
         if api_key is None and payload.resource.api_key_secret_ref:
             repository = await agent_kit.storage.require_secrets(agent_kit.config)
             api_key = await repository.get_secret(payload.resource.api_key_secret_ref)
-        return await probe_model(
+        result = await probe_model(
             agent_kit.model_adapters, payload.resource, payload.model, api_key=api_key
         )
+        logger.log(
+            logging.INFO if result["ok"] else logging.WARNING,
+            "Model probe model_id=%s ok=%s code=%s",
+            payload.model.id,
+            result["ok"],
+            result.get("error", {}).get("code", "-"),
+        )
+        return result
 
     @app.post(
         "/admin/resources/skill-sources/{source_id}/scan",
@@ -1654,7 +1690,16 @@ def create_management_app(
         )
         if source is None:
             raise HTTPException(status_code=404, detail={"code": "SKILL_SOURCE_NOT_FOUND"})
-        return agent_kit.skills.scan_source(source, workspace_id=config.workspace.id).as_dict()
+        scan = agent_kit.skills.scan_source(source, workspace_id=config.workspace.id)
+        logger.log(
+            logging.WARNING if scan.errors else logging.INFO,
+            "Skill scan source_id=%s status=%s count=%d errors=%d",
+            source_id,
+            scan.status,
+            len(scan.skills),
+            len(scan.errors),
+        )
+        return scan.as_dict()
 
     async def read_skill_import(
         request: Request,
@@ -1897,6 +1942,7 @@ def create_management_app(
     @app.delete("/admin/config/snapshots/{version}", dependencies=admin, tags=["configuration"])
     async def delete_snapshot(version: int):
         await asyncio.to_thread(agent_kit.repository.delete_snapshot, version)
+        logger.info("Snapshot deleted version=%d", version)
         return {"deleted_version": version}
 
     @app.put("/admin/security/admin-key", dependencies=admin, tags=["security"])
@@ -1910,6 +1956,7 @@ def create_management_app(
             current_key=current_key,
             new_key=payload.new_key.get_secret_value(),
         )
+        logger.info("Administrator credential updated")
         return {"updated": True}
 
     @app.post("/admin/system/backups", dependencies=admin, tags=["configuration"])
@@ -1929,12 +1976,14 @@ def create_management_app(
                     "url_engine": target_spec.engine,
                 },
             )
+        logger.info("Control backup started dialect=%s", target_spec.engine)
         service = ControlBackupService(agent_kit.repository.engine, agent_kit.repository.database)
         result = await asyncio.to_thread(
             service.backup,
             target_spec,
             overwrite=payload.overwrite,
         )
+        logger.info("Control backup completed dialect=%s", target_spec.engine)
         return jsonable(result)
 
     async def invoke_endpoint(

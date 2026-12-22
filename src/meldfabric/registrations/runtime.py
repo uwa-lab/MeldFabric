@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import re
 from collections.abc import Callable, Mapping
+from contextlib import contextmanager
 from functools import wraps
 from types import MappingProxyType
 from typing import Any
@@ -19,6 +21,7 @@ from strands.hooks import (
     HookProvider,
     HookRegistry,
 )
+from strands.interrupt import InterruptException
 from strands.interventions import (
     Confirm,
     Deny,
@@ -45,6 +48,8 @@ from meldfabric.registrations.types import (
     PluginContext,
 )
 from meldfabric.tools.registry import build_strands_tool
+
+logger = logging.getLogger(__name__)
 
 
 def _validated_config(definition: RegistrationDefinition, raw: Mapping[str, Any] | None):
@@ -116,14 +121,33 @@ def _construct_user_object(definition: RegistrationDefinition, context: Any) -> 
     )
 
 
-async def _invoke_callback(function: Callable[..., Any], event: Any, context: Any) -> Any:
-    kwargs = (
-        {"context": context}
-        if callback_accepts_context(function, method=inspect.ismethod(function))
-        else {}
+@contextmanager
+def _observe_callback(context: Any, event: Any):
+    logger.debug(
+        "Callback invoked resource_id=%s event=%s", context.resource_id, type(event).__name__
     )
-    value = function(event, **kwargs)
-    return await value if inspect.isawaitable(value) else value
+    try:
+        yield
+    except InterruptException:
+        # A hook can suspend the run explicitly. The runtime logs its interrupted outcome.
+        raise
+    except Exception:
+        logger.exception(
+            "Callback failed resource_id=%s event=%s", context.resource_id, type(event).__name__
+        )
+        raise
+
+
+def _call(function: Callable[..., Any], event: Any, context: Any) -> Any:
+    if callback_accepts_context(function, method=inspect.ismethod(function)):
+        return function(event, context=context)
+    return function(event)
+
+
+async def _invoke_callback(function: Callable[..., Any], event: Any, context: Any) -> Any:
+    with _observe_callback(context, event):
+        value = _call(function, event, context)
+        return await value if inspect.isawaitable(value) else value
 
 
 def _callback_wrapper(function: Callable[..., Any], context: Any) -> Callable[..., Any]:
@@ -137,17 +161,13 @@ def _callback_wrapper(function: Callable[..., Any], context: Any) -> Callable[..
 
     @wraps(function)
     def invoke_sync(event: Any) -> Any:
-        kwargs = (
-            {"context": context}
-            if callback_accepts_context(function, method=inspect.ismethod(function))
-            else {}
-        )
-        value = function(event, **kwargs)
-        if inspect.isawaitable(value):
-            raise CodeRegistrationError(
-                f"callback {function.__qualname__} returned an awaitable but is not async"
-            )
-        return value
+        with _observe_callback(context, event):
+            value = _call(function, event, context)
+            if inspect.isawaitable(value):
+                raise CodeRegistrationError(
+                    f"callback {function.__qualname__} returned an awaitable but is not async"
+                )
+            return value
 
     return invoke_sync
 
@@ -168,6 +188,12 @@ class _HookGroupAdapter(HookProvider):
             wrapped = _callback_wrapper(callback, self.context)
             for event_type in member.event_types:
                 registry.add_callback(event_type, wrapped, order=member.priority)
+
+        logger.debug(
+            "Hook registered resource_id=%s agent_id=%s",
+            self.context.resource_id,
+            self.context.agent_id,
+        )
 
     async def close(self) -> None:
         closer = getattr(self.user_object, "close", None)
@@ -250,6 +276,11 @@ class _RegisteredPluginAdapter(Plugin):
             wrapped = _callback_wrapper(callback, self.context)
             for event_type in member.event_types:
                 agent.add_hook(wrapped, event_type, order=member.priority)
+        logger.debug(
+            "Plugin initialized resource_id=%s agent_id=%s",
+            self.context.resource_id,
+            self.context.agent_id,
+        )
 
     async def close(self) -> None:
         closer = getattr(self.user_object, "close", None)
@@ -290,6 +321,13 @@ async def _invoke_intervention(
                 "allowed_actions": [item.__name__ for item in allowed],
             },
         )
+    logger.log(
+        logging.DEBUG if isinstance(action, Proceed) else logging.INFO,
+        "Intervention resource_id=%s event=%s action=%s",
+        context.resource_id,
+        type(event).__name__,
+        action.type,
+    )
     return action
 
 
@@ -522,6 +560,13 @@ class RegistrationRuntime:
                 raise CodeRegistrationError("graph conditions must be synchronous")
             if not isinstance(result, bool):
                 raise CodeRegistrationError("graph conditions must return bool")
+            logger.info(
+                "Graph condition evaluated source=%s target=%s condition=%s matched=%s",
+                context.source_node_id,
+                context.target_node_id,
+                definition.id,
+                result,
+            )
             return result
 
         # ``wraps`` intentionally preserves the registered function's metadata, but it

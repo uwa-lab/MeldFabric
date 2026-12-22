@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -15,6 +16,8 @@ from strands.types.tools import AgentTool
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.sql import affected_rows
 from meldfabric.storage.strands import StrandsMemoryRecord, StrandsStorageBase
+
+logger = logging.getLogger(__name__)
 
 
 def memory_namespace(workspace_id: str, agent_id: str, namespace: str) -> str:
@@ -98,6 +101,7 @@ class SQLMemoryStore(MemoryStore):
         for record in records:
             self._verify_scope(record)
         ranked = self._rank(query, records)
+        logger.debug("Memory search completed matches=%d", min(len(ranked), limit))
         return [
             MemoryEntry(
                 content=record.content,
@@ -137,6 +141,7 @@ class SQLMemoryStore(MemoryStore):
                 self._verify_scope(record)
                 record.content = value
                 record.entry_metadata = dict(metadata or {})
+        logger.debug("Memory saved")
         return entry_hash
 
     async def clear(self) -> None:
@@ -151,6 +156,8 @@ class SQLMemoryStore(MemoryStore):
                     StrandsMemoryRecord.scope_key == self.scope_key,
                 )
             )
+
+        logger.info("Memory scope cleared")
 
     @classmethod
     async def clear_namespace(cls, database: AsyncDatabase, namespace: str) -> int:

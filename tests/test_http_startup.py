@@ -19,7 +19,7 @@ def test_startup_overrides_lock_only_submitted_code_fields(tmp_path, monkeypatch
     monkeypatch.setattr("uvicorn.run", lambda app, **options: launches.append((app, options)))
     kit.run(port=9000)
     app, options = launches.pop()
-    assert options == {"host": "127.0.0.1", "port": 9000}
+    assert options == {"access_log": False, "log_config": None, "host": "127.0.0.1", "port": 9000}
 
     with TestClient(app) as client:
         before = client.get(STARTUP, headers=ADMIN).json()
@@ -67,7 +67,7 @@ def test_startup_overrides_lock_only_submitted_code_fields(tmp_path, monkeypatch
 
     kit.run()
     app, options = launches.pop()
-    assert options == {"host": "0.0.0.0", "port": 8000}
+    assert options == {"access_log": False, "log_config": None, "host": "0.0.0.0", "port": 8000}
     with TestClient(app) as restarted:
         status = restarted.get("/ops/system/startup-settings", headers=ADMIN).json()
         assert status["locked_fields"] == []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +19,8 @@ from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.playground import PlaygroundRepository
 from meldfabric.storage.secrets import GenerationSecretRepository, SecretRepository
 from meldfabric.storage.system import SystemRepository
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -225,6 +228,9 @@ class StorageManager:
             async with database.engine.connect() as sql_connection:
                 await sql_connection.execute(text("SELECT 1"))
         except Exception as exc:
+            logger.warning(
+                "Database probe failed engine=%s error=%s", connection.engine, type(exc).__name__
+            )
             return {
                 "reachable": False,
                 "latency_ms": round((time.perf_counter() - started) * 1000, 2),
@@ -233,6 +239,7 @@ class StorageManager:
         finally:
             if database is not None:
                 await database.close()
+        logger.info("Database probe succeeded engine=%s", connection.engine)
         return {
             "reachable": True,
             "latency_ms": round((time.perf_counter() - started) * 1000, 2),

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import time
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -34,6 +36,9 @@ from meldfabric.errors import (
 )
 from meldfabric.remote.auth import credential_headers, discovery_options, select_auth
 from meldfabric.remote.models import RemoteAgentDescriptor, RemoteRunResult
+from meldfabric.runtime.logging import elapsed_ms
+
+logger = logging.getLogger(__name__)
 
 
 class A2ARemoteClient:
@@ -93,6 +98,11 @@ class A2ARemoteClient:
                 "preferred_transport": TransportProtocol.jsonrpc,
                 "additional_interfaces": [],
             }
+        )
+        logger.info(
+            "A2A card discovered protocol=%s streaming=%s",
+            card.protocol_version,
+            bool(card.capabilities.streaming),
         )
         return self._card
 
@@ -173,6 +183,8 @@ class A2ARemoteClient:
         task_id: str | None = None,
         message_id: str | None = None,
     ) -> RemoteRunResult:
+        started = time.perf_counter()
+        logger.debug("A2A message sending resume=%s", task_id is not None)
         message = Message(
             message_id=message_id or str(uuid4()),
             role=Role.user,
@@ -193,10 +205,23 @@ class A2ARemoteClient:
                 raise self._error("The A2A response refers to a different task")
             if context_id is not None and result.context_id not in {None, context_id}:
                 raise self._error("The A2A response refers to a different context")
-            return self.task_result(result)
-        except RemoteAgentError:
+            reply = self.task_result(result)
+            logger.info(
+                "A2A response task_id=%s input_required=%s duration_ms=%d",
+                reply.task_id,
+                reply.input_required,
+                elapsed_ms(started),
+            )
+            return reply
+        except RemoteAgentError as exc:
+            logger.warning("A2A task failed code=%s duration_ms=%d", exc.code, elapsed_ms(started))
             raise
         except Exception as exc:
+            logger.warning(
+                "A2A delivery failed error=%s duration_ms=%d",
+                type(exc).__name__,
+                elapsed_ms(started),
+            )
             raise self._error("A2A message delivery failed") from exc
 
     @staticmethod

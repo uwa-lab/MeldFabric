@@ -97,6 +97,7 @@ class RemoteAgentManager:
         if key not in self._clients:
             credential = await self.credential_for(resource, revision=revision)
             self._clients.setdefault(key, self._client_factory(resource, credential))
+            logger.debug("A2A client created remote_id=%s generation=%d", resource.id, revision)
         return self._clients[key]
 
     async def strands_tools_for_agent(
@@ -197,6 +198,12 @@ class RemoteAgentManager:
         parent_thread_id: str,
         mapping_key: str | None,
     ) -> str:
+        logger.info(
+            "A2A delegation agent_id=%s remote_id=%s binding_id=%s",
+            local_agent.id,
+            resource.id,
+            binding.id,
+        )
         interaction_id = repository.remote_interaction_id(
             workspace_id=config.workspace.id,
             local_agent_id=local_agent.id,

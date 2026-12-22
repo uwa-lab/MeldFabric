@@ -21,6 +21,7 @@ _KIT_OPTIONS = (
     "system_db",
     "agent_db",
     "state_dir",
+    "debug",
     "database_options",
     "capability_registry_path",
     "identity_resolver_path",
@@ -71,6 +72,7 @@ def _parser() -> argparse.ArgumentParser:
         help="Python module search directory; defaults to the current directory",
     )
     workspace = serve.add_argument_group("AgentKit initialization")
+    workspace.add_argument("--debug", action="store_true", help="print detailed runtime logs")
     workspace.add_argument("--system-db", metavar="URL", help="system database connection URL")
     workspace.add_argument(
         "--agent-db", metavar="URL", help="default Agent database connection URL"
@@ -127,14 +129,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = vars(arguments)
     sys.path.insert(0, str(arguments.app_dir.resolve()))
     try:
-        modules = catalog.load_modules(arguments.load)
+        catalog.load_modules(arguments.load)
         kit = AgentKit(**{key: options[key] for key in _KIT_OPTIONS if key in options})
-        if modules:
-            print(f"Loaded capability modules: {', '.join(modules)}", flush=True)
-            counts = ", ".join(
-                f"{kind}={len(items)}" for kind, items in kit.registrations.catalog().items()
-            )
-            print(f"Registered capabilities: {counts}", flush=True)
         kit.run(**{key: options[key] for key in _RUN_OPTIONS if key in options})
     except AgentKitError as exc:
         parser.exit(1, f"Error [{exc.code}]: {format_error_message(exc.message, exc.details)}\n")
