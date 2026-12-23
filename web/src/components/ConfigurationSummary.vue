@@ -2,7 +2,7 @@
 import { labels, orchestrationKinds } from "../domain/metadata.js";
 import Disclosure from "./Disclosure.vue";
 
-defineProps({ summary: Object, heading: String });
+defineProps({ summary: Object });
 
 function previewNames(items) {
   const names = items.slice(0, 3).map((item) => item.name);
@@ -12,10 +12,9 @@ function previewNames(items) {
 <template>
   <section class="transfer-summary">
     <header class="transfer-title">
-      <strong v-if="heading">{{ heading }}</strong>
-      <strong v-else-if="summary" :title="summary.workspace">{{ summary.workspace }}</strong>
+      <strong>配置明细</strong>
       <span v-if="summary" class="summary-source">
-        <span v-if="heading" :title="summary.workspace">{{ summary.workspace }}</span>
+        <span :title="summary.workspace">{{ summary.workspace }}</span>
         <span>配置 #{{ summary.generation }}</span>
       </span>
     </header>
@@ -23,9 +22,7 @@ function previewNames(items) {
       <Disclosure v-for="(items, group) in summary.groups" :key="group">
         <template #title>
           <span class="summary-group-label">{{ labels[group] || group }}</span>
-          <span v-if="heading" class="summary-names" aria-hidden="true">{{
-            previewNames(items)
-          }}</span>
+          <span class="summary-names" aria-hidden="true">{{ previewNames(items) }}</span>
           <span class="summary-count">{{ items.length }}</span>
         </template>
         <ul class="summary-items">
@@ -40,5 +37,8 @@ function previewNames(items) {
       </Disclosure>
     </div>
     <slot v-else />
+    <footer v-if="summary && $slots.footer" class="summary-footer">
+      <slot name="footer" />
+    </footer>
   </section>
 </template>

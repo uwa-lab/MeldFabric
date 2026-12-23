@@ -92,13 +92,14 @@ async function save(apply) {
       </label>
     </form>
     <div v-if="preview" class="transfer-form">
-      <div>
-        <UiDescription
-          >导出于 {{ new Date(preview.exported_at).toLocaleString() }} · MeldFabric
-          {{ preview.version }}</UiDescription
-        >
-        <ConfigurationSummary :summary="preview.summary" />
-      </div>
+      <ConfigurationSummary :summary="preview.summary">
+        <template #footer>
+          <span>MeldFabric {{ preview.version }}</span>
+          <time :datetime="preview.exported_at">
+            导出于 {{ new Date(preview.exported_at).toLocaleString() }}
+          </time>
+        </template>
+      </ConfigurationSummary>
       <EndpointImpact :impact="preview.impact" />
       <ToggleSwitch v-model="snapshot" label="导入前创建配置快照" :disabled="!!busy" />
       <ToggleSwitch

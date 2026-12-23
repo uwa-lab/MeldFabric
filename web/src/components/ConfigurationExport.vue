@@ -171,7 +171,7 @@ onMounted(() => loadVersions());
             }}</UiDescription>
           </div>
         </div>
-        <ConfigurationSummary heading="配置明细" :summary="summary">
+        <ConfigurationSummary :summary="summary">
           <div class="summary-placeholder" role="status">
             <UiButton
               v-if="previewFailed || (!history && !loading)"
