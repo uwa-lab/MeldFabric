@@ -1,28 +1,43 @@
 from __future__ import annotations
 
-import asyncio
 import re
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace, prepare_test_kit
+from tests.support.workspace import prepare_test_kit
+
+
+def observe_stream(page, expected):
+    """Capture short-lived states before sending, even when the runner misses a frame."""
+    page.locator(".playground-chat").evaluate(
+        """(chat, expected) => {
+            const state = window.streamState = {pending: false, partial: false, loading: false};
+            new MutationObserver(() => {
+                const pending = chat.querySelector('.stream-pending');
+                state.pending ||= !!pending?.checkVisibility({checkVisibilityCSS: true});
+                state.loading ||= !!chat.querySelector('.chat-loading');
+                const text = chat.querySelector(
+                    '.timeline-entry.assistant:not(.stream-pending) .message-copy > p'
+                )?.textContent?.trim() || '';
+                state.partial ||= !!text && text !== expected && expected.startsWith(text);
+            }).observe(chat, { childList: true, subtree: true, characterData: true });
+        }""",
+        expected,
+    )
 
 
 def test_playground_creates_streams_reopens_and_deletes_history(
     tmp_path,
     monkeypatch,
-    serve_admin,
+    admin_page,
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     kit = prepare_test_kit(state_dir=tmp_path)
     model = ScriptedStrandsModel(lambda _messages, _tools, index: f"browser response {index}")
-    asyncio.run(configure_strands_workspace(kit, model, include_orchestrations=False))
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
+    with admin_page(
+        kit, model, include_orchestrations=False, viewport={"width": 1440, "height": 900}
+    ) as (page, origin):
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.add_init_script("Object.defineProperty(crypto, 'randomUUID', {value: undefined})")
@@ -70,30 +85,12 @@ def test_playground_creates_streams_reopens_and_deletes_history(
         expect(composer).to_have_value("pinyin-in-progress")
         expect(page.locator(".timeline-entry.message.user")).to_have_count(0)
         composer.dispatch_event("compositionend", {"data": "pinyin-in-progress"})
-        page.evaluate(
-            """() => {
-                window.__playgroundLoadingTransitions = 0;
-                const chat = document.querySelector('.playground-chat');
-                new MutationObserver(() => {
-                  if (chat.querySelector('.chat-loading'))
-                    window.__playgroundLoadingTransitions += 1;
-                }).observe(chat, { childList: true, subtree: true });
-            }"""
-        )
+        observe_stream(page, "browser response 1")
         composer.fill("hello from browser")
         with page.expect_request("**/admin/playground/conversations/*/runs") as run:
             composer.press("Enter")
         message_id = run.value.post_data_json["message_id"]
         assert re.fullmatch(r"message_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", message_id)
-        page.wait_for_function(
-            """() => {
-                const messages = [...document.querySelectorAll(
-                  '.timeline-entry.assistant .message-copy > p'
-                )];
-                const text = messages.at(-1)?.textContent?.trim() || '';
-                return text && text !== '正在生成…' && text !== 'browser response 1';
-            }"""
-        )
         expect(
             page.locator(".message-timeline").get_by_text("browser response 1", exact=True)
         ).to_be_visible()
@@ -130,7 +127,8 @@ def test_playground_creates_streams_reopens_and_deletes_history(
             )
             == "rgba(0, 0, 0, 0)"
         )
-        assert page.evaluate("window.__playgroundLoadingTransitions") == 0
+        state = page.evaluate("window.streamState")
+        assert state["partial"] and not state["loading"], state
         expect(page.locator(".conversation-list")).to_contain_text("hello from browser")
 
         page.reload()
@@ -145,17 +143,13 @@ def test_playground_creates_streams_reopens_and_deletes_history(
 
         page.set_viewport_size({"width": 760, "height": 900})
         sidebar = page.locator(".sidebar")
-        assert sidebar.evaluate("element => getComputedStyle(element).boxShadow") == "none"
+        expect(sidebar).to_have_css("box-shadow", "none")
         page.locator(".mobile-menu").click()
         expect(sidebar).to_have_class("sidebar open")
-        page.wait_for_function(
-            "getComputedStyle(document.querySelector('.sidebar')).boxShadow !== 'none'"
-        )
+        expect(sidebar).not_to_have_css("box-shadow", "none")
         page.evaluate("document.querySelector('.mobile-menu').click()")
         expect(sidebar).to_have_class("sidebar")
-        page.wait_for_function(
-            "getComputedStyle(document.querySelector('.sidebar')).boxShadow === 'none'"
-        )
+        expect(sidebar).to_have_css("box-shadow", "none")
         page.set_viewport_size({"width": 1440, "height": 900})
 
         page.get_by_role("button", name="删除历史").click()
@@ -165,23 +159,17 @@ def test_playground_creates_streams_reopens_and_deletes_history(
         expect(page.get_by_role("heading", name="在这里验证已发布的 Agent")).to_be_visible()
         expect(page.locator(".conversation-list")).to_contain_text("暂无会话")
         assert not errors
-        browser.close()
 
 
 def test_playground_streams_multiagent_node_output_before_run_finishes(
     tmp_path,
     monkeypatch,
-    serve_admin,
+    admin_page,
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     kit = prepare_test_kit(state_dir=tmp_path)
     model = ScriptedStrandsModel(lambda *_args: "multiagent streaming response")
-    asyncio.run(configure_strands_workspace(kit, model, include_orchestrations=True))
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
+    with admin_page(kit, model, viewport={"width": 1440, "height": 900}) as (page, origin):
         page.goto(origin + "/admin/ui/playground")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -193,20 +181,13 @@ def test_playground_streams_multiagent_node_output_before_run_finishes(
 
         composer = page.locator(".composer-surface textarea")
         expect(composer).to_be_visible()
+        expected = "coordinator: multiagent streaming response"
+        observe_stream(page, expected)
         composer.fill("stream the team answer")
         page.get_by_role("button", name="发送").click()
-        expect(page.locator(".stream-pending")).to_be_visible()
-        page.wait_for_function(
-            """() => {
-                const text = document.querySelector(
-                  '.timeline-entry.assistant:not(.stream-pending) .message-copy > p'
-                )?.textContent || '';
-                return text.includes('coordinator:') &&
-                  text.length < 'coordinator: multiagent streaming response'.length;
-            }"""
-        )
         expect(
             page.locator(".timeline-entry.assistant:not(.stream-pending) .message-copy > p")
-        ).to_have_text("coordinator: multiagent streaming response")
+        ).to_have_text(expected)
         expect(page.locator(".stream-pending")).to_have_count(0)
-        browser.close()
+        state = page.evaluate("window.streamState")
+        assert state["pending"] and state["partial"], state

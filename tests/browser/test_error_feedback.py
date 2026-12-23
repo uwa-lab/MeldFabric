@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import asyncio
-
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 from meldfabric import register
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace, prepare_test_kit
+from tests.support.workspace import prepare_test_kit
 
 
 def login(page, origin, path):
@@ -33,14 +31,10 @@ def fail_next_refresh(page):
 
 
 def test_duplicate_name_toast_displays_backend_reason_and_allows_correction(
-    tmp_path, serve_admin
+    tmp_path, admin_page
 ) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="error-browser-admin")
-    asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
-    origin = serve_admin(kit)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit, ScriptedStrandsModel()) as (page, origin):
         login(page, origin, "/agents/new")
         page.get_by_label("名称", exact=True).fill("coordinator")
         page.get_by_label("用途描述").fill("Test duplicate name feedback")
@@ -63,20 +57,16 @@ def test_duplicate_name_toast_displays_backend_reason_and_allows_correction(
         page.get_by_role("button", name="保存", exact=True).click()
         expect(page).not_to_have_url(origin + "/admin/ui/agents/new")
         assert len(kit.config.agents) == 4
-        browser.close()
 
 
 def test_credential_failure_has_no_success_toast_and_retry_updates_saved_provider(
-    tmp_path, monkeypatch, serve_admin
+    tmp_path, monkeypatch, admin_page
 ) -> None:
     from meldfabric.errors import ConfigurationError
     from meldfabric.storage.secrets import SecretRepository
 
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="error-browser-admin")
-    origin = serve_admin(kit)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit) as (page, origin):
         login(page, origin, "/resources/models/new?entity=model_providers")
         fill_provider(page)
         page.get_by_label("API Key").fill("browser-credential")
@@ -106,18 +96,14 @@ def test_credential_failure_has_no_success_toast_and_retry_updates_saved_provide
         expect(page.locator(".toast:not(.bad)")).to_contain_text("配置与凭据已保存")
         assert len(kit.config.resources.model_providers) == 1
         assert kit.config.resources.model_providers[0].api_key_secret_ref is not None
-        browser.close()
 
 
 @pytest.mark.parametrize("with_credential", [False, True])
 def test_refresh_failure_is_distinguished_from_successful_write(
-    tmp_path, serve_admin, with_credential
+    tmp_path, admin_page, with_credential
 ) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="error-browser-admin")
-    origin = serve_admin(kit)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit) as (page, origin):
         login(page, origin, "/resources/models/new?entity=model_providers")
         fill_provider(page)
         if with_credential:
@@ -141,19 +127,15 @@ def test_refresh_failure_is_distinguished_from_successful_write(
         assert len(kit.config.resources.model_providers) == 1
         if with_credential:
             assert kit.config.resources.model_providers[0].api_key_secret_ref is not None
-        browser.close()
 
 
-def test_tool_description_and_reset_survive_failed_refresh(tmp_path, serve_admin) -> None:
+def test_tool_description_and_reset_survive_failed_refresh(tmp_path, admin_page) -> None:
     @register.tool(id="browser_error_tool", description="Default code description")
     def browser_error_tool() -> str:
         return "OK"
 
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="error-browser-admin")
-    origin = serve_admin(kit)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit) as (page, origin):
         login(page, origin, "/resources/tools/browser_error_tool")
         description = page.get_by_label("模型可见描述")
         description.fill("Administrative description")
@@ -168,12 +150,10 @@ def test_tool_description_and_reset_survive_failed_refresh(tmp_path, serve_admin
         expect(description).to_have_value("Default code description")
         tool = next(item for item in kit.config.resources.tools if item.id == "browser_error_tool")
         assert tool.description == ""
-        browser.close()
 
 
-def test_database_probe_failure_shows_reason_in_error_toast(tmp_path, monkeypatch, serve_admin):
+def test_database_probe_failure_shows_reason_in_error_toast(tmp_path, monkeypatch, admin_page):
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="error-browser-admin")
-    origin = serve_admin(kit)
 
     async def fail_connection(_connection):
         return {
@@ -183,13 +163,10 @@ def test_database_probe_failure_shows_reason_in_error_toast(tmp_path, monkeypatc
         }
 
     monkeypatch.setattr(kit.storage, "test_database", fail_connection)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit) as (page, origin):
         login(page, origin, "/resources/databases/new")
         page.get_by_role("button", name="保存", exact=True).click()
         expect(page).not_to_have_url(origin + "/admin/ui/resources/databases/new")
         page.get_by_role("button", name="测试连接", exact=True).click()
         expect(page.locator(".toast.bad")).to_contain_text("Connection refused by database server")
         expect(page.locator(".toast", has_text="数据库连接正常")).to_have_count(0)
-        browser.close()

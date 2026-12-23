@@ -162,7 +162,7 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
         external_thread_id="crashed-thread",
         owner_instance_id="dead-pod",
         run_id="dead-run",
-        ttl_seconds=1,
+        ttl_seconds=0,  # Expired at the database clock boundary.
     )
     assert lease.owner_instance_id == "dead-pod"
     run = await repository.start_agent_run(
@@ -177,7 +177,6 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
         fencing_token=lease.fencing_token,
     )
     assert run is not None
-    await asyncio.sleep(1.1)
     recovered = await repository.acquire_thread_lease(
         workspace_id=kit.runtime_config.workspace.id,
         agent_id="endpoint_agent",
@@ -188,6 +187,7 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
         ttl_seconds=5,
     )
     assert recovered.owner_instance_id == "new-pod"
+    assert recovered.fencing_token == lease.fencing_token + 1
     assert not await repository.finish_agent_run(
         run.id, status="interrupted", interrupt_ids=["stale"], lease=lease
     )

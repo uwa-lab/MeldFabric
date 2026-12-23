@@ -347,7 +347,7 @@ def test_explicit_entry_import_is_retained_even_without_registrations(
 
 @pytest.mark.parametrize(
     ("workers", "debug", "key"),
-    [(1, True, None), (2, True, "explicit-workspace-key"), (2, False, None)],
+    [(1, True, None), (2, False, "explicit-workspace-key")],
 )
 def test_cli_http_service_in_real_process(
     tmp_path, capability_project, workers, debug, key

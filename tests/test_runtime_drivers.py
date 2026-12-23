@@ -89,13 +89,16 @@ def test_replacement_worker_inherits_closed_management_state(tmp_path, monkeypat
 def test_bootstrap_reconstructs_workspace_and_decorated_registrations(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("WORKER_ENCRYPTION_KEY", "worker-test-key")
     original = prepare_test_kit(
         state_dir=tmp_path,
+        encryption_key_env="WORKER_ENCRYPTION_KEY",
         system_db="sqlite:///settings.db",
         agent_db="sqlite:///agents.db",
         database_options={"pool_size": 2},
         admin_key="test-admin-key",
     )
+    original.repository.initialize_encryption(original.config.workspace.id)
     for key, value in bootstrap_environment(original).items():
         monkeypatch.setenv(key, value)
     monkeypatch.setenv(
@@ -105,6 +108,9 @@ def test_bootstrap_reconstructs_workspace_and_decorated_registrations(
 
     reconstructed = agent_kit_from_environment()
     reconstructed._prepare_workspace()
+    assert reconstructed.repository.encryption.env == "WORKER_ENCRYPTION_KEY"
+    reconstructed.repository.initialize_encryption(reconstructed.config.workspace.id)
+    assert not list((tmp_path / "keys").glob("*.key"))
     assert reconstructed.repository.database.url == original.repository.database.url
     assert reconstructed.agent_database.url == original.agent_database.url
     assert reconstructed.config.workspace.id == original.config.workspace.id

@@ -1,23 +1,16 @@
 from __future__ import annotations
 
-import asyncio
-
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace, prepare_test_kit
+from tests.support.workspace import prepare_test_kit
 
 
 def test_agent_required_fields_survive_tab_changes_and_prefilled_selects_are_unmarked(
-    tmp_path, serve_admin
+    tmp_path, admin_page
 ) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="required-browser-admin")
-    asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit, ScriptedStrandsModel()) as (page, origin):
         page.goto(origin + "/admin/ui/agents/new")
         page.get_by_label("管理员 Key").fill("required-browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -43,17 +36,11 @@ def test_agent_required_fields_survive_tab_changes_and_prefilled_selects_are_unm
         name.fill("browser_required_agent")
         save.click()
         expect(page).not_to_have_url(origin + "/admin/ui/agents/new")
-        browser.close()
 
 
-def test_endpoint_remark_follows_selected_agent_and_remains_optional(tmp_path, serve_admin) -> None:
+def test_endpoint_remark_follows_selected_agent_and_remains_optional(tmp_path, admin_page) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="required-browser-admin")
-    asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit, ScriptedStrandsModel()) as (page, origin):
         page.goto(origin + "/admin/ui/endpoints/new")
         page.get_by_label("管理员 Key").fill("required-browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -73,4 +60,3 @@ def test_endpoint_remark_follows_selected_agent_and_remains_optional(tmp_path, s
         page.get_by_role("button", name="保存", exact=True).click()
         expect(page).not_to_have_url(origin + "/admin/ui/endpoints/new")
         expect(page.get_by_label("用途备注")).to_have_value("")
-        browser.close()

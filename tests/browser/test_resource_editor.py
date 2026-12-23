@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 from io import BytesIO
 from zipfile import ZipFile
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 from pydantic import BaseModel, Field
 
 from meldfabric import register
@@ -17,11 +16,11 @@ from meldfabric.events import BeforeInvocationEvent, BeforeToolCallEvent
 from meldfabric.interventions import Proceed
 from meldfabric.models import DiscoveredModel
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace, prepare_test_kit
+from tests.support.workspace import prepare_test_kit
 
 
 def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
-    tmp_path, monkeypatch, serve_admin
+    tmp_path, monkeypatch, admin_page
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     kit = prepare_test_kit(state_dir=tmp_path)
@@ -64,11 +63,7 @@ def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
     )
     kit._active_reconciliation = report
     kit._latest_reconciliation = report
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit) as (page, origin):
         page.goto(origin + "/admin/ui")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -88,11 +83,15 @@ def test_reconciliation_warning_explains_subject_impact_and_sums_planes(
         expect(dialog).to_contain_text("订单助手")
         warning_list = dialog.locator(".reconciliation-list")
         assert warning_list.evaluate("element => getComputedStyle(element).overflowY") == "auto"
-        browser.close()
+
+
+def dismiss_notifications(page):
+    # Stacked success notifications can cover a dialog's actions for eight seconds.
+    page.locator(".toast button").evaluate_all("buttons => buttons.forEach(b => b.click())")
 
 
 def test_provider_is_saved_then_discovers_and_registers_models(
-    tmp_path, monkeypatch, serve_admin
+    tmp_path, monkeypatch, admin_page
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     monkeypatch.delenv("MELDFABRIC_MASTER_KEY", raising=False)
@@ -112,10 +111,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
             ]
 
     kit.model_adapters.register(Adapter())
-    origin = serve_admin(kit)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(reduced_motion="reduce")
+    with admin_page(kit, reduced_motion="reduce") as (page, origin):
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(origin + "/admin/ui/resources/models")
@@ -207,6 +203,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         expect(select_all).to_be_disabled()
         search_models.fill("")
         discovery.get_by_role("checkbox", name=f"选择 {alpha_name}").check()
+        dismiss_notifications(page)
         discovery.get_by_role("button", name="注册 1 个模型").click()
         expect(registered_alpha).to_be_visible()
         expect(overview.get_by_text("3 / 4", exact=True)).to_be_visible()
@@ -306,6 +303,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         model_name_field.fill("chat-beta-updated")
         save_model = model_edit.get_by_role("button", name="保存")
         expect(save_model).to_be_in_viewport()
+        dismiss_notifications(page)
         save_model.click()
         expect(model_list.get_by_text("chat-beta-updated", exact=True)).to_be_visible()
         expect(page).to_have_url(detail_url)
@@ -317,11 +315,10 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         expect(page).to_have_url(origin + "/admin/ui/resources/models?tab=providers")
         expect(provider_link).to_have_count(0)
         assert not errors
-        browser.close()
 
 
 def test_selectively_imports_local_skills_into_the_library(
-    tmp_path, monkeypatch, serve_admin
+    tmp_path, monkeypatch, admin_page
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     skill_dir = tmp_path / "skills" / "reviewer"
@@ -343,11 +340,7 @@ def test_selectively_imports_local_skills_into_the_library(
     (scripts / "verify.py").write_text("print('Verified')\n", encoding="utf-8")
     kit = prepare_test_kit(state_dir=tmp_path)
     initial_generation = kit.config.config_generation
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(kit) as (page, origin):
         page.goto(origin + "/admin/ui/resources/skill_sources")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -411,10 +404,9 @@ def test_selectively_imports_local_skills_into_the_library(
         expect(page.get_by_role("button", name="扫描 Skill", exact=True)).to_have_count(0)
         expect(page.get_by_role("button", name="替换文件包", exact=True)).to_have_count(0)
         assert not any(url.endswith("/scan") for url in requested_urls)
-        browser.close()
 
 
-def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeypatch, serve_admin):
+def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeypatch, admin_page):
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     kit = prepare_test_kit(state_dir=tmp_path)
 
@@ -426,7 +418,6 @@ def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeyp
         return "Skill instructions loaded"
 
     model = ScriptedStrandsModel(respond)
-    asyncio.run(configure_strands_workspace(kit, model, include_orchestrations=False))
     archive = BytesIO()
     with ZipFile(archive, "w") as bundle:
         bundle.writestr(
@@ -448,10 +439,10 @@ def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeyp
     }
     zip_file = {"name": "team.zip", "mimeType": "application/zip", "buffer": archive.getvalue()}
 
-    origin = serve_admin(kit)
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(reduced_motion="reduce")
+    with admin_page(kit, model, include_orchestrations=False, reduced_motion="reduce") as (
+        page,
+        origin,
+    ):
         page.goto(origin + "/admin/ui/resources/skill_sources")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -527,11 +518,10 @@ def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeyp
             data={"message_id": "use-skill", "content": "Review the changes"},
         )
         assert run.ok and "Skill instructions loaded" in run.text(), run.text()
-        browser.close()
 
 
 def test_registered_code_capabilities_are_visible_in_their_own_catalogs(
-    tmp_path, monkeypatch, serve_admin
+    tmp_path, monkeypatch, admin_page
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
 
@@ -557,10 +547,7 @@ def test_registered_code_capabilities_are_visible_in_their_own_catalogs(
     def browser_catalog_condition(state) -> bool:
         return True
 
-    origin = serve_admin(prepare_test_kit(state_dir=tmp_path))
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page()
+    with admin_page(prepare_test_kit(state_dir=tmp_path)) as (page, origin):
         page.goto(origin + "/admin/ui/extensions/plugins")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()
@@ -621,11 +608,10 @@ def test_registered_code_capabilities_are_visible_in_their_own_catalogs(
         )
         expect(condition).to_be_visible()
         expect(condition).to_contain_text("在 Graph 边中配置")
-        browser.close()
 
 
 def test_structured_configuration_uses_one_responsive_editor(
-    tmp_path, monkeypatch, serve_admin
+    tmp_path, monkeypatch, admin_page
 ) -> None:
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
 
@@ -650,10 +636,9 @@ def test_structured_configuration_uses_one_responsive_editor(
     class BrowserStructuredPlugin:
         pass
 
-    origin = serve_admin(prepare_test_kit(state_dir=tmp_path))
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 760, "height": 900})
+    with admin_page(
+        prepare_test_kit(state_dir=tmp_path), viewport={"width": 760, "height": 900}
+    ) as (page, origin):
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(
@@ -711,4 +696,3 @@ def test_structured_configuration_uses_one_responsive_editor(
             options.locator(".choice-control").first.get_by_role("radio", name="调试模式")
         ).to_be_visible()
         assert not errors
-        browser.close()

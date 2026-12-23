@@ -28,63 +28,43 @@ def catalog_digest(client: TestClient) -> str:
 
 
 def create_minimal_agent_stack(client: TestClient) -> tuple[dict, dict, dict, dict]:
-    provider = client.post(
-        "/admin/resources/model_providers",
-        headers=auth(),
-        json={
-            "resource": {
-                "name": "Scripted",
-                "adapter": "scripted",
-                "base_url": "https://model.invalid/v1",
+    digest = catalog_digest(client)
+    revision = generation(client)
+
+    def create(path: str, **resource) -> dict:
+        nonlocal revision
+        response = client.post(
+            f"/admin/{path}",
+            headers=auth(),
+            json={
+                "resource": resource,
+                "expected_generation": revision,
+                "expected_catalog_digest": digest,
             },
-            "expected_generation": generation(client),
-            "expected_catalog_digest": catalog_digest(client),
-        },
+        )
+        assert response.status_code == 200, response.text
+        item = response.json()
+        revision = item["config_generation"]
+        return item
+
+    provider = create(
+        "resources/model_providers",
+        name="Scripted",
+        adapter="scripted",
+        base_url="https://model.invalid/v1",
     )
-    assert provider.status_code == 200, provider.text
-    provider = provider.json()
-    model = client.post(
-        "/admin/resources/models",
-        headers=auth(),
-        json={
-            "resource": {
-                "name": "scripted-model",
-                "provider_ref": provider["id"],
-                "model_name": "scripted-model",
-                "capabilities": {"tool_calling": True},
-            },
-            "expected_generation": generation(client),
-            "expected_catalog_digest": catalog_digest(client),
-        },
+    model = create(
+        "resources/models",
+        name="scripted-model",
+        provider_ref=provider["id"],
+        model_name="scripted-model",
+        capabilities={"tool_calling": True},
     )
-    assert model.status_code == 200, model.text
-    model = model.json()
-    agent = client.post(
-        "/admin/agents",
-        headers=auth(),
-        json={
-            "resource": {"name": "assistant", "model_ref": model["id"]},
-            "expected_generation": generation(client),
-            "expected_catalog_digest": catalog_digest(client),
-        },
+    agent = create("agents", name="assistant", model_ref=model["id"])
+    endpoint = create(
+        "endpoints", name="assistant_api", target_ref=agent["id"], protocols=["rest", "a2a"]
     )
-    assert agent.status_code == 200, agent.text
-    agent = agent.json()
-    endpoint = client.post(
-        "/admin/endpoints",
-        headers=auth(),
-        json={
-            "resource": {
-                "name": "assistant_api",
-                "target_ref": agent["id"],
-                "protocols": ["rest", "a2a"],
-            },
-            "expected_generation": generation(client),
-            "expected_catalog_digest": catalog_digest(client),
-        },
-    )
-    assert endpoint.status_code == 200, endpoint.text
-    return provider, model, agent, endpoint.json()
+    return provider, model, agent, endpoint
 
 
 def test_model_batch_rejects_duplicates_without_a_partial_save(tmp_path) -> None:

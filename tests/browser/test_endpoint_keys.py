@@ -1,21 +1,17 @@
 from __future__ import annotations
 
-import asyncio
-
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 from tests.support.strands_model import ScriptedStrandsModel
-from tests.support.workspace import configure_strands_workspace, prepare_test_kit
+from tests.support.workspace import prepare_test_kit
 
 
-def test_a2a_key_dialog_aligns_urls_and_keeps_toasts_interactive(tmp_path, serve_admin) -> None:
+def test_a2a_key_dialog_aligns_urls_and_keeps_toasts_interactive(tmp_path, admin_page) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="endpoint-key-admin")
-    asyncio.run(configure_strands_workspace(kit, ScriptedStrandsModel()))
-    origin = serve_admin(kit)
-
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 800})
+    with admin_page(kit, ScriptedStrandsModel(), viewport={"width": 1280, "height": 800}) as (
+        page,
+        origin,
+    ):
         page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=origin)
         page.goto(origin + "/admin/ui/endpoints/endpoint_agent")
         page.get_by_label("管理员 Key").fill("endpoint-key-admin")
@@ -51,4 +47,3 @@ def test_a2a_key_dialog_aligns_urls_and_keeps_toasts_interactive(tmp_path, serve
         dialog.get_by_role("button", name="关闭A2A Key 已生成").click()
         expect(dialog).to_have_count(0)
         expect(page.get_by_role("status").filter(has_text="Key 已复制")).to_be_visible()
-        browser.close()
