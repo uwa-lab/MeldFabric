@@ -127,7 +127,6 @@ def test_imported_skill_package_is_immutable_and_survives_restore(
                 ]
             },
         )
-        snapshot = client.portal.call(kit.acreate_config_snapshot)
 
         expected = mutation(client)
         updated = {**skill, "package_digest": notes["package_digest"]}
@@ -146,18 +145,22 @@ def test_imported_skill_package_is_immutable_and_survives_restore(
         assert edited.is_success, edited.text
         apply(client)
 
-        backup_url = f"sqlite:///{tmp_path / 'backup.db'}"
-        backup = client.post(
-            "/admin/system/backups",
+        exported = client.post(
+            "/admin/config/export",
             headers=auth(),
-            json={"engine": "sqlite", "url": backup_url, "admin_key": "test-admin-key"},
+            json={"generation": generation(client), "admin_key": "test-admin-key"},
         )
-        assert backup.is_success, backup.text
+        assert exported.is_success, exported.text
 
-    restored = prepare_test_kit(
-        backup_url, state_dir=tmp_path / "restored", admin_key="test-admin-key"
-    )
+    restored = prepare_test_kit(state_dir=tmp_path / "restored", admin_key="test-admin-key")
     with TestClient(restored.create_app()) as client:
+        imported = client.post(
+            "/admin/config/import",
+            headers=auth(),
+            json={**mutation(client), **exported.json(), "apply": True},
+        )
+        assert imported.is_success, imported.text
+        snapshot = client.portal.call(restored.acreate_config_snapshot)
         deleted = client.delete(resource_url, params=mutation(client), headers=auth())
         assert deleted.is_success, deleted.text
         assert not restored.config.agents[0].skill_source_refs

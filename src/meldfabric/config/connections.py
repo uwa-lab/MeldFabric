@@ -1,4 +1,4 @@
-"""SQLAlchemy engine setup shared by control startup and backup targets."""
+"""SQLAlchemy engine setup for control database access."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Control schema lifecycle shared by service startup, Alembic and backup."""
+"""Control schema lifecycle shared by service startup and Alembic."""
 
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from meldfabric.errors import ControlDatabaseCorruptError, ControlDatabaseUnavai
 logger = logging.getLogger(__name__)
 
 VERSION_TABLE = "meldfabric_control_alembic_version"
-BACKUP_TABLE = "meldfabric_control_backup_manifest"
 _BUSINESS_TABLES = {"meldfabric_strands_storage", "meldfabric_strands_memory"}
 # Alembic installs module-level context and operation proxies while a command runs.
 alembic_lock = threading.RLock()
@@ -77,18 +76,7 @@ def control_revision(connection: Connection) -> str:
     return expected
 
 
-def require_complete_backup(connection: Connection) -> None:
-    if not inspect(connection).has_table(BACKUP_TABLE):
-        return
-    states = connection.scalars(text(f"SELECT status FROM {BACKUP_TABLE}"))
-    if any(state != "complete" for state in states):
-        raise ControlDatabaseCorruptError(
-            "this control database contains an incomplete backup; repeat the backup before use"
-        )
-
-
 def prepare_schema_upgrade(connection: Connection) -> None:
-    require_complete_backup(connection)
     if current_revisions(connection):
         return
     names = set(inspect(connection).get_table_names())
@@ -101,7 +89,7 @@ def prepare_schema_upgrade(connection: Connection) -> None:
 
 @contextmanager
 def migration_transaction(connection: Connection) -> Iterator[None]:
-    """Hold a database-native lock through schema preparation or backup."""
+    """Hold a database-native lock through schema preparation."""
     dialect = connection.dialect.name
     mysql_lock: str | None = None
     try:
@@ -160,9 +148,3 @@ def upgrade_locked_schema(connection: Connection) -> str:
 def upgrade_control_schema(connection: Connection) -> str:
     with migration_transaction(connection):
         return upgrade_locked_schema(connection)
-
-
-def stamp_control_schema(connection: Connection) -> None:
-    """Register a schema created from the current metadata, without running upgrades."""
-    with alembic_lock:
-        command.stamp(migration_config(connection), head_revision())

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import time
 from functools import partial
-from pathlib import Path
 
 import httpx
 import pytest
@@ -547,49 +546,6 @@ def test_code_registration_schema_drives_resource_validation(tmp_path) -> None:
         )
         assert created.status_code == 200, created.text
         assert created.json()["registration_id"] == definition["id"]
-
-
-def test_backup_target_is_transient_and_contains_verified_control_data(tmp_path: Path) -> None:
-    kit = prepare_test_kit(state_dir=tmp_path / "source", admin_key="test-admin-key")
-    target = tmp_path / "backup" / "control.db"
-    target.parent.mkdir()
-    with TestClient(kit.create_app()) as client:
-        response = client.post(
-            "/admin/system/backups",
-            headers=auth(),
-            json={
-                "engine": "sqlite",
-                "url": f"sqlite:///{target}",
-                "options": {},
-                "admin_key": "test-admin-key",
-                "overwrite": False,
-            },
-        )
-    assert response.status_code == 200, response.text
-    assert response.json()["backup_id"].startswith("backup_")
-    assert target.exists()
-    assert str(target) not in kit.config.model_dump_json()
-
-
-def test_backup_rejects_database_type_that_disagrees_with_url(tmp_path: Path) -> None:
-    kit = prepare_test_kit(state_dir=tmp_path / "source", admin_key="test-admin-key")
-    with TestClient(kit.create_app()) as client:
-        response = client.post(
-            "/admin/system/backups",
-            headers=auth(),
-            json={
-                "engine": "postgresql",
-                "url": f"sqlite:///{tmp_path / 'backup.db'}",
-                "options": {},
-                "admin_key": "test-admin-key",
-                "overwrite": False,
-            },
-        )
-    assert response.status_code == 422
-    assert response.json()["error"]["details"] == {
-        "selected_engine": "postgresql",
-        "url_engine": "sqlite",
-    }
 
 
 def test_runtime_suspension_blocks_non_health_traffic_until_restart(tmp_path) -> None:

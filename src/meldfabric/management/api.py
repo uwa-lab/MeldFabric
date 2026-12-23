@@ -19,8 +19,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from meldfabric._version import __version__
-from meldfabric.config.backup import ControlBackupService
 from meldfabric.config.database import ControlDatabaseSpec
+from meldfabric.config.documents import MODEL_SECRET_KIND, SERVICE_CREDENTIAL_FIELDS
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.config.models import (
     DatabaseConnection,
@@ -68,7 +68,6 @@ from meldfabric.management.request_logging import RequestLoggingMiddleware, vali
 from meldfabric.management.schemas import (
     AdminKeyUpdateRequest,
     AgentDatabaseTestRequest,
-    BackupRequest,
     CatalogDigest,
     ConfigApplyRequest,
     ConfigPatchRequest,
@@ -132,6 +131,8 @@ def create_management_app(
         from fastapi import Depends, FastAPI, Header, HTTPException, Request
         from fastapi.exceptions import RequestValidationError
         from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+
+        from meldfabric.management.transfer import transfer_router
     except ImportError as exc:
         raise OptionalDependencyError("FastAPI is required to create the service") from exc
     # FastAPI resolves postponed route annotations from module globals.
@@ -379,6 +380,8 @@ def create_management_app(
     admin = [Depends(require_admin_key)]
     draft_admin = [Depends(require_draft)]
 
+    app.include_router(transfer_router(agent_kit), dependencies=admin)
+
     def database_resource(config: WorkspaceConfig, reference: str) -> DatabaseConnection:
         database = next((item for item in config.resources.databases if item.id == reference), None)
         if database is None:
@@ -491,9 +494,16 @@ def create_management_app(
     async def get_config_status():
         return await configuration_status()
 
+    @app.get("/admin/runtime/apply-impact", dependencies=admin, tags=["runtime"])
+    async def apply_impact(expected_generation: int):
+        return await asyncio.to_thread(
+            agent_kit.repository.publication_impact, expected_generation=expected_generation
+        )
+
     @app.post("/admin/runtime/apply", dependencies=admin, tags=["runtime"])
     async def apply_config(payload: ConfigApplyRequest):
         await agent_kit.aapply_latest_config(
+            confirmation=payload.confirmation,
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
@@ -1059,9 +1069,6 @@ def create_management_app(
             expected_generation=expected_generation,
             expected_catalog_digest=expected_catalog_digest,
         )
-        repository = await agent_kit.storage.require_secrets(agent_kit.config)
-        for endpoint_id in removed_endpoints:
-            await repository.revoke_keys_for_agent(endpoint_id)
         return {
             "deleted_id": entity_id,
             "config_generation": loaded.config.config_generation,
@@ -1127,9 +1134,6 @@ def create_management_app(
             expected_generation=expected_generation,
             expected_catalog_digest=expected_catalog_digest,
         )
-        repository = await agent_kit.storage.require_secrets(agent_kit.config)
-        for endpoint_id in removed_endpoints:
-            await repository.revoke_keys_for_agent(endpoint_id)
         return {
             "deleted_id": entity_id,
             "config_generation": loaded.config.config_generation,
@@ -1184,15 +1188,12 @@ def create_management_app(
         expected_catalog_digest: CatalogDigest,
         expected_generation: int | None = None,
     ):
-        patch, removed_endpoints = deletion_patch(agent_kit.config, "endpoints", entity_id)
+        patch, _ = deletion_patch(agent_kit.config, "endpoints", entity_id)
         loaded = await agent_kit.apatch_config(
             patch,
             expected_generation=expected_generation,
             expected_catalog_digest=expected_catalog_digest,
         )
-        repository = await agent_kit.storage.require_secrets(agent_kit.config)
-        for endpoint_id in removed_endpoints:
-            await repository.revoke_keys_for_agent(endpoint_id)
         return {
             "deleted_id": entity_id,
             "config_generation": loaded.config.config_generation,
@@ -1300,9 +1301,6 @@ def create_management_app(
             expected_generation=expected_generation,
             expected_catalog_digest=expected_catalog_digest,
         )
-        repository = await agent_kit.storage.require_secrets(agent_kit.config)
-        for endpoint_id in removed_endpoints:
-            await repository.revoke_keys_for_agent(endpoint_id)
         return {
             "deleted_id": entity_id,
             "config_generation": loaded.config.config_generation,
@@ -1366,9 +1364,8 @@ def create_management_app(
     async def create_endpoint_key(
         endpoint_id: str, payload: CreateEndpointKeyRequest, request: Request
     ):
-        endpoint = next(
-            (item for item in agent_kit.config.endpoints if item.id == endpoint_id), None
-        )
+        config = agent_kit.config
+        endpoint = next((item for item in config.endpoints if item.id == endpoint_id), None)
         if endpoint is None:
             raise HTTPException(status_code=404, detail={"code": "ENDPOINT_NOT_FOUND"})
         if payload.kind == "remote_access" and "a2a" not in endpoint.protocols:
@@ -1402,7 +1399,7 @@ def create_management_app(
                 for protocol, route in (("rest", "invoke_named"), ("ag_ui", "agui_named"))
                 if protocol in endpoint.protocols
             ]
-        repository = await agent_kit.storage.require_secrets(agent_kit.config)
+        repository = await agent_kit.storage.require_secrets(config)
         scopes = payload.scopes or (
             ["invoke"] if payload.kind == "agent_api" else ["discover", "invoke"]
         )
@@ -1411,6 +1408,7 @@ def create_management_app(
             agent_id=endpoint_id,
             scopes=scopes,
             expires_at=payload.expires_at,
+            expected_generation=config.config_generation,
         )
         log_event(
             "Endpoint",
@@ -1475,7 +1473,7 @@ def create_management_app(
         repository = await agent_kit.storage.require_secrets(agent_kit.config)
         secret_write = repository.prepare_secret_write(
             secret_ref,
-            kind="model_provider_api_key",
+            kind=MODEL_SECRET_KIND,
             value=payload.value.get_secret_value(),
         )
         updated = provider.model_copy(update={"api_key_secret_ref": secret_ref})
@@ -1505,17 +1503,13 @@ def create_management_app(
         resource_id: str,
         payload: SecretRequest,
     ):
-        secret_fields = {
-            "mcp_servers": ("credential_secret_ref", "mcp_credential"),
-            "remote_agents": ("credential_secret_ref", "remote_agent_key"),
-        }
-        if collection not in secret_fields:
+        if collection not in SERVICE_CREDENTIAL_FIELDS:
             raise HTTPException(status_code=404, detail={"code": "SECRET_RESOURCE_TYPE_NOT_FOUND"})
         values = list(getattr(agent_kit.config.resources, collection))
         resource = next((item for item in values if item.id == resource_id), None)
         if resource is None:
             raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
-        field, kind = secret_fields[collection]
+        field, kind = SERVICE_CREDENTIAL_FIELDS[collection]
         stored_ref = getattr(resource, field)
         if collection == "remote_agents":
             stored_ref = None
@@ -1984,33 +1978,6 @@ def create_management_app(
         )
         logger.info("Administrator credential updated")
         return {"updated": True}
-
-    @app.post("/admin/system/backups", dependencies=admin, tags=["configuration"])
-    async def backup_control_database(payload: BackupRequest):
-        if not await agent_kit.verify_admin_key(payload.admin_key.get_secret_value()):
-            raise HTTPException(status_code=401, detail={"code": "ADMIN_UNAUTHORIZED"})
-        target_spec = ControlDatabaseSpec.resolve(
-            payload.url.get_secret_value(),
-            state_dir=agent_kit.repository.state_dir,
-            options=payload.options,
-        )
-        if target_spec.engine != payload.engine:
-            raise ConfigurationError(
-                "backup database type does not match the connection URL",
-                details={
-                    "selected_engine": payload.engine,
-                    "url_engine": target_spec.engine,
-                },
-            )
-        logger.info("Control backup started dialect=%s", target_spec.engine)
-        service = ControlBackupService(agent_kit.repository.engine, agent_kit.repository.database)
-        result = await asyncio.to_thread(
-            service.backup,
-            target_spec,
-            overwrite=payload.overwrite,
-        )
-        logger.info("Control backup completed dialect=%s", target_spec.engine)
-        return jsonable(result)
 
     async def invoke_endpoint(
         payload: InvokeRequest,

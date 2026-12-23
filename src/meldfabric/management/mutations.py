@@ -16,8 +16,7 @@ def deletion_patch(
     """Delete an entity and detach every configuration edge that points to it.
 
     Durable session and memory records deliberately remain in their storage database.
-    Endpoint credentials are not part of the configuration graph and are revoked by the
-    caller after the new generation has been committed.
+    Endpoint grants are reconciled only when a generation is published.
     """
 
     if collection == "tools":

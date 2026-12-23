@@ -133,17 +133,3 @@ class ControlGenerationSecretRef(ControlBase):
     generation: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     secret_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     secret_version: Mapped[int] = mapped_column(Integer)
-
-
-class ControlBackupManifest(ControlBase):
-    __tablename__ = "meldfabric_control_backup_manifest"
-
-    workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
-    backup_id: Mapped[str] = mapped_column(String(64), unique=True)
-    source_fingerprint: Mapped[str] = mapped_column(String(64))
-    schema_revision: Mapped[str] = mapped_column(String(64))
-    active_generation: Mapped[int] = mapped_column(BigInteger)
-    last_snapshot_version: Mapped[int] = mapped_column(Integer)
-    content_hash: Mapped[str] = mapped_column(String(64))
-    status: Mapped[str] = mapped_column(String(32), default="complete")
-    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

@@ -25,6 +25,7 @@ from meldfabric.config.documents import DEFAULT_ENCRYPTION_KEY_ENV, EncryptionSe
 from meldfabric.config.models import ModelCategory
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
+from meldfabric.config.transfer import ImportedConfig
 from meldfabric.config.types import EncryptedSecretWrite
 from meldfabric.domain.loading import load_instance
 from meldfabric.errors import (
@@ -505,11 +506,43 @@ class AgentKit:
             )
             return self._loaded
 
+    async def aimport_config(
+        self,
+        package: ImportedConfig,
+        *,
+        expected_generation: int,
+        expected_catalog_digest: str,
+        snapshot_before: bool,
+    ) -> LoadedWorkspace:
+        """Commit the original document, including currently unavailable registrations."""
+        async with self._async_patch_lock:
+            self._assert_catalog_digest(expected_catalog_digest)
+            await self._assert_cluster_catalog_consistency()
+            candidate = package.config.model_copy(
+                update={"config_generation": expected_generation + 1}
+            )
+            effective = self._reconcile_candidate(candidate)
+            self.capabilities.validate_workspace(effective, allow_unavailable=True)
+            self._validate_structured_config(effective)
+            loaded = await asyncio.to_thread(
+                self.repository.save,
+                candidate,
+                expected_generation=expected_generation,
+                reason=f"import:{package.config.config_generation}",
+                snapshot_before=snapshot_before,
+                secret_writes=package.writes,
+                skill_packages=package.packages,
+            )
+            self._publish_latest(loaded)
+            log_event("Config", "Imported configuration", saved=loaded.config.config_generation)
+            return self._loaded
+
     async def aapply_latest_config(
         self,
         *,
         expected_generation: int,
         expected_catalog_digest: str | None = None,
+        confirmation: str | None = None,
     ) -> LoadedWorkspace:
         """Explicitly publish and atomically activate the latest saved generation."""
 
@@ -545,7 +578,9 @@ class AgentKit:
                 required = self.persistence.changed_references(previous, prepared.config)
                 await self._prepare_runtime(prepared.config, required_storage=required)
             await asyncio.to_thread(
-                self.repository.activate_latest, expected_generation=expected_generation
+                self.repository.activate_latest,
+                expected_generation=expected_generation,
+                confirmation=confirmation,
             )
             if not already_applied:
                 log_event(
@@ -759,6 +794,8 @@ class AgentKit:
             previous = self.snapshots.current.revision
             next_snapshot = RuntimeSnapshot.compile(loaded.config)
             self.tool_registry.capture(revision)
+            if self.storage.secrets is not None:
+                await self.storage.secrets.clear_verification_cache()
             self.storage.activate(revision)
             self.persistence.activate(revision)
             self.snapshots.publish(next_snapshot)

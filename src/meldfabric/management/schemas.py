@@ -15,8 +15,6 @@ from meldfabric.config.models import (
     ModelResource,
     RemoteAgentAuth,
 )
-from meldfabric.config.structured import validate_database_options
-from meldfabric.errors import ConfigurationError, format_error_message
 
 CatalogDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -28,6 +26,7 @@ class ConfigPatchRequest(BaseModel):
 
 
 class ConfigApplyRequest(BaseModel):
+    confirmation: str | None = None
     expected_generation: int
     expected_catalog_digest: CatalogDigest
 
@@ -164,28 +163,31 @@ class AdminKeyUpdateRequest(BaseModel):
     new_key: SecretStr = Field(min_length=16, max_length=1024)
 
 
-class BackupRequest(BaseModel):
-    engine: Literal["sqlite", "postgresql", "mysql"]
-    url: SecretStr
-    options: dict[str, Any] = Field(default_factory=dict)
+class ConfigExportRequest(BaseModel):
+    generation: int = Field(ge=1)
     admin_key: SecretStr
-    overwrite: bool = False
 
-    @model_validator(mode="after")
-    def valid_engine_options(self) -> BackupRequest:
-        try:
-            options = validate_database_options(self.options, engine=self.engine)
-        except ConfigurationError as exc:
-            raise ValueError(format_error_message(exc.message, exc.details)) from exc
-        object.__setattr__(self, "options", options)
-        return self
+
+class ConfigImportPreview(BaseModel):
+    package: SecretStr = Field(min_length=1)
+    key: SecretStr = Field(min_length=1)
+    expected_generation: int = Field(ge=1)
+
+
+class ConfigImportRequest(ConfigImportPreview):
+    expected_catalog_digest: CatalogDigest
+    snapshot_before: bool = True
+    apply: bool = False
+    confirmation: str | None = None
 
 
 __all__ = [
     "AdminKeyUpdateRequest",
-    "BackupRequest",
     "CatalogDigest",
     "ConfigApplyRequest",
+    "ConfigExportRequest",
+    "ConfigImportPreview",
+    "ConfigImportRequest",
     "ConfigPatchRequest",
     "CreateEndpointKeyRequest",
     "EntityMutationRequest",

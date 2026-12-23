@@ -23,9 +23,14 @@ from sqlalchemy.orm import Session
 from meldfabric.config.connections import create_control_engine
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.defaults import create_default_config
-from meldfabric.config.documents import DATABASE_SECRET_KIND, EncryptionSettings
+from meldfabric.config.documents import (
+    DATABASE_SECRET_KIND,
+    EncryptionSettings,
+    credential_bindings,
+)
 from meldfabric.config.http_startup import HTTPStartupSettings, StoredHTTPStartupSettings
 from meldfabric.config.models import ModelProvider, WorkspaceConfig
+from meldfabric.config.publication import endpoint_impact, publish_endpoint_changes
 from meldfabric.config.schema import (
     ControlAdminCredential,
     ControlConfigGeneration,
@@ -381,6 +386,42 @@ class ConfigRepository:
         with Session(self.engine) as session:
             return self._load_generation(session, workspace_id, generation)
 
+    def list_generations(self, *, before: int | None = None) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            workspace = session.scalars(select(ControlWorkspace)).one()
+            latest = self._latest_generation_number(session, workspace.id)
+            row = ControlConfigGeneration
+            query = select(row.generation, row.created_at).filter_by(workspace_id=workspace.id)
+            limit = 10
+            if before is None:
+                limit = max(limit, latest - workspace.active_generation + 1)
+            else:
+                query = query.where(row.generation < before)
+            rows = (
+                session.execute(query.order_by(row.generation.desc()).limit(limit + 1))
+                .mappings()
+                .all()
+            )
+            return {
+                "active_generation": workspace.active_generation,
+                "latest_generation": latest,
+                "items": [dict(item) for item in rows[:limit]],
+                "has_more": len(rows) > limit,
+            }
+
+    def publication_impact(
+        self, *, expected_generation: int, candidate: WorkspaceConfig | None = None
+    ) -> dict[str, Any]:
+        with Session(self.engine) as session:
+            workspace = session.scalars(select(ControlWorkspace)).one()
+            if self._latest_generation_number(session, workspace.id) != expected_generation:
+                raise ConfigurationConflictError("Configuration changed. Refresh and try again.")
+            return endpoint_impact(
+                session,
+                self._load_active(session, workspace),
+                candidate or self._load_generation(session, workspace.id, expected_generation),
+            )
+
     def load_model_discovery(
         self, config: WorkspaceConfig, provider: ModelProvider
     ) -> dict[str, Any] | None:
@@ -435,6 +476,7 @@ class ConfigRepository:
         secret_source_generation: int | None = None,
         secret_writes: Sequence[EncryptedSecretWrite] = (),
         skill_packages: Sequence[bytes] = (),
+        snapshot_before: bool = False,
     ) -> LoadedWorkspace:
         with self._write_connection() as connection, Session(bind=connection) as session:
             workspace = session.get(ControlWorkspace, candidate.workspace.id)
@@ -456,6 +498,14 @@ class ConfigRepository:
                         "current_generation": latest_generation,
                     },
                 )
+            if snapshot_before:
+                self._create_snapshot(
+                    session, workspace, latest_generation, label="导入前的最新配置"
+                )
+                if workspace.active_generation != latest_generation:
+                    self._create_snapshot(
+                        session, workspace, workspace.active_generation, label="导入前的运行配置"
+                    )
             expected_next = expected_generation + 1
             if candidate.config_generation != expected_next:
                 candidate = candidate.model_copy(update={"config_generation": expected_next})
@@ -629,11 +679,13 @@ class ConfigRepository:
                 current.key_hash = None
                 current.status = "active"
 
-    def activate_latest(self, *, expected_generation: int) -> LoadedWorkspace:
+    def activate_latest(
+        self, *, expected_generation: int, confirmation: str | None = None
+    ) -> LoadedWorkspace:
         """Publish the latest saved generation as the global runtime target."""
 
         with self._write_connection() as connection, Session(bind=connection) as session:
-            workspace = session.scalar(select(ControlWorkspace))
+            workspace = session.scalar(select(ControlWorkspace).with_for_update())
             if workspace is None:
                 raise ControlDatabaseCorruptError("workspace record is missing")
             if workspace.active_generation == expected_generation:
@@ -648,6 +700,9 @@ class ConfigRepository:
                     },
                 )
             config = self._load_generation(session, workspace.id, latest_generation)
+            publish_endpoint_changes(
+                session, self._load_active(session, workspace), config, confirmation
+            )
             workspace.active_generation = latest_generation
             session.flush()
             return self._loaded_workspace(config)
@@ -691,25 +746,39 @@ class ConfigRepository:
                         "current_generation": latest_generation,
                     },
                 )
-            generation = session.get(ControlConfigGeneration, (workspace.id, latest_generation))
-            if generation is None:
-                raise ControlDatabaseCorruptError("latest configuration generation is missing")
-            version = workspace.last_snapshot_version + 1
-            record = ControlConfigSnapshot(
-                id=f"snap_{uuid.uuid4().hex}",
-                workspace_id=workspace.id,
-                version=version,
-                source_generation=generation.generation,
-                label=label,
-                note=note,
-                fingerprint=generation.fingerprint,
-                created_by=created_by,
+            return self._create_snapshot(
+                session, workspace, latest_generation, label=label, note=note, created_by=created_by
             )
-            session.add(record)
-            workspace.last_snapshot_version = version
-            session.flush()
-            session.refresh(record)
-            return self._snapshot_value(record)
+
+    def _create_snapshot(
+        self,
+        session: Session,
+        workspace: ControlWorkspace,
+        source_generation: int,
+        *,
+        label: str | None,
+        note: str | None = None,
+        created_by: str | None = None,
+    ) -> ConfigSnapshot:
+        generation = session.get(ControlConfigGeneration, (workspace.id, source_generation))
+        if generation is None:
+            raise ControlDatabaseCorruptError("snapshot source generation is missing")
+        version = workspace.last_snapshot_version + 1
+        record = ControlConfigSnapshot(
+            id=f"snap_{uuid.uuid4().hex}",
+            workspace_id=workspace.id,
+            version=version,
+            source_generation=generation.generation,
+            label=label,
+            note=note,
+            fingerprint=generation.fingerprint,
+            created_by=created_by,
+        )
+        session.add(record)
+        workspace.last_snapshot_version = version
+        session.flush()
+        session.refresh(record)
+        return self._snapshot_value(record)
 
     def list_snapshots(self) -> list[ConfigSnapshot]:
         with Session(self.engine) as session:
@@ -857,24 +926,6 @@ class ConfigRepository:
         )
 
     @staticmethod
-    def _secret_ids(document: Any) -> set[str]:
-        found: set[str] = set()
-        if isinstance(document, dict):
-            for key, value in document.items():
-                if (
-                    isinstance(value, str)
-                    and value
-                    and (key.endswith("_secret_ref") or key == "secret_key_ref")
-                ):
-                    found.add(value)
-                else:
-                    found.update(ConfigRepository._secret_ids(value))
-        elif isinstance(document, list):
-            for value in document:
-                found.update(ConfigRepository._secret_ids(value))
-        return found
-
-    @staticmethod
     def _capture_secret_refs(
         session: Session,
         config: WorkspaceConfig,
@@ -883,7 +934,7 @@ class ConfigRepository:
         restore_current: bool = False,
         written_ids: set[str] | None = None,
     ) -> None:
-        secret_ids = ConfigRepository._secret_ids(config.model_dump(mode="json"))
+        secret_ids = {ref for _, _, _, ref in credential_bindings(config)}
         if not secret_ids:
             return
         new_ids = secret_ids if source_generation is None else secret_ids & (written_ids or set())

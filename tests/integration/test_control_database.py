@@ -1,29 +1,22 @@
-"""Run control-database migrations and backup restoration on server databases."""
+"""Run control-database migrations and configuration transfers on server databases."""
 
 from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, insert, inspect, select
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.engine import make_url
 
-from meldfabric.config import backup as backup_module
-from meldfabric.config.backup import ControlBackupService
-from meldfabric.config.repository import ConfigRepository
-from meldfabric.errors import ControlDatabaseCorruptError
 from meldfabric.migrations.control import (
     control_revision,
     migration_config,
-    require_complete_backup,
     upgrade_control_schema,
 )
-from meldfabric.storage.schema import PlaygroundConversationRecord, PlaygroundMessageRecord
 from tests.support.workspace import prepare_test_kit
 from tests.test_management_api import auth, catalog_digest, generation
 
@@ -175,108 +168,30 @@ def test_server_database_retries_an_interrupted_baseline(server_database) -> Non
         command.check(migration_config(connection))
 
 
-def test_interrupted_backup_can_be_repeated(server_database, tmp_path, monkeypatch) -> None:
-    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="known-admin")
-    service = ControlBackupService(source.repository.engine, source.repository.database)
-    target_url = server_database.url.render_as_string(hide_password=False)
-    copy_table = backup_module._copy_table
-    copied = 0
-
-    def interrupt(*args):
-        nonlocal copied
-        copied += 1
-        if copied == 3:
-            raise RuntimeError("injected backup interruption")
-        return copy_table(*args)
-
-    try:
-        with monkeypatch.context() as failure:
-            failure.setattr(backup_module, "_copy_table", interrupt)
-            with pytest.raises(RuntimeError, match="injected"):
-                service.backup(target_url)
-        with server_database.connect() as connection:
-            if connection.dialect.name == "mysql":
-                with pytest.raises(ControlDatabaseCorruptError, match="incomplete backup"):
-                    require_complete_backup(connection)
-            else:
-                assert inspect(connection).get_table_names() == []
-        result = service.backup(target_url, overwrite=True)
-        assert result.workspace_id == source.config.workspace.id
-        with server_database.connect() as connection:
-            require_complete_backup(connection)
-            control_revision(connection)
-    finally:
-        source.repository.dispose()
-
-
-def test_cross_engine_backup_upgrades_target_and_preserves_message_sequence(
-    server_database, tmp_path
-) -> None:
-    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="known-admin")
-    workspace_id = source.config.workspace.id
-    created_at = datetime(2026, 12, 2, 9, 10, 11, 123456, tzinfo=UTC)
-    with source.repository.engine.begin() as connection:
-        connection.execute(
-            insert(PlaygroundConversationRecord).values(
-                id="conversation",
-                workspace_id=workspace_id,
-                endpoint_id="test",
-                endpoint_name="Example",
-                thread_id="thread",
-                user_id="user",
-                created_generation=1,
-            )
+def test_import_from_sqlite_on_server_database(server_database, tmp_path) -> None:
+    local = prepare_test_kit(state_dir=tmp_path / "local", admin_key="test-admin-key")
+    with TestClient(local.create_app(), headers=auth()) as client:
+        exported = client.post(
+            "/admin/config/export",
+            json={
+                "generation": generation(client),
+                "admin_key": "test-admin-key",
+            },
+        ).json()
+    target = prepare_test_kit(
+        system_db=server_database.url.render_as_string(hide_password=False),
+        state_dir=tmp_path / "server",
+        admin_key="test-admin-key",
+    )
+    with TestClient(target.create_app(), headers=auth()) as client:
+        result = client.post(
+            "/admin/config/import",
+            json={
+                **exported,
+                "expected_generation": generation(client),
+                "expected_catalog_digest": catalog_digest(client),
+                "apply": True,
+            },
         )
-        connection.execute(
-            insert(PlaygroundMessageRecord).values(
-                sequence=42,
-                id="first",
-                workspace_id=workspace_id,
-                conversation_id="conversation",
-                content="跨库备份",
-                payload={"role": "user"},
-                created_at=created_at,
-            )
-        )
-    target_url = server_database.url.render_as_string(hide_password=False)
-    backup = ControlBackupService(source.repository.engine, source.repository.database)
-    assert backup.backup(target_url).table_counts["meldfabric_playground_messages"] == 1
-    restored = prepare_test_kit(target_url, state_dir=tmp_path / "restored")
-    try:
-        assert restored.config.workspace.id == workspace_id
-        with TestClient(restored.create_app()) as client:
-            assert client.get("/health/business").status_code == 200
-        with restored.repository.engine.begin() as connection:
-            assert connection.scalar(select(PlaygroundMessageRecord.content)) == "跨库备份"
-            restored_time = connection.scalar(select(PlaygroundMessageRecord.created_at))
-            assert restored_time is not None
-            utc_time = (
-                restored_time.astimezone(UTC)
-                if restored_time.tzinfo is not None
-                else restored_time.replace(tzinfo=UTC)
-            )
-            assert utc_time == created_at.replace(microsecond=0)
-            connection.execute(
-                insert(PlaygroundMessageRecord).values(
-                    id="next",
-                    workspace_id=workspace_id,
-                    conversation_id="conversation",
-                )
-            )
-            assert connection.scalar(select(func.max(PlaygroundMessageRecord.sequence))) == 43
-        round_trip = ConfigRepository(state_dir=tmp_path / "round-trip")
-        try:
-            restore_backup = ControlBackupService(
-                restored.repository.engine, restored.repository.database
-            )
-            result = restore_backup.backup(round_trip.database)
-            assert result.table_counts["meldfabric_playground_messages"] == 2
-            with round_trip.engine.connect() as connection:
-                select_message = select(PlaygroundMessageRecord.created_at).where(
-                    PlaygroundMessageRecord.id == "first"
-                )
-                assert connection.scalar(select_message) == created_at.replace(microsecond=0)
-        finally:
-            round_trip.dispose()
-    finally:
-        restored.repository.dispose()
+        assert result.json()["applied"]
+        assert target.config.workspace.id != local.config.workspace.id

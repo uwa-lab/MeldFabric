@@ -14,11 +14,18 @@ from typing import Protocol
 
 from sqlalchemy import func, or_, select, update
 
-from meldfabric.config.schema import ControlGenerationSecretRef, ControlSecretVersion
+from meldfabric.config.schema import (
+    ControlConfigGeneration,
+    ControlGenerationSecretRef,
+    ControlSecretVersion,
+    ControlWorkspace,
+)
 from meldfabric.config.types import EncryptedSecretWrite
+from meldfabric.errors import ConfigurationConflictError
 from meldfabric.security import SecretCipher, hash_inbound_key, verify_inbound_key
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.schema import SecretRecord
+from meldfabric.storage.sql import affected_rows
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +66,7 @@ class SecretRepository:
         self.database = database
         self.cipher = cipher
         self._cache_lock = asyncio.Lock()
+        self._cache_epoch = 0
         self._verified_keys: OrderedDict[bytes, _CachedVerification] = OrderedDict()
         self._pending_key_usage: dict[str, datetime] = {}
 
@@ -158,6 +166,7 @@ class SecretRepository:
         agent_id: str | None,
         scopes: list[str],
         expires_at: datetime | None = None,
+        expected_generation: int | None = None,
     ) -> CreatedInboundKey:
         key_id = uuid.uuid4().hex
         kind_prefix = "rak" if kind == "remote_access" else "aak"
@@ -165,6 +174,9 @@ class SecretRepository:
         visible_prefix = value[:24]
         key_hash = await asyncio.to_thread(hash_inbound_key, value)
         async with self.database.session() as session, session.begin():
+            # Serialize grants with publication. SQLite serializes writers on flush.
+            if expected_generation is not None and self.database.engine.dialect.name != "sqlite":
+                await session.scalar(select(ControlWorkspace.id).with_for_update())
             session.add(
                 SecretRecord(
                     id=key_id,
@@ -177,6 +189,13 @@ class SecretRepository:
                     expires_at=expires_at,
                 )
             )
+            if expected_generation is not None:
+                await session.flush()
+                latest = await session.scalar(select(func.max(ControlConfigGeneration.generation)))
+                if latest != expected_generation:
+                    raise ConfigurationConflictError(
+                        "The endpoint configuration changed before its key could be issued."
+                    )
         return CreatedInboundKey(id=key_id, value=value, prefix=visible_prefix)
 
     async def verify_key(
@@ -191,6 +210,7 @@ class SecretRepository:
         key_id = parts[2]
         token_digest = hashlib.sha256(value.encode("utf-8")).digest()
         now = datetime.now(UTC)
+        epoch = self._cache_epoch
         cached = await self._cached_verification(token_digest, now=now)
         if cached is not None:
             if required_scope is not None and required_scope not in cached.scopes:
@@ -222,7 +242,7 @@ class SecretRepository:
             )
         if not await asyncio.to_thread(verify_inbound_key, value, key_hash):
             return None
-        await self._cache_verification(token_digest, verified)
+        await self._cache_verification(token_digest, verified, epoch)
         await self._record_key_usage(verified.id, now)
         return verified
 
@@ -281,8 +301,12 @@ class SecretRepository:
         self,
         token_digest: bytes,
         record: VerifiedInboundKey,
+        epoch: int,
     ) -> None:
         async with self._cache_lock:
+            # A verification begun before publication must not refill the new cache.
+            if epoch != self._cache_epoch:
+                return
             self._verified_keys[token_digest] = _CachedVerification(
                 record=record,
                 valid_until=time.monotonic() + self.verification_cache_ttl_seconds,
@@ -299,44 +323,34 @@ class SecretRepository:
 
     async def _invalidate_key_cache(self, key_id: str) -> None:
         async with self._cache_lock:
+            self._cache_epoch += 1
             for digest, cached in tuple(self._verified_keys.items()):
                 if cached.record.id == key_id:
                     self._verified_keys.pop(digest, None)
 
     async def revoke_key(self, key_id: str) -> bool:
-        async with self.database.session() as session, session.begin():
-            record = await session.get(SecretRecord, key_id)
-            if record is None:
-                return False
-            record.status = "revoked"
-        await self._invalidate_key_cache(key_id)
-        return True
+        return await self.set_key_status(key_id, "revoked")
 
     async def set_key_status(self, key_id: str, status: str) -> bool:
         if status not in {"active", "disabled", "revoked"}:
             raise ValueError(f"unsupported key status {status!r}")
+        change = update(SecretRecord).where(
+            SecretRecord.id == key_id, SecretRecord.key_hash.is_not(None)
+        )
+        if status != "revoked":
+            change = change.where(SecretRecord.status != "revoked")
         async with self.database.session() as session, session.begin():
-            record = await session.get(SecretRecord, key_id)
-            if record is None or record.key_hash is None:
+            result = await session.execute(change.values(status=status))
+            if not affected_rows(result):
                 return False
-            if record.status == "revoked" and status != "revoked":
-                return False
-            record.status = status
         await self._invalidate_key_cache(key_id)
         return True
 
-    async def revoke_keys_for_agent(self, agent_id: str) -> int:
-        records = await self.list_keys(agent_id=agent_id)
-        count = 0
-        async with self.database.session() as session, session.begin():
-            for record in records:
-                current = await session.get(SecretRecord, record.id)
-                if current is not None and current.status != "revoked":
-                    current.status = "revoked"
-                    count += 1
-        for record in records:
-            await self._invalidate_key_cache(record.id)
-        return count
+    async def clear_verification_cache(self) -> None:
+        """A newly published generation may have revoked grants on a different worker."""
+        async with self._cache_lock:
+            self._cache_epoch += 1
+            self._verified_keys.clear()
 
     async def list_keys(
         self,
