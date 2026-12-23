@@ -506,9 +506,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.backup-form .structured-settings {
-  width: 100%;
-}
 
 @media (max-width: 900px) {
   .structured-object.root > .structured-object-fields,

@@ -1,5 +1,6 @@
 import { computed, reactive } from "vue";
 import { api, credentials, post } from "./api.js";
+import { confirmAction } from "./dialogs.js";
 import { randomUUID } from "./domain/uuidGenerator.js";
 
 export const state = reactive({
@@ -290,9 +291,24 @@ export async function applyLatestConfig() {
   if (state.applying || state.editorDirty) return false;
   state.applying = true;
   try {
+    const expected_generation = state.configStatus.latest_generation;
+    const impact = await api(
+      `/admin/runtime/apply-impact?expected_generation=${expected_generation}`,
+    );
+    if (
+      impact.confirmation &&
+      !(await confirmAction("请确认以下服务变更。", {
+        title: "应用更新？",
+        confirmText: "确认应用",
+        danger: impact.removed.length > 0,
+        impact,
+      }))
+    )
+      return false;
     state.configStatus = await post("/admin/runtime/apply", {
-      expected_generation: state.configStatus.latest_generation,
+      expected_generation,
       expected_catalog_digest: state.features.code_catalog_digest,
+      confirmation: impact.confirmation,
     });
     notify("最新配置已应用");
     return true;

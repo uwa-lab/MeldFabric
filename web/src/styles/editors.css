@@ -561,9 +561,6 @@
   color: var(--muted);
   font-size: var(--font-12);
 }
-.backup-form .setting-row {
-  gap: 8px;
-}
 @container (max-width: 700px) {
   .settings-group,
   .model-capability-grid {

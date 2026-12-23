@@ -45,17 +45,50 @@ def test_startup_console_locks_fields_and_saves_settings(tmp_path, monkeypatch, 
         assert stored.values.workers == 2
         assert stored.values.port == 8000
 
-        expect(page.get_by_role("heading", name="数据库导出")).to_be_visible()
-        page.get_by_role("button", name="导出数据库").click()
-        export = page.get_by_role("dialog", name="导出到其他数据库")
-        target = tmp_path / "export.sqlite"
-        export.get_by_label("连接 URL").fill(f"sqlite:///{target}")
-        export.get_by_label("管理员 Key").fill("layout-admin")
-        export.get_by_role("button", name="开始导出").click()
-        expect(export.get_by_text("导出数据已通过校验", exact=True)).to_be_visible()
-        expect(page.get_by_text("数据库导出完成", exact=True)).to_be_visible()
-        expect(export.get_by_text("导出 ID")).to_be_visible()
-        assert target.is_file()
+
+def test_transfer_dialog_download_preview_and_publish(tmp_path, admin_page) -> None:
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
+    with admin_page(source, viewport={"width": 1440, "height": 900}) as (page, origin):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("source-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("button", name="导出配置", exact=True).click()
+        export = page.get_by_role("dialog", name="导出配置")
+        expect(export.get_by_text("运行中")).to_be_visible()
+        export.get_by_label("管理员 Key").fill("source-admin")
+        with page.expect_download(timeout=5000) as download:
+            export.get_by_role("button", name="导出并下载").click()
+        result = page.get_by_role("dialog", name="保存解密密钥")
+        key = result.locator(".technical-id code").inner_text()
+        file = tmp_path / download.value.suggested_filename
+        download.value.save_as(file)
+        assert file.suffix == ".mfc" and key not in file.read_text()
+
+    target = prepare_test_kit(state_dir=tmp_path / "target", admin_key="target-admin")
+    with admin_page(target, ScriptedStrandsModel(), viewport={"width": 390, "height": 844}) as (
+        page,
+        origin,
+    ):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("target-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("button", name="导入配置", exact=True).click()
+        dialog = page.get_by_role("dialog", name="导入配置")
+        dialog.locator('input[type="file"]').set_input_files(file)
+        dialog.get_by_label("解密密钥").fill(key)
+        dialog.get_by_role("button", name="预览配置").click()
+        expect(dialog.get_by_text("应用后移除")).to_be_visible()
+        expect(dialog.get_by_role("button", name="导入并应用")).to_be_disabled()
+        assert dialog.locator(".dialog-body").evaluate("e => e.scrollWidth <= e.clientWidth")
+        dialog.get_by_role("button", name="仅保存").click()
+        expect(page.get_by_text("配置已导入并保存", exact=True)).to_be_visible()
+        assert target.runtime_config.endpoints
+        page.get_by_role("button", name="应用更新").click()
+        confirm = page.get_by_role("dialog", name="应用更新")
+        expect(confirm.get_by_text("应用后移除")).to_be_visible()
+        confirm.get_by_role("button", name="确认应用").click()
+        expect(page.get_by_text("最新配置已应用", exact=True)).to_be_visible()
+        assert not target.runtime_config.endpoints
 
 
 def test_database_settings_and_agent_overrides_keep_urls_write_only(tmp_path, admin_page) -> None:

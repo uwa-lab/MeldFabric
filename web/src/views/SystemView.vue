@@ -5,12 +5,11 @@ import { api, post } from "../api.js";
 import { logout, notify, refreshAfterMutation, state } from "../store.js";
 import { confirmAction } from "../dialogs.js";
 import { validateFields } from "../formValidation.js";
-import StructuredSettings from "../components/StructuredSettings.vue";
+import ConfigurationExport from "../components/ConfigurationExport.vue";
 import ModalFrame from "../components/ModalFrame.vue";
-import SelectControl from "../components/SelectControl.vue";
+import ConfigurationImport from "../components/ConfigurationImport.vue";
 import SettingRow from "../components/SettingRow.vue";
 import TechnicalId from "../components/TechnicalId.vue";
-import ConfigurationModes from "../components/ConfigurationModes.vue";
 import Icon from "../components/Icon.vue";
 import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
@@ -29,10 +28,7 @@ const startupSettings = ref(null);
 const startupDraft = ref({});
 const startupBusy = ref(false);
 const startupNeedsReload = ref(false);
-const backupOpen = ref(false);
-const backupBusy = ref(false);
-const backupResult = ref(null);
-const backupConfigurationMode = ref("basic");
+const transfer = ref(null);
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const router = useRouter();
 
@@ -62,20 +58,6 @@ const startupDescription = computed(() => {
     ? "启动设置待重启生效；后台关闭后，重启可恢复访问。"
     : "启动设置重启后生效；后台关闭后，重启可恢复访问。";
 });
-const backup = reactive({
-  engine: "sqlite",
-  url: "",
-  options: {},
-  admin_key: "",
-  overwrite: false,
-});
-const backupOptionsSchema = computed(
-  () =>
-    state.features?.structured_schemas?.database_options?.[backup.engine] ||
-    state.features?.structured_schemas?.json_object ||
-    {},
-);
-
 async function loadSnapshots() {
   snapshots.value = (await api("/admin/config/snapshots")).items;
 }
@@ -203,31 +185,17 @@ async function removeSnapshot(item) {
   }
 }
 
-function openBackup() {
-  Object.assign(backup, {
-    engine: "sqlite",
-    url: "",
-    options: {},
-    admin_key: "",
-    overwrite: false,
-  });
-  backupResult.value = null;
-  backupConfigurationMode.value = "basic";
-  backupOpen.value = true;
-}
-
-async function runBackup(event) {
-  if (backupBusy.value || !(await validateFields(event.currentTarget))) return;
-  backupBusy.value = true;
-  try {
-    backupResult.value = await post("/admin/system/backups", backup);
-    backup.admin_key = "";
-    notify("数据库导出完成");
-  } catch (error) {
-    notify(error.message, true);
-  } finally {
-    backupBusy.value = false;
-  }
+async function imported(result) {
+  transfer.value = null;
+  await refreshAfterMutation(result.applied ? "配置已导入并应用" : "配置已导入并保存");
+  if (result.apply_error)
+    notify(
+      `应用更新失败，已保留导入的配置。
+${result.apply_error}`,
+      true,
+    );
+  systemDraft.workspace = clone(state.config.workspace);
+  await loadSnapshots().catch((error) => notify(error.message, true));
 }
 
 function openKeyEditor() {
@@ -338,7 +306,7 @@ onMounted(async () => {
         <PageHeadingCopy
           eyebrow="SYSTEM CONTROL"
           :title="systemDraft.workspace.name"
-          description="管理工作空间、服务启动设置、配置快照与数据库导出。"
+          description="管理工作空间、服务启动设置、配置快照与配置迁移。"
         />
         <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
       </section>
@@ -497,12 +465,15 @@ onMounted(async () => {
       </section>
 
       <section class="system-actions">
-        <article class="backup-action">
+        <article class="transfer-action">
           <div>
-            <h3>数据库导出</h3>
-            <UiDescription>将配置历史、快照和加密凭据等系统数据导出到另一个数据库。</UiDescription>
+            <h3>配置导入与导出</h3>
+            <UiDescription>通过加密文件在工作空间之间同步配置。</UiDescription>
           </div>
-          <UiButton variant="secondary" @click="openBackup">导出数据库</UiButton>
+          <div class="button-row">
+            <UiButton @click="transfer = 'import'">导入配置</UiButton>
+            <UiButton @click="transfer = 'export'">导出配置</UiButton>
+          </div>
         </article>
         <article class="key-action">
           <div>
@@ -513,66 +484,12 @@ onMounted(async () => {
       </section>
     </div>
 
-    <ModalFrame
-      v-if="backupOpen"
-      title="导出到其他数据库"
-      description="填写目标数据库的连接信息。导出后，服务仍使用当前系统库。"
-      @dismiss="backupOpen = false"
-    >
-      <form class="backup-form" novalidate @submit.prevent="runBackup">
-        <ConfigurationModes v-model="backupConfigurationMode" advanced-label="连接选项">
-          <template #basic>
-            <SettingRow title="数据库类型"
-              ><SelectControl
-                v-model="backup.engine"
-                :options="[
-                  { value: 'sqlite', label: 'SQLite' },
-                  { value: 'postgresql', label: 'PostgreSQL' },
-                  { value: 'mysql', label: 'MySQL' },
-                ]"
-            /></SettingRow>
-            <SettingRow title="连接 URL" required
-              ><input
-                v-model="backup.url"
-                class="field control-wide"
-                type="password"
-                autocomplete="off"
-                required
-            /></SettingRow>
-          </template>
-          <template #advanced>
-            <StructuredSettings
-              v-model="backup.options"
-              :schema="backupOptionsSchema"
-              layout="dialog"
-              headerless
-            />
-          </template>
-        </ConfigurationModes>
-        <SettingRow title="管理员 Key" required
-          ><input
-            v-model="backup.admin_key"
-            class="field control-wide"
-            type="password"
-            autocomplete="current-password"
-            required
-        /></SettingRow>
-        <SettingRow title="覆盖目标库中此工作空间的已有数据"
-          ><ToggleSwitch v-model="backup.overwrite"
-        /></SettingRow>
-        <div v-if="backupResult" class="operation-result">
-          <strong>导出数据已通过校验</strong>
-          <dl>
-            <dt>导出 ID</dt>
-            <dd>{{ backupResult.backup_id }}</dd>
-          </dl>
-        </div>
-        <div class="dialog-actions">
-          <UiButton variant="secondary" @click="backupOpen = false">关闭</UiButton
-          ><UiButton variant="primary" type="submit" :busy="backupBusy">开始导出</UiButton>
-        </div>
-      </form>
-    </ModalFrame>
+    <ConfigurationExport v-if="transfer === 'export'" @dismiss="transfer = null" />
+    <ConfigurationImport
+      v-if="transfer === 'import'"
+      @dismiss="transfer = null"
+      @imported="imported"
+    />
 
     <ModalFrame
       v-if="keyOpen"
