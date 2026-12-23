@@ -123,6 +123,10 @@ def test_cli_forwards_initialization_and_run_options(tmp_path, monkeypatch) -> N
                 "sqlite:///agent.db",
                 "--state-dir",
                 str(tmp_path),
+                "--encryption-key",
+                "example-encryption-key",
+                "--encryption-key-env",
+                "CUSTOM_ENCRYPTION_KEY",
                 "--database-options",
                 '{"pool_size": 2}',
                 "--capability-registry",
@@ -152,6 +156,8 @@ def test_cli_forwards_initialization_and_run_options(tmp_path, monkeypatch) -> N
             "system_db": "sqlite:///system.db",
             "agent_db": "sqlite:///agent.db",
             "state_dir": tmp_path,
+            "encryption_key": "example-encryption-key",
+            "encryption_key_env": "CUSTOM_ENCRYPTION_KEY",
             "database_options": {"pool_size": 2},
             "capability_registry_path": "example:registry",
             "identity_resolver_path": "example:identity",
@@ -339,14 +345,20 @@ def test_explicit_entry_import_is_retained_even_without_registrations(
     ) == ["cli_example"]
 
 
-@pytest.mark.parametrize(("workers", "debug"), [(1, True), (2, True), (2, False)])
-def test_cli_http_service_in_real_process(tmp_path, capability_project, workers, debug) -> None:
+@pytest.mark.parametrize(
+    ("workers", "debug", "key"),
+    [(1, True, None), (2, True, "explicit-workspace-key"), (2, False, None)],
+)
+def test_cli_http_service_in_real_process(
+    tmp_path, capability_project, workers, debug, key
+) -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     environment = os.environ | {
         "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
         "MELDFABRIC_CLI_TEST_ADMIN": "cli-test-admin",
+        "MELDFABRIC_CLI_TEST_KEY": "cli-workspace-encryption-key",
     }
     log_path = tmp_path / "service.log"
     with log_path.open("w") as log:
@@ -375,6 +387,9 @@ def test_cli_http_service_in_real_process(tmp_path, capability_project, workers,
                 "cli_example.services:resolver",
                 "--admin-key-env",
                 "MELDFABRIC_CLI_TEST_ADMIN",
+                "--encryption-key-env",
+                "MELDFABRIC_CLI_TEST_KEY",
+                *(["--encryption-key", key] if key else []),
             ],
             cwd=tmp_path,
             env=environment,
@@ -423,3 +438,9 @@ def test_cli_http_service_in_real_process(tmp_path, capability_project, workers,
     assert console.count("Worker ready") == (workers if debug else 0)
     assert ("[DEBUG]" in events) == debug
     assert "cli-test-admin" not in console
+    assert not list((tmp_path / "state/keys").glob("*.key"))
+    expected = key or environment["MELDFABRIC_CLI_TEST_KEY"]
+    assert expected not in events and expected not in console
+    kit = AgentKit(state_dir=tmp_path / "state", encryption_key=expected)
+    with TestClient(kit.create_app(management_enabled=False)) as client:
+        assert client.get("/health/live").status_code == 200

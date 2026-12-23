@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import secrets
 import sys
 import threading
@@ -16,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -24,7 +23,7 @@ from sqlalchemy.orm import Session
 from meldfabric.config.connections import create_control_engine
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.defaults import create_default_config
-from meldfabric.config.documents import DATABASE_SECRET_KIND, workspace_secret_cipher
+from meldfabric.config.documents import DATABASE_SECRET_KIND, EncryptionSettings
 from meldfabric.config.http_startup import HTTPStartupSettings, StoredHTTPStartupSettings
 from meldfabric.config.models import ModelProvider, WorkspaceConfig
 from meldfabric.config.schema import (
@@ -54,7 +53,7 @@ from meldfabric.errors import (
 )
 from meldfabric.migrations.control import migration_transaction, upgrade_locked_schema
 from meldfabric.security import hash_inbound_key, verify_inbound_key
-from meldfabric.security.crypto import SecretDecryptionError
+from meldfabric.security.crypto import SecretCipher, SecretDecryptionError, supplied_key
 from meldfabric.storage.schema import SecretRecord
 
 logger = logging.getLogger(__name__)
@@ -99,10 +98,6 @@ def _discovery_fingerprint(
     )
 
 
-def _prefix(value: str) -> str:
-    return value[:24]
-
-
 class ConfigRepository:
     """Own the authoritative control-plane configuration for one workspace."""
 
@@ -112,6 +107,7 @@ class ConfigRepository:
         *,
         state_dir: str | Path = ".meldfabric",
         database_options: dict[str, Any] | None = None,
+        encryption: EncryptionSettings | None = None,
     ) -> None:
         self.database = (
             database
@@ -121,6 +117,8 @@ class ConfigRepository:
             )
         )
         self.state_dir = self.database.state_dir
+        self.encryption = encryption or EncryptionSettings()
+        self._cipher: SecretCipher | None = None
         self._process_lock = threading.RLock()
         try:
             self.engine = create_control_engine(self.database)
@@ -235,6 +233,40 @@ class ConfigRepository:
                 HTTPStartupSettings.model_validate(row, from_attributes=True), row.revision
             )
 
+    def initialize_encryption(self, workspace_id: str) -> SecretCipher:
+        """Bind credentials and resource connection writes to the same workspace key."""
+        with self._write_connection() as connection, Session(bind=connection) as session:
+            workspace = session.get(ControlWorkspace, workspace_id)
+            if workspace is None:
+                raise ControlDatabaseCorruptError("control workspace record is missing")
+            return self._workspace_cipher(session, workspace)
+
+    def _workspace_cipher(self, session: Session, workspace: ControlWorkspace) -> SecretCipher:
+        cipher = self._cipher or SecretCipher.from_environment(
+            self.encryption.env,
+            encryption_key=self.encryption.key,
+            default_path=self.state_dir / "keys" / f"{workspace.id}.key",
+            allow_create=workspace.encryption_key_fingerprint is None,
+        )
+        if workspace.encryption_key_fingerprint is None:
+            # Independent processes may reach first use with different deployment keys.
+            session.execute(
+                update(ControlWorkspace)
+                .where(
+                    ControlWorkspace.id == workspace.id,
+                    ControlWorkspace.encryption_key_fingerprint.is_(None),
+                )
+                .values(encryption_key_fingerprint=cipher.fingerprint)
+            )
+            session.refresh(workspace, ["encryption_key_fingerprint"], with_for_update=True)
+        if workspace.encryption_key_fingerprint != cipher.fingerprint:
+            raise SecretDecryptionError(
+                "The encryption key does not match this workspace. Restore the original key.",
+                details={"workspace_id": workspace.id, "action": "restore_original_encryption_key"},
+            )
+        self._cipher = cipher
+        return cipher
+
     def initialize_admin_key(
         self,
         workspace_id: str,
@@ -245,13 +277,12 @@ class ConfigRepository:
         with self._write_connection() as connection, Session(bind=connection) as session:
             if session.get(ControlAdminCredential, workspace_id) is not None:
                 return None
-            supplied = admin_key or os.getenv(admin_key_env)
+            supplied = supplied_key(admin_key, admin_key_env)
             value = supplied or generate_admin_key()
             session.add(
                 ControlAdminCredential(
                     workspace_id=workspace_id,
                     key_hash=hash_inbound_key(value),
-                    key_prefix=_prefix(value),
                 )
             )
             session.flush()
@@ -535,12 +566,7 @@ class ConfigRepository:
             raise ConfigurationError("database connection must be configured with a connection URL")
         if not pending_values:
             return candidate, writes
-        cipher = workspace_secret_cipher(self.state_dir, workspace.id)
-        if workspace.encryption_key_fingerprint not in (None, cipher.fingerprint):
-            raise SecretDecryptionError(
-                "the configured encryption key does not belong to this workspace"
-            )
-        workspace.encryption_key_fingerprint = cipher.fingerprint
+        cipher = self._workspace_cipher(session, workspace)
         return candidate, (
             *writes,
             *(
@@ -641,7 +667,6 @@ class ConfigRepository:
             if not verify_inbound_key(current_key, credential.key_hash):
                 raise ConfigurationError("administrator key verification failed")
             credential.key_hash = hash_inbound_key(new_key)
-            credential.key_prefix = _prefix(new_key)
             credential.rotation_counter += 1
             session.flush()
 

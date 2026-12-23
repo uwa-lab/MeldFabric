@@ -15,7 +15,7 @@ from meldfabric.config.models import ModelProvider
 from meldfabric.config.schema import ControlBackupManifest
 from meldfabric.errors import ConfigurationError, ControlDatabaseCorruptError
 from meldfabric.migrations.control import VERSION_TABLE, control_revision, migration_config
-from meldfabric.security.crypto import SecretDecryptionError
+from meldfabric.security.crypto import MasterKeyUnavailableError, SecretDecryptionError
 from meldfabric.storage.schema import A2ATaskRecord, AgentRunRecord
 from tests.support.workspace import prepare_test_kit
 
@@ -188,12 +188,17 @@ async def test_backup_restores_encrypted_credentials_only_with_original_key_file
     target_url = f"sqlite:///{target_dir / 'control.db'}"
     ControlBackupService(source.repository.engine, source.repository.database).backup(target_url)
 
-    wrong_key = prepare_test_kit(target_url, state_dir=target_dir)
-    with pytest.raises(SecretDecryptionError), TestClient(wrong_key.create_app()):
+    missing = prepare_test_kit(target_url, state_dir=target_dir)
+    with pytest.raises(MasterKeyUnavailableError), TestClient(missing.create_app()):
+        pass
+    wrong = prepare_test_kit(target_url, state_dir=target_dir, encryption_key="wrong")
+    with pytest.raises(SecretDecryptionError), TestClient(wrong.create_app()):
         pass
 
     workspace_id = source.config.workspace.id
     target_key = target_dir / "keys" / f"{workspace_id}.key"
+    assert not target_key.exists()
+    target_key.parent.mkdir(exist_ok=True)
     shutil.copy2(source_dir / "keys" / f"{workspace_id}.key", target_key)
     restored = prepare_test_kit(target_url, state_dir=target_dir)
     with TestClient(restored.create_app()) as client:

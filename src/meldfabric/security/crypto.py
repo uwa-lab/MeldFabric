@@ -8,7 +8,7 @@ import hmac
 import os
 import secrets
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -29,7 +29,11 @@ _CIPHER_VERSION = b"\x01"
 _SCRYPT_VERSION = "scrypt-v1"
 
 
-def _persistent_default_key(path: Path, variable_name: str) -> str:
+def supplied_key(value: str | None, variable_name: str) -> str | None:
+    return value or os.getenv(variable_name) or None
+
+
+def _persistent_default_key(path: Path, variable_name: str, *, allow_create: bool) -> str:
     """Create one random key atomically, shared by all workers of a workspace."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -40,6 +44,16 @@ def _persistent_default_key(path: Path, variable_name: str) -> str:
                     raise ValueError("invalid default master key file")
                 return value
 
+            if not allow_create:
+                raise MasterKeyUnavailableError(
+                    "This workspace already has an encryption key. Restore the original key "
+                    f"file, pass encryption_key or set {variable_name}.",
+                    details={
+                        "key_file": str(path),
+                        "environment_variable": variable_name,
+                        "action": "restore_original_encryption_key",
+                    },
+                )
             value = secrets.token_urlsafe(32)
             temporary_path = None
             try:
@@ -78,7 +92,7 @@ def _persistent_default_key(path: Path, variable_name: str) -> str:
 class SecretCipher:
     """AES-256-GCM cipher derived from an explicit or persistent default master key."""
 
-    key: bytes
+    key: bytes = field(repr=False)
 
     @property
     def fingerprint(self) -> str:
@@ -86,11 +100,16 @@ class SecretCipher:
 
     @classmethod
     def from_environment(
-        cls, variable_name: str, *, default_path: Path | None = None
+        cls,
+        variable_name: str,
+        *,
+        encryption_key: str | None = None,
+        default_path: Path | None = None,
+        allow_create: bool = True,
     ) -> SecretCipher:
-        value = os.getenv(variable_name)
+        value = supplied_key(encryption_key, variable_name)
         if not value and default_path is not None:
-            value = _persistent_default_key(default_path, variable_name)
+            value = _persistent_default_key(default_path, variable_name, allow_create=allow_create)
         if not value:
             raise MasterKeyUnavailableError(
                 f"Cannot save credentials: environment variable {variable_name!r} is not set. "

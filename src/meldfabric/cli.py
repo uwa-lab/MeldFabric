@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from meldfabric._version import __version__
 from meldfabric.app import AgentKit
+from meldfabric.config.documents import DEFAULT_ENCRYPTION_KEY_ENV
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.errors import AgentKitError, format_error_message
 from meldfabric.registrations import catalog
@@ -21,6 +22,8 @@ _KIT_OPTIONS = (
     "system_db",
     "agent_db",
     "state_dir",
+    "encryption_key",
+    "encryption_key_env",
     "debug",
     "database_options",
     "capability_registry_path",
@@ -82,6 +85,15 @@ def _parser() -> argparse.ArgumentParser:
         "--agent-db", metavar="URL", help="default Agent database connection URL"
     )
     workspace.add_argument("--state-dir", type=Path, metavar="PATH", help="workspace directory")
+    workspace.add_argument(
+        "--encryption-key",
+        help="workspace credential encryption key; prefer --encryption-key-env",
+    )
+    workspace.add_argument(
+        "--encryption-key-env",
+        metavar="NAME",
+        help=f"encryption key environment variable (default: {DEFAULT_ENCRYPTION_KEY_ENV})",
+    )
     workspace.add_argument(
         "--database-options",
         type=_json_object,

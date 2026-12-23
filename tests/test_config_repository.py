@@ -41,7 +41,7 @@ async def test_first_start_admin_key_is_hashed(tmp_path: Path) -> None:
         credential = session.scalar(select(ControlAdminCredential))
         assert credential is not None
         assert credential.key_hash.startswith("scrypt-v1:")
-        assert credential.key_prefix == kit.admin_key[:24]
+        assert "key_prefix" not in ControlAdminCredential.__table__.columns
 
 
 @pytest.mark.asyncio
@@ -436,10 +436,14 @@ def test_sqlite_url_query_is_not_part_of_the_database_filename(tmp_path):
     assert not (tmp_path / "workspace.db?timeout=2").exists()
 
 
-def test_database_resource_api_keeps_saved_url_private(tmp_path):
-    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+def test_database_resource_api_keeps_saved_url_private(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUSTOM_DB_KEY", "original-encryption-key")
+    kit = prepare_test_kit(
+        state_dir=tmp_path, admin_key="test-admin-key", encryption_key_env="CUSTOM_DB_KEY"
+    )
     resource = {"name": "private", "engine": "sqlite", "url": "sqlite:///private.db"}
     with TestClient(kit.create_app()) as client:
+        monkeypatch.setenv("CUSTOM_DB_KEY", "changed-after-startup")
         path = "/admin/resources/databases"
         created = client.post(
             path, headers=auth(), json={**edit_fields(client), "resource": resource}
@@ -459,6 +463,10 @@ def test_database_resource_api_keeps_saved_url_private(tmp_path):
         probed = client.post(f"{database_path}/test", headers=auth())
         assert probed.json()["reachable"] is True
         assert "private.db" not in probed.text
+    assert not list(tmp_path.glob("keys/*.key"))
+    restarted = AgentKit(state_dir=tmp_path, encryption_key="original-encryption-key")
+    with TestClient(restarted.create_app()) as client:
+        assert client.post(f"{database_path}/test", headers=auth()).json()["reachable"] is True
 
 
 def test_agent_database_probe_uses_each_binding_without_persisting_changes(tmp_path):

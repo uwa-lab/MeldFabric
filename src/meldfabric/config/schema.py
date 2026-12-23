@@ -106,7 +106,6 @@ class ControlAdminCredential(ControlBase):
 
     workspace_id: Mapped[str] = mapped_column(String(128), primary_key=True)
     key_hash: Mapped[str] = mapped_column(Text)
-    key_prefix: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), default="active")
     rotation_counter: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now)

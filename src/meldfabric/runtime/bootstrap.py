@@ -6,6 +6,7 @@ import json
 import os
 
 from meldfabric.app import AgentKit
+from meldfabric.config.documents import DEFAULT_ENCRYPTION_KEY_ENV
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
 from meldfabric.errors import ConfigurationError
 from meldfabric.management import create_management_app
@@ -15,6 +16,8 @@ from meldfabric.runtime.drivers import (
     BOOTSTRAP_CAPABILITY_REGISTRY_ENV,
     BOOTSTRAP_DATABASE_OPTIONS_ENV,
     BOOTSTRAP_DEBUG_ENV,
+    BOOTSTRAP_ENCRYPTION_KEY_ENV,
+    BOOTSTRAP_ENCRYPTION_KEY_NAME_ENV,
     BOOTSTRAP_HTTP_STARTUP_ENV,
     BOOTSTRAP_IDENTITY_RESOLVER_ENV,
     BOOTSTRAP_MANAGEMENT_ACCESS_ENV,
@@ -44,6 +47,8 @@ def agent_kit_from_environment() -> AgentKit:
         ) from exc
     return AgentKit(
         system_db=system_db,
+        encryption_key=os.getenv(BOOTSTRAP_ENCRYPTION_KEY_ENV) or None,
+        encryption_key_env=os.getenv(BOOTSTRAP_ENCRYPTION_KEY_NAME_ENV, DEFAULT_ENCRYPTION_KEY_ENV),
         debug=os.getenv(BOOTSTRAP_DEBUG_ENV, "1") == "1",
         agent_db=os.getenv(BOOTSTRAP_AGENT_DATABASE_ENV) or None,
         state_dir=os.getenv(BOOTSTRAP_STATE_DIR_ENV, ".meldfabric"),

@@ -10,6 +10,33 @@ from meldfabric.config.repository import ConfigRepository
 from meldfabric.errors import ControlDatabaseCorruptError
 from meldfabric.migrations import control
 from meldfabric.migrations.versions import r0001_baseline
+from meldfabric.security import hash_inbound_key
+
+
+def test_admin_prefix_migration_preserves_login(tmp_path) -> None:
+    repository = ConfigRepository(state_dir=tmp_path)
+    table = "meldfabric_control_admin_credentials"
+    try:
+        with repository.engine.begin() as connection:
+            command.upgrade(control.migration_config(connection), "0003_skill_packages")
+            connection.execute(
+                text(
+                    f"INSERT INTO {table} (workspace_id, key_hash, key_prefix, status, "
+                    "rotation_counter, created_at, updated_at) "
+                    "VALUES ('workspace', :digest, 'old-admin', 'active', 1, "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {"digest": hash_inbound_key("old-admin")},
+            )
+        with repository.engine.connect() as connection:
+            control.upgrade_control_schema(connection)
+            assert "key_prefix" not in {c["name"] for c in inspect(connection).get_columns(table)}
+        assert repository.verify_admin_key("old-admin")
+        repository.set_admin_key(current_key="old-admin", new_key="updated-admin-key")
+        assert repository.verify_admin_key("updated-admin-key")
+        assert not repository.verify_admin_key("old-admin")
+    finally:
+        repository.dispose()
 
 
 def test_packaged_schema_matches_live_models(tmp_path) -> None:

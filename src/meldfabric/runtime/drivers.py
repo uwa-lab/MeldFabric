@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 BOOTSTRAP_SYSTEM_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_SYSTEM_DATABASE"
 BOOTSTRAP_AGENT_DATABASE_ENV = "MELDFABRIC_BOOTSTRAP_AGENT_DATABASE"
+BOOTSTRAP_ENCRYPTION_KEY_ENV = "MELDFABRIC_BOOTSTRAP_ENCRYPTION_KEY"
+BOOTSTRAP_ENCRYPTION_KEY_NAME_ENV = "MELDFABRIC_BOOTSTRAP_ENCRYPTION_KEY_NAME"
 logger = logging.getLogger(__name__)
 BOOTSTRAP_DEBUG_ENV = "MELDFABRIC_BOOTSTRAP_DEBUG"
 BOOTSTRAP_STATE_DIR_ENV = "MELDFABRIC_BOOTSTRAP_STATE_DIR"
@@ -125,6 +127,8 @@ class EmbeddedFastAPIDriver:
             return
 
         environment = bootstrap_environment(self.agent_kit)
+        # Fail in the supervisor before Uvicorn can repeatedly respawn failing workers.
+        self.agent_kit.repository.initialize_encryption(self.agent_kit.runtime_config.workspace.id)
         if management_enabled:
             self.agent_kit._prepare_management(admin_key, admin_key_env)
         self.agent_kit.repository.dispose()
@@ -170,6 +174,8 @@ def bootstrap_environment(agent_kit: AgentKit) -> dict[str, str]:
             else ""
         ),
         BOOTSTRAP_DEBUG_ENV: "1" if agent_kit.debug else "0",
+        BOOTSTRAP_ENCRYPTION_KEY_ENV: agent_kit.repository.encryption.key or "",
+        BOOTSTRAP_ENCRYPTION_KEY_NAME_ENV: agent_kit.repository.encryption.env,
         BOOTSTRAP_STATE_DIR_ENV: str(agent_kit.repository.state_dir),
         BOOTSTRAP_DATABASE_OPTIONS_ENV: json.dumps(agent_kit.repository.database.options),
     }

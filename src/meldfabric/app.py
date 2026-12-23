@@ -21,6 +21,7 @@ from meldfabric.config import (
 )
 from meldfabric.config.change_logging import log_config_changes
 from meldfabric.config.database import resolve_database_service
+from meldfabric.config.documents import DEFAULT_ENCRYPTION_KEY_ENV, EncryptionSettings
 from meldfabric.config.models import ModelCategory
 from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
@@ -57,6 +58,9 @@ class AgentKit:
     """Configuration-driven MeldFabric workspace.
 
     Instantiation resolves the workspace location. The HTTP entry point owns startup.
+    For stored credentials, encryption_key takes precedence over encryption_key_env
+    (default MELDFABRIC_MASTER_KEY), then the workspace key file. Keep the same key
+    across deployments and restores. The HTTP administrator key is independent.
     """
 
     def __init__(
@@ -65,6 +69,8 @@ class AgentKit:
         *,
         agent_db: str | None = None,
         state_dir: str | Path = ".meldfabric",
+        encryption_key: str | None = None,
+        encryption_key_env: str = DEFAULT_ENCRYPTION_KEY_ENV,
         debug: bool = True,
         database_options: dict[str, Any] | None = None,
         capability_registry: CapabilityRegistry | None = None,
@@ -74,6 +80,7 @@ class AgentKit:
     ) -> None:
         if not isinstance(debug, bool):
             raise TypeError("debug must be a bool")
+        encryption = EncryptionSettings(encryption_key, encryption_key_env)
         self.debug = debug
         if identity_resolver is not None and identity_resolver_path is not None:
             raise ValueError("provide identity_resolver or identity_resolver_path, not both")
@@ -100,7 +107,7 @@ class AgentKit:
             state_dir=state_dir,
             options=database_options,
         )
-        self.repository = ConfigRepository(system_database)
+        self.repository = ConfigRepository(system_database, encryption=encryption)
         self.agent_database = agent_database
         self._agent_db_explicit = agent_db is not None
         path = system_database.sqlite_path
@@ -113,7 +120,7 @@ class AgentKit:
         self.tool_registry = WorkspaceToolRegistry()
         self.config_store = ConfigStore(self.repository, capabilities=self.capabilities)
         self.snapshots = SnapshotRegistry()
-        self.storage = StorageManager(self.repository.database)
+        self.storage = StorageManager(self.repository)
         self.skills = SkillManager(
             config_dir=self.repository.state_dir, read_package=self.repository.read_skill_package
         )
