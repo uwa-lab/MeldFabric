@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import { collection, state } from "../store.js";
+import { generateId } from "../domain/uuidGenerator.js";
 import { orchestrationKinds } from "../domain/metadata.js";
 import SelectControl from "./SelectControl.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
@@ -36,8 +37,6 @@ const graphConditionOptions = computed(() => [
   })),
 ]);
 
-const generated = (prefix) => `${prefix}_${crypto.randomUUID().replaceAll("-", "")}`;
-
 function selectKind(kind) {
   const common = {
     name: draft.value.name,
@@ -65,7 +64,7 @@ function selectKind(kind) {
     };
   if (kind === "graph") {
     const node = {
-      id: generated("node"),
+      id: generateId("node"),
       target_type: "agent",
       target_ref: agents.value[0]?.id || null,
     };
@@ -81,7 +80,7 @@ function selectKind(kind) {
   }
   if (kind === "workflow") {
     const task = {
-      id: generated("task"),
+      id: generateId("task"),
       agent_ref: agents.value[0]?.id || null,
       instruction: "处理输入并完成当前任务",
       dependency_refs: [],
@@ -107,7 +106,7 @@ function toggleSwarmAgent(id) {
 function addMember(agent) {
   if (draft.value.members.some((item) => item.agent_ref === agent.id)) return;
   draft.value.members.push({
-    id: generated("member"),
+    id: generateId("member"),
     agent_ref: agent.id,
     name: null,
     description: null,

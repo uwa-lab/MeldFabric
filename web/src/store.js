@@ -1,5 +1,6 @@
 import { computed, reactive } from "vue";
 import { api, credentials, post } from "./api.js";
+import { randomUUID } from "./domain/uuidGenerator.js";
 
 export const state = reactive({
   config: null,
@@ -21,7 +22,7 @@ export const dirty = computed(() => state.editorDirty);
 const notificationTimers = new Map();
 
 export function notify(message, bad = false) {
-  const id = crypto.randomUUID();
+  const id = randomUUID();
   state.notifications.push({ id, message, bad });
   while (state.notifications.length > 5) dismissNotification(state.notifications[0].id);
   notificationTimers.set(

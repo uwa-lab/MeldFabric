@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId } 
 import { notify } from "../store.js";
 import { hasText } from "../formValidation.js";
 import { useInfiniteCanvas } from "../composables/useInfiniteCanvas.js";
+import { generateId } from "../domain/uuidGenerator.js";
 import ContextMenu from "./ContextMenu.vue";
 import ModalFrame from "./ModalFrame.vue";
 import SelectControl from "./SelectControl.vue";
@@ -151,16 +152,13 @@ const contextItems = computed(() => {
   ];
 });
 
-function generated() {
-  return `task_${crypto.randomUUID().replaceAll("-", "")}`;
-}
 function agentName(task) {
   const agent = props.agents.find((item) => item.id === task.agent_ref);
   return agent?.display_name || agent?.name || "选择执行 Agent";
 }
 function addTask() {
   draft.value.tasks.push({
-    id: generated(),
+    id: generateId("task"),
     agent_ref: props.agents[0]?.id || null,
     instruction: "处理输入并完成当前任务",
     dependency_refs: [],

@@ -5,6 +5,7 @@ import { api, post, streamSSE } from "../api.js";
 import ModalFrame from "../components/ModalFrame.vue";
 import Icon from "../components/Icon.vue";
 import { confirmAction } from "../dialogs.js";
+import { generateId, randomUUID } from "../domain/uuidGenerator.js";
 import { notify, state } from "../store.js";
 
 const route = useRoute();
@@ -285,7 +286,7 @@ async function acceptEvent(event) {
   if (event.type === "RUN_INPUT_REQUIRED") {
     awaitingOutput.value = false;
     messages.value.push({
-      id: `interrupt-${event.interrupt?.id || crypto.randomUUID()}`,
+      id: `interrupt-${event.interrupt?.id || randomUUID()}`,
       run_id: activeRunId.value,
       kind: "interrupt",
       role: "system",
@@ -299,7 +300,7 @@ async function acceptEvent(event) {
   if (event.type === "RUN_ERROR") {
     awaitingOutput.value = false;
     messages.value.push({
-      id: `error-${crypto.randomUUID()}`,
+      id: `error-${randomUUID()}`,
       run_id: activeRunId.value,
       kind: "error",
       role: "system",
@@ -328,7 +329,7 @@ async function executeStream(path, body, conversationId) {
   } catch (error) {
     if (error.name !== "AbortError") {
       messages.value.push({
-        id: `error-${crypto.randomUUID()}`,
+        id: `error-${randomUUID()}`,
         kind: "error",
         role: "system",
         content: error.message,
@@ -356,7 +357,7 @@ async function send() {
   const content = draft.value.trim();
   if (!canSend.value || !content) return;
   const conversationId = current.value.id;
-  const messageId = `message_${crypto.randomUUID().replaceAll("-", "")}`;
+  const messageId = generateId("message");
   messages.value.push({
     id: messageId,
     kind: "message",
@@ -380,7 +381,7 @@ async function resumeInterrupt(value) {
   const conversationId = current.value.id;
   const interruptId = pendingInterrupt.value.payload.id;
   messages.value.push({
-    id: `response-${crypto.randomUUID()}`,
+    id: `response-${randomUUID()}`,
     kind: "interrupt_response",
     role: "user",
     content: String(response),
