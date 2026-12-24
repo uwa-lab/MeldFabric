@@ -58,7 +58,7 @@ onMounted(() => loadVersions());
     <div class="target-switch">
       <button
         type="button"
-        v-for="(name, key) in { generations: '配置版本', snapshots: '快照' }"
+        v-for="(name, key) in { generations: '配置版本', snapshots: '备份' }"
         :key="key"
         :class="{ active: tab === key }"
         :aria-pressed="tab === key"
@@ -79,7 +79,7 @@ onMounted(() => loadVersions());
         @click="choose(item)"
       >
         <span v-if="item.version" :title="item.label"
-          >v{{ item.version }} · {{ item.label || "未命名快照" }}</span
+          >v{{ item.version }} · {{ item.label || "未命名备份" }}</span
         >
         <span v-else
           >#{{ item.generation }}
@@ -104,7 +104,7 @@ onMounted(() => loadVersions());
         >加载更早版本</UiButton
       >
       <UiDescription v-if="!versions.length">{{
-        loading ? "正在读取…" : "暂无快照"
+        loading ? "正在读取…" : "暂无备份"
       }}</UiDescription>
     </div>
   </div>

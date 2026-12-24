@@ -104,6 +104,8 @@ def test_system_and_agent_storage_use_separate_databases(
         assert settings["agent_db"]["name"] == agent_database.url.database
         if separate_service:
             assert settings["service"] is None
+            assert settings["system_db"]["engine"] == "postgresql"
+            assert settings["agent_db"]["engine"] == "mysql"
             assert settings["system_db"]["address"].startswith("postgresql://")
             assert settings["agent_db"]["address"].startswith("mysql://")
         else:

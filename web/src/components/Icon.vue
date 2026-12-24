@@ -1,6 +1,10 @@
 <script setup>
 defineProps({ name: String });
 const paths = {
+  backup: "M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2",
+  upload: "M4 15v5h16v-5 M12 15V3 M7 8l5-5 5 5",
+  download: "M4 15v5h16v-5 M12 3v12 M7 10l5 5 5-5",
+  database: "M4 6a8 3 0 1 1 16 0 8 3 0 1 1-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0",
   plus: "M5 12h14 M12 5v14",
   arrowRight: "M3 12h18 M15 6l6 6-6 6",
   package: "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5V13",

@@ -1,10 +1,12 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
 import { api } from "../api.js";
-import { state } from "../store.js";
+import { state, notify } from "../store.js";
+import DatabaseDiagnostics from "../components/DatabaseDiagnostics.vue";
 import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const loading = ref(false);
+const databases = ref(null);
 const status = computed(() => state.configStatus);
 const capabilities = computed(() => state.features);
 
@@ -20,7 +22,8 @@ const readyInstances = computed(
 );
 const availableAdapters = computed(() => adapters.value.filter((item) => item.available).length);
 const health = computed(() => {
-  if (issues.value.length) return { label: "需要处理", tone: "danger" };
+  if (issues.value.length || databases.value?.unhealthy)
+    return { label: "需要处理", tone: "danger" };
   if (status.value?.has_unapplied_changes) return { label: "有配置待应用", tone: "warning" };
   if (!status.value?.fully_applied) return { label: "正在同步", tone: "warning" };
   return { label: "运行正常", tone: "success" };
@@ -52,19 +55,22 @@ const configSteps = computed(() => {
   ];
 });
 
-async function refresh() {
+async function refresh(checkDatabases = false) {
   loading.value = true;
   try {
     const [configStatus, features] = await Promise.all([
       api("/admin/runtime/config-status"),
       api("/admin/runtime/capabilities"),
+      checkDatabases && databases.value.checkAll(),
     ]);
     Object.assign(state, { configStatus, features });
+  } catch (error) {
+    notify(error.message, true);
   } finally {
     loading.value = false;
   }
 }
-onMounted(refresh);
+onMounted(() => refresh());
 </script>
 
 <template>
@@ -75,7 +81,13 @@ onMounted(refresh);
         :title="health.label"
         :description="`${readyInstances}/${instances.length} 个实例就绪 · ${availableAdapters}/${adapters.length} 项可选能力可用`"
       />
-      <UiButton variant="secondary" :busy="loading" @click="refresh"> 重新检查 </UiButton>
+      <UiButton
+        variant="secondary"
+        :busy="loading"
+        :disabled="databases?.busy"
+        @click="refresh(true)"
+        >重新检查</UiButton
+      >
     </section>
 
     <section class="config-progress" aria-label="配置应用状态">
@@ -93,6 +105,8 @@ onMounted(refresh);
         </article>
       </template>
     </section>
+
+    <DatabaseDiagnostics ref="databases" />
 
     <div class="diagnostic-grid">
       <section class="runtime-board">

@@ -20,8 +20,7 @@ defineProps({ impact: { type: Object, required: true } });
         <span>{{ item.keys ? "撤销 " + item.keys + " 个 Key" : "无关联 Key" }}</span>
       </div>
       <UiDescription v-if="impact.removed.some((item) => item.keys)"
-        >恢复移除前的工作空间快照可重新启用关联 Key。手动撤销或过期的 Key
-        将保持失效。</UiDescription
+        >恢复移除前的系统备份可重新启用关联 Key。手动撤销或过期的 Key 将保持失效。</UiDescription
       >
     </div>
     <div v-if="impact.changed.length" class="impact-block">

@@ -315,9 +315,6 @@
   .transfer-versions {
     max-height: 145px;
   }
-  .system-actions article.transfer-action {
-    grid-template-columns: minmax(0, 1fr);
-  }
   .transfer-dialog .dialog-foot {
     padding-inline: 12px;
   }

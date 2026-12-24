@@ -411,8 +411,16 @@ def create_management_app(
             }
         return {
             "service": None,
-            "system_db": {"name": system.name, "address": system_address},
-            "agent_db": {"name": agent_storage.name, "address": agent_address},
+            "system_db": {
+                "engine": system.engine,
+                "name": system.name,
+                "address": system_address,
+            },
+            "agent_db": {
+                "engine": agent_storage.engine,
+                "name": agent_storage.name,
+                "address": agent_address,
+            },
         }
 
     @app.post("/admin/system/database/test", dependencies=admin, tags=["system"])

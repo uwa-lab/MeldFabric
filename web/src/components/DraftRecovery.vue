@@ -17,7 +17,7 @@ const sources = computed(() => [
   { value: "active", label: "当前生效配置" },
   ...snapshots.value.map((item) => ({
     value: String(item.version),
-    label: item.label ? `${item.label} · 快照 ${item.version}` : `快照 ${item.version}`,
+    label: item.label ? `${item.label} · 备份 ${item.version}` : `备份 ${item.version}`,
   })),
 ]);
 
@@ -65,7 +65,7 @@ async function rebuild() {
       <div class="login-heading">
         <h1>恢复配置草稿</h1>
         <UiDescription
-          >最新草稿无法读取。可用生效配置重建草稿，或恢复并应用工作空间快照。</UiDescription
+          >最新草稿无法读取。可用生效配置重建草稿，或恢复并应用系统备份。</UiDescription
         >
       </div>
       <p class="form-error" role="alert">{{ state.configStatus.draft_error.message }}</p>

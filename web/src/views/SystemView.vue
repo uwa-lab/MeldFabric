@@ -5,17 +5,12 @@ import { api, post } from "../api.js";
 import { logout, notify, refreshAfterMutation, state } from "../store.js";
 import { confirmAction } from "../dialogs.js";
 import { validateFields } from "../formValidation.js";
-import WorkspaceSnapshot from "../components/WorkspaceSnapshot.vue";
-import ConfigurationExport from "../components/ConfigurationExport.vue";
+import ConfigurationManagement from "../components/ConfigurationManagement.vue";
 import ModalFrame from "../components/ModalFrame.vue";
-import ConfigurationImport from "../components/ConfigurationImport.vue";
-import SettingRow from "../components/SettingRow.vue";
 import TechnicalId from "../components/TechnicalId.vue";
 import Icon from "../components/Icon.vue";
 import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
-const snapshots = ref([]);
-const snapshotDialog = ref(null);
 const keyOpen = ref(false);
 const keyBusy = ref(false);
 const newAdminKey = ref("");
@@ -28,7 +23,6 @@ const startupSettings = ref(null);
 const startupDraft = ref({});
 const startupBusy = ref(false);
 const startupNeedsReload = ref(false);
-const transfer = ref(null);
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const router = useRouter();
 
@@ -55,13 +49,9 @@ const startupDescription = computed(() => {
   if (!startupSettings.value)
     return startupNeedsReload.value ? "暂时无法读取启动设置，请重试。" : "正在读取启动设置…";
   return startupSettings.value.restart_required
-    ? "启动设置待重启生效；后台关闭后，重启可恢复访问。"
-    : "启动设置重启后生效；后台关闭后，重启可恢复访问。";
+    ? "启动设置已保存，待重启生效。关闭后台仅影响本次运行。"
+    : "启动设置重启后生效。关闭后台仅影响本次运行。";
 });
-async function loadSnapshots() {
-  snapshots.value = (await api("/admin/config/snapshots")).items;
-}
-
 async function saveSystem() {
   if (savingSystem.value || !(await validateFields(systemForm.value))) return;
   savingSystem.value = true;
@@ -131,54 +121,9 @@ async function saveStartupSettings() {
   }
 }
 
-async function createdSnapshot(item) {
-  snapshotDialog.value = null;
-  notify(`已为运行配置 #${item.source_generation} 创建快照 v${item.version}`);
-  await loadSnapshots().catch((error) => notify(error.message, true));
-}
-
-async function restoredSnapshot(result) {
-  snapshotDialog.value = null;
-  if (result.admin_restored) {
-    await router.replace("/");
-    return;
-  }
-  await refreshAfterMutation("工作空间快照已恢复并应用");
+function syncWorkspace(restored) {
   systemDraft.workspace = clone(state.config.workspace);
-  await Promise.all([loadSnapshots(), loadStartupSettings(), loadDatabase()]).catch((error) =>
-    notify(error.message, true),
-  );
-}
-
-async function removeSnapshot(item) {
-  if (
-    !(await confirmAction(`删除工作空间快照 v${item.version}。此操作无法撤销。`, {
-      title: "删除工作空间快照？",
-      confirmText: "删除",
-      danger: true,
-    }))
-  )
-    return;
-  try {
-    await api(`/admin/config/snapshots/${item.version}`, { method: "DELETE" });
-    notify(`快照 v${item.version} 已删除`);
-    await loadSnapshots();
-  } catch (error) {
-    notify(error.message, true);
-  }
-}
-
-async function imported(result) {
-  transfer.value = null;
-  await refreshAfterMutation(result.applied ? "配置已导入并应用" : "配置已导入并保存");
-  if (result.apply_error)
-    notify(
-      `应用更新失败，已保留导入的配置。
-${result.apply_error}`,
-      true,
-    );
-  systemDraft.workspace = clone(state.config.workspace);
-  await loadSnapshots().catch((error) => notify(error.message, true));
+  if (restored) loadStartupSettings();
 }
 
 function openKeyEditor() {
@@ -238,48 +183,7 @@ async function disableManagement() {
   }
 }
 
-const databasePath = "/admin/system/database";
-const databaseTargets = [
-  { key: "system_db", label: "系统库" },
-  { key: "agent_db", label: "Agent 存储库" },
-];
-const databaseSettings = ref(null);
-const databaseBusy = ref("");
-
-async function loadDatabase() {
-  databaseBusy.value = "load";
-  try {
-    databaseSettings.value = await api(databasePath);
-  } catch (error) {
-    notify(error.message, true);
-  } finally {
-    databaseBusy.value = "";
-  }
-}
-
-async function testDatabaseConnection({ key, label }) {
-  if (databaseBusy.value) return;
-  databaseBusy.value = key;
-  try {
-    const result = await post(`${databasePath}/test`, { target: key });
-    notify(
-      result.reachable ? `${label}连接正常` : `${label}连接失败（${result.error}）`,
-      !result.reachable,
-    );
-  } catch (error) {
-    notify(error.message, true);
-  } finally {
-    databaseBusy.value = "";
-  }
-}
-
-onMounted(async () => {
-  try {
-    await Promise.all([loadSnapshots(), loadStartupSettings(), loadDatabase()]);
-  } catch (error) {
-    notify(error.message, true);
-  }
-});
+onMounted(loadStartupSettings);
 </script>
 
 <template>
@@ -289,17 +193,16 @@ onMounted(async () => {
         <PageHeadingCopy
           eyebrow="SYSTEM CONTROL"
           :title="systemDraft.workspace.name"
-          description="管理工作空间、服务启动设置、工作空间快照与配置迁移。"
+          description="保存工作空间后，点击「应用更新」使更改生效。"
         />
-        <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
+        <UiButton @click="openKeyEditor">修改管理员 Key</UiButton>
       </section>
 
       <div class="system-config-grid">
         <form ref="systemForm" class="workspace-card" novalidate @submit.prevent="saveSystem">
-          <header>
-            <div>
-              <h2>工作空间</h2>
-            </div>
+          <header class="subsection-heading">
+            <h2>工作空间</h2>
+            <UiButton type="submit" variant="primary" :busy="savingSystem">保存工作空间</UiButton>
           </header>
           <div class="workspace-fields">
             <TechnicalId label="Workspace ID" :value="systemDraft.workspace.id" />
@@ -308,7 +211,10 @@ onMounted(async () => {
               ><input v-model="systemDraft.workspace.name" class="field" required
             /></label>
             <label
-              >时区<input v-model="systemDraft.workspace.timezone" class="field" required
+              >时区<RequiredMark /><input
+                v-model="systemDraft.workspace.timezone"
+                class="field"
+                required
             /></label>
           </div>
         </form>
@@ -340,8 +246,7 @@ onMounted(async () => {
                   :type="field.type"
                   :min="field.type === 'number' ? 1 : undefined"
                   :max="field.max"
-                  :readonly="lockedFields.has(field.key)"
-                  :disabled="startupBusy"
+                  :disabled="startupBusy || lockedFields.has(field.key)"
                   required
                 />
                 <Icon v-if="lockedFields.has(field.key)" name="lock" />
@@ -373,113 +278,8 @@ onMounted(async () => {
         </form>
       </div>
 
-      <section id="database" class="workspace-card">
-        <header>
-          <div>
-            <h2>数据库</h2>
-            <UiDescription>连接由部署配置指定，修改后重启生效。</UiDescription>
-          </div>
-        </header>
-        <div v-if="databaseSettings" class="workspace-fields">
-          <div class="settings-group">
-            <SettingRow
-              v-if="databaseSettings.service"
-              :title="databaseSettings.service.engine === 'sqlite' ? '状态目录' : '数据库服务'"
-            >
-              <code>{{ databaseSettings.service.address }}</code>
-            </SettingRow>
-            <SettingRow
-              v-for="target in databaseTargets"
-              :key="target.key"
-              :title="target.label"
-              :description="databaseSettings[target.key].address"
-            >
-              <code>{{ databaseSettings[target.key].name }}</code>
-            </SettingRow>
-          </div>
-          <div class="action-strip">
-            <UiButton
-              v-for="target in databaseTargets"
-              :key="target.key"
-              type="button"
-              variant="secondary"
-              :busy="databaseBusy === target.key"
-              :disabled="Boolean(databaseBusy)"
-              @click="testDatabaseConnection(target)"
-              >测试{{ target.label }}连接</UiButton
-            >
-          </div>
-        </div>
-        <UiButton v-else variant="secondary" :busy="databaseBusy === 'load'" @click="loadDatabase"
-          >读取数据库设置</UiButton
-        >
-      </section>
-
-      <section class="snapshot-workbench">
-        <header>
-          <div>
-            <p class="eyebrow">WORKSPACE SNAPSHOTS</p>
-            <h2>工作空间快照</h2>
-            <UiDescription>保存已应用的配置和访问授权，恢复后直接生效。</UiDescription>
-          </div>
-          <UiButton @click="snapshotDialog = {}">创建快照</UiButton>
-        </header>
-        <div v-if="snapshots.length" class="snapshot-timeline">
-          <article v-for="item in snapshots" :key="item.version">
-            <div class="timeline-node">
-              <span>v{{ item.version }}</span>
-            </div>
-            <div class="snapshot-copy">
-              <strong>{{ item.label || "未命名快照" }}</strong>
-              <small :title="item.note"
-                >配置 #{{ item.source_generation }}{{ item.legacy ? " · 旧版" : ""
-                }}{{ item.note ? " · " + item.note : "" }}</small
-              >
-            </div>
-            <time>{{ new Date(item.created_at).toLocaleString() }}</time>
-            <div class="button-row">
-              <UiButton variant="ghost" @click="snapshotDialog = { snapshot: item }">查看</UiButton>
-              <UiButton @click="snapshotDialog = { snapshot: item, restore: true }">恢复</UiButton>
-              <UiButton variant="danger" @click="removeSnapshot(item)">删除</UiButton>
-            </div>
-          </article>
-        </div>
-        <p v-else class="empty-copy">还没有工作空间快照。</p>
-      </section>
-
-      <section class="system-actions">
-        <article class="transfer-action">
-          <div>
-            <h3>配置导入与导出</h3>
-            <UiDescription>通过加密文件在工作空间之间同步配置。</UiDescription>
-          </div>
-          <div class="button-row">
-            <UiButton @click="transfer = 'import'">导入配置</UiButton>
-            <UiButton @click="transfer = 'export'">导出配置</UiButton>
-          </div>
-        </article>
-        <article class="key-action">
-          <div>
-            <h3>管理员 Key</h3>
-          </div>
-          <UiButton variant="danger" @click="openKeyEditor">修改 Key</UiButton>
-        </article>
-      </section>
+      <ConfigurationManagement @changed="syncWorkspace" />
     </div>
-
-    <WorkspaceSnapshot
-      v-if="snapshotDialog"
-      v-bind="snapshotDialog"
-      @dismiss="snapshotDialog = null"
-      @created="createdSnapshot"
-      @restored="restoredSnapshot"
-    />
-    <ConfigurationExport v-if="transfer === 'export'" @dismiss="transfer = null" />
-    <ConfigurationImport
-      v-if="transfer === 'import'"
-      @dismiss="transfer = null"
-      @imported="imported"
-    />
 
     <ModalFrame
       v-if="keyOpen"

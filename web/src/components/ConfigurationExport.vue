@@ -107,7 +107,7 @@ async function runExport() {
         </div>
       </div>
       <UiDescription v-if="tab === 'snapshots'"
-        >仅导出快照中的配置和外部服务凭证。管理员 Key、端点授权和 HTTP
+        >仅导出备份中的配置和外部服务凭证。管理员 Key、端点授权和 HTTP
         启动设置留在本工作空间。</UiDescription
       >
       <label class="transfer-field"

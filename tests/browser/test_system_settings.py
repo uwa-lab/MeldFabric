@@ -11,7 +11,9 @@ from tests.support.workspace import prepare_test_kit
 
 def test_startup_console_locks_fields_and_saves_settings(tmp_path, monkeypatch, admin_page) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
-    startup = ResolvedHTTPStartupSettings.resolve(HTTPStartupSettings(), port=9000)
+    startup = ResolvedHTTPStartupSettings.resolve(
+        HTTPStartupSettings(), host="0.0.0.0", port=9000, management_path="/admin"
+    )
     monkeypatch.setattr(kit, "create_app", lambda: create_management_app(kit, startup=startup))
     with admin_page(kit, viewport={"width": 1440, "height": 900}) as (page, origin):
         page.goto(origin + "/admin/ui/system")
@@ -21,10 +23,18 @@ def test_startup_console_locks_fields_and_saves_settings(tmp_path, monkeypatch, 
         console = page.locator(".runtime-console")
         port = console.get_by_label("PORT", exact=True)
         expect(port).to_have_value("9000")
-        expect(port).to_have_attribute("readonly", "")
+        for label in ("HOST", "PORT", "ADMIN PATH"):
+            field = console.get_by_label(label, exact=True)
+            expect(field).to_be_disabled()
+            field.click(force=True)
+            expect(field).not_to_be_focused()
+        page.get_by_label("时区", exact=True).focus()
+        page.keyboard.press("Tab")
+        expect(console.get_by_label("WORKERS", exact=True)).to_be_focused()
         expect(console.get_by_text("由代码配置", exact=True)).to_have_count(0)
         lock = console.locator(".console-field.locked > svg")
-        expect(lock).to_be_visible()
+        expect(lock).to_have_count(3)
+        expect(lock.first).to_be_visible()
         save = console.get_by_role("button", name="保存配置", exact=True)
         expect(save).to_be_disabled()
 
@@ -121,7 +131,9 @@ def test_transfer_dialog_download_preview_and_publish(tmp_path, admin_page) -> N
         assert not target.runtime_config.endpoints
 
 
-def test_database_settings_and_agent_overrides_keep_urls_write_only(tmp_path, admin_page) -> None:
+def test_database_diagnostics_and_agent_overrides_keep_urls_write_only(
+    tmp_path, admin_page
+) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
     with admin_page(kit, ScriptedStrandsModel(), viewport={"width": 1440, "height": 900}) as (
         page,
@@ -130,11 +142,35 @@ def test_database_settings_and_agent_overrides_keep_urls_write_only(tmp_path, ad
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("layout-admin")
         page.get_by_role("button", name="进入工作台").click()
+        expect(page.get_by_role("heading", name="系统配置管理")).to_be_visible()
+        expect(page.locator("#database")).to_have_count(0)
+        page.goto(origin + "/admin/ui/diagnostics")
         section = page.locator("#database")
         expect(section.get_by_text(kit.repository.database.name, exact=True)).to_be_visible()
         expect(section.get_by_text(kit.agent_database.name, exact=True)).to_be_visible()
         section.get_by_role("button", name="测试Agent 存储库连接").click()
         expect(page.get_by_text("Agent 存储库连接正常", exact=True)).to_be_visible()
+        results = section.get_by_role("status")
+        expect(results.first).to_have_text("未测试")
+        expect(results.last).to_contain_text("连接正常")
+        expect(results.last).to_contain_text("ms")
+        page.route(
+            "**/admin/system/database/test",
+            lambda route: route.fulfill(
+                json={"reachable": False, "error": "Database connection failed (TimeoutError)"}
+            ),
+            times=1,
+        )
+        section.get_by_role("button", name="测试系统库连接").click()
+        expect(results.first).to_contain_text("连接失败")
+        expect(section).to_contain_text("TimeoutError")
+        expect(results.last).to_contain_text("连接正常")
+        expect(page.locator(".diagnostic-hero")).to_contain_text("需要处理")
+        page.get_by_role("button", name="重新检查").click()
+        expect(results.first).to_contain_text("连接正常")
+        expect(results.last).to_contain_text("连接正常")
+        expect(section).not_to_contain_text("TimeoutError")
+        expect(page.locator(".diagnostic-hero")).not_to_contain_text("需要处理")
 
         page.goto(origin + "/admin/ui/agents/agent_coordinator")
         page.get_by_role("button", name="会话与记忆", exact=True).click()
@@ -184,30 +220,30 @@ def test_workspace_snapshot_preview_and_recovery(tmp_path, admin_page) -> None:
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("layout-admin")
         page.get_by_role("button", name="进入工作台").click()
-        panel = page.locator(".snapshot-workbench")
+        panel = page.locator(".configuration-management")
         expect(panel).to_be_visible()
         draft = kit.config.model_copy(
             update={"workspace": kit.config.workspace.model_copy(update={"name": "Draft"})}
         )
         kit.repository.save(draft, expected_generation=kit.config.config_generation)
-        panel.get_by_role("button", name="创建快照").click()
+        panel.get_by_role("button", name="创建备份").click()
         dialog = page.get_by_role("dialog")
-        expect(dialog.get_by_text("创建工作空间快照", exact=True)).to_be_visible()
+        expect(dialog.get_by_role("heading", name="创建备份", exact=True)).to_be_visible()
         expect(dialog.locator(".snapshot-notices")).to_contain_text("尚未应用")
         expect(dialog.locator(".summary-source")).to_contain_text("MeldFabric")
-        dialog.get_by_label("快照名称").fill("上线前")
+        dialog.get_by_label("备份名称").fill("上线前")
         dialog.get_by_label("备注").fill("已核对资源")
-        dialog.get_by_role("button", name="创建快照", exact=True).click()
+        dialog.get_by_role("button", name="创建备份", exact=True).click()
         expect(panel.get_by_text("上线前")).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
         panel.get_by_role("button", name="查看").click()
         expect(dialog.get_by_text("已核对资源")).to_be_visible()
-        dialog.get_by_role("button", name="恢复此快照").click()
-        expect(dialog.get_by_role("switch", name="恢复前为当前运行配置创建快照")).to_be_checked()
+        dialog.get_by_role("button", name="恢复此备份").click()
+        expect(dialog.get_by_role("switch", name="恢复前备份当前运行配置")).to_be_checked()
         notice = dialog.locator(".snapshot-notices")
         expect(notice).to_contain_text(f"未应用的配置 #{draft.config_generation + 1}")
         expect(notice).to_contain_text("将被覆盖")
-        details = dialog.get_by_role("button", name="快照明细")
+        details = dialog.get_by_role("button", name="备份明细")
         expect(details).to_have_attribute("aria-expanded", "false")
         details.click()
         expect(dialog.locator(".transfer-summary")).to_be_visible()
@@ -217,6 +253,11 @@ def test_workspace_snapshot_preview_and_recovery(tmp_path, admin_page) -> None:
         expect(panel.get_by_text("恢复 v1 前的运行配置")).to_be_visible()
         assert kit.runtime_config == kit.config
         assert kit.config.workspace.name == "MeldFabric"
+        original = panel.get_by_role("article").filter(has_text="上线前")
+        original.get_by_role("button", name="删除").click()
+        dialog.get_by_role("button", name="删除", exact=True).click()
+        expect(original).to_have_count(0)
+        expect(panel.get_by_role("article")).to_have_count(1)
 
 
 def test_transfer_picker_locks_dependencies_until_last_reference_is_gone(
@@ -334,7 +375,7 @@ def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_pag
         merge = dialog.get_by_role("button", name="合并导入")
         expect(merge).to_contain_text("本地 #2")
         expect(merge).to_contain_text("新配置 #3")
-        dialog.get_by_role("button", name="快照", exact=True).click()
+        dialog.get_by_role("button", name="备份", exact=True).click()
         expect(merge).to_contain_text("本地 #1")
         dialog.get_by_role("button", name="下一步").click()
         expect(dialog.locator(".import-recap")).to_contain_text("本地 #1")

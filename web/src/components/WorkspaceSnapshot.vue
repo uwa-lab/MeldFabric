@@ -24,14 +24,14 @@ const note = ref("");
 const base = "/admin/config/snapshots";
 const title = computed(() =>
   creating
-    ? "创建工作空间快照"
-    : (restoring.value ? "恢复工作空间快照" : "工作空间快照") + " v" + props.snapshot.version,
+    ? "创建备份"
+    : (restoring.value ? "恢复备份" : "系统备份") + " v" + props.snapshot.version,
 );
 const description = computed(() => {
   if (creating) return "记录已应用的配置、端点授权、管理员凭证和已保存的 HTTP 启动设置。";
   if (restoring.value) return "确认后立即应用。会话和长期记忆保持不变。";
   return [
-    props.snapshot.label || "未命名快照",
+    props.snapshot.label || "未命名备份",
     new Date(props.snapshot.created_at).toLocaleString(),
   ].join(" · ");
 });
@@ -158,12 +158,12 @@ onMounted(readPreview);
     :dismissible="!busy"
     @dismiss="$emit('dismiss')"
   >
-    <UiDescription v-if="loading" role="status">正在读取快照信息…</UiDescription>
+    <UiDescription v-if="loading" role="status">正在读取备份信息…</UiDescription>
     <UiButton v-else-if="!preview" @click="readPreview">重新读取</UiButton>
     <form v-else id="snapshot-form" class="transfer-form" @submit.prevent="submit">
       <div v-if="creating" class="snapshot-fields">
         <label class="transfer-field"
-          >快照名称<input
+          >备份名称<input
             class="field"
             v-model="label"
             maxlength="256"
@@ -184,9 +184,9 @@ onMounted(readPreview);
           ((creating || restoring) && preview.active_generation !== preview.latest_generation)
         "
       >
-        <div v-if="preview.legacy">旧版快照只记录了配置。不会恢复历史 Key 或 HTTP 启动设置。</div>
+        <div v-if="preview.legacy">旧版备份只记录了配置。不会恢复历史 Key 或 HTTP 启动设置。</div>
         <div v-if="preview.registration_issues">
-          当前代码与快照有 {{ preview.registration_issues }} 项差异，失效的注册项不会加载。
+          当前代码与备份有 {{ preview.registration_issues }} 项差异，失效的注册项不会加载。
         </div>
         <div
           v-if="(creating || restoring) && preview.active_generation !== preview.latest_generation"
@@ -203,7 +203,7 @@ onMounted(readPreview);
       </div>
       <Disclosure v-if="restoring" class="snapshot-target">
         <template #title>
-          <strong>快照明细</strong>
+          <strong>备份明细</strong>
           <span>{{ snapshot.label || summary.workspace }}</span>
           <span>配置 #{{ summary.generation }}</span>
         </template>
@@ -227,10 +227,10 @@ onMounted(readPreview);
             >工作空间、资源及端点授权无变化。</UiDescription
           >
           <UiDescription v-if="preview.impact.workspace_changed"
-            >工作空间名称或时区将恢复为快照中的设置。</UiDescription
+            >工作空间名称或时区将恢复为备份中的设置。</UiDescription
           >
           <UiDescription v-if="preview.impact.runtime_changed"
-            >运行时设置将恢复为快照中的值。</UiDescription
+            >运行时设置将恢复为备份中的值。</UiDescription
           >
           <Disclosure v-for="row in changes" :key="row.label + row.detail">
             <template #title
@@ -245,7 +245,7 @@ onMounted(readPreview);
             >HTTP 启动设置将在重启后生效，代码指定的参数仍然优先。</UiDescription
           >
         </section>
-        <ToggleSwitch v-model="before" :disabled="busy" label="恢复前为当前运行配置创建快照" />
+        <ToggleSwitch v-model="before" :disabled="busy" label="恢复前备份当前运行配置" />
         <template v-if="preview.impact.admin_changed">
           <ToggleSwitch v-model="restoreAdmin" :disabled="busy" label="同时恢复管理员 Key" />
           <div v-if="restoreAdmin" class="snapshot-fields">
@@ -254,7 +254,7 @@ onMounted(readPreview);
               <input v-model="currentKey" class="field" type="password" required autocomplete="off"
             /></label>
             <label class="transfer-field"
-              ><span>快照时的管理员 Key<RequiredMark /></span>
+              ><span>备份时的管理员 Key<RequiredMark /></span>
               <input
                 v-model="snapshotKey"
                 class="field"
@@ -264,7 +264,7 @@ onMounted(readPreview);
             /></label>
           </div>
           <UiDescription v-if="restoreAdmin"
-            >恢复后将退出登录，请使用快照时的管理员 Key 重新登录。</UiDescription
+            >恢复后将退出登录，请使用备份时的管理员 Key 重新登录。</UiDescription
           >
         </template>
       </template>
@@ -278,10 +278,10 @@ onMounted(readPreview);
         :variant="restoring ? 'danger' : 'primary'"
         :busy="busy"
         :disabled="!preview || (restoreAdmin && (!currentKey || !snapshotKey))"
-        >{{ creating ? "创建快照" : "确认恢复并应用" }}</UiButton
+        >{{ creating ? "创建备份" : "确认恢复并应用" }}</UiButton
       >
       <UiButton v-else variant="primary" :disabled="!preview" @click="restoring = true"
-        >恢复此快照</UiButton
+        >恢复此备份</UiButton
       >
     </template>
   </ModalFrame>

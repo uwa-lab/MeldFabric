@@ -241,7 +241,7 @@ async function save(apply) {
         >
           未应用的修改可能不再出现在新版本中，仍可从历史版本导出。
         </div>
-        <ToggleSwitch v-model="snapshot" label="导入前为当前运行配置创建快照" :disabled="!!busy" />
+        <ToggleSwitch v-model="snapshot" label="导入前备份当前运行配置" :disabled="!!busy" />
         <ToggleSwitch
           v-if="preview.impact.confirmation"
           v-model="confirmed"

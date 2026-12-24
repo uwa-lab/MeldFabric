@@ -23,7 +23,7 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
         ("/resources/models", ".directory-page"),
         ("/resources/models/new", ".entity-editor-page"),
         ("/extensions/plugins/new", ".entity-editor-page"),
-        ("/system", ".system-actions"),
+        ("/system", ".configuration-management"),
         ("/diagnostics", ".diagnostics-page"),
         ("/playground", ".playground-layout"),
     ]
