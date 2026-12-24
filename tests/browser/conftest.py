@@ -21,7 +21,7 @@ def browser():
 
 
 @pytest.fixture
-def admin_page(browser):
+def admin_page(browser, isolated_registration_catalog):
     @contextmanager
     def open_page(kit, model=None, *, include_orchestrations=True, **page_options):
         # Keep setup and Uvicorn on one loop, separate from Playwright's sync API.

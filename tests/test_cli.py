@@ -26,14 +26,9 @@ ADMIN = {"Authorization": "Bearer cli-test-admin"}
 
 
 @pytest.fixture(autouse=True)
-def isolate_cli_imports(monkeypatch):
-    """CLI invocations normally own a process; isolate their catalog and import state here."""
+def isolate_cli_imports(monkeypatch, isolated_registration_catalog):
+    """Each CLI invocation normally owns its import state."""
     monkeypatch.setattr(sys, "path", sys.path.copy())
-    monkeypatch.setattr(catalog, "_items", {kind: {} for kind in catalog._items})
-    monkeypatch.setattr(catalog, "_ids", {})
-    monkeypatch.setattr(catalog, "_entry_modules", {})
-    monkeypatch.setattr(catalog, "_generation", 0)
-    monkeypatch.setattr(catalog, "_kind_generations", dict.fromkeys(catalog._items, 0))
     yield
     for name in tuple(sys.modules):
         if name == "cli_example" or name.startswith("cli_example."):
