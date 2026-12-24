@@ -16,7 +16,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -33,7 +32,8 @@ class SecretRecord(Base):
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     kind: Mapped[str] = mapped_column(String(64), index=True)
     encrypted_value: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    revoked_by_publication: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # MySQL reflects BOOLEAN DEFAULT FALSE as '0'. The quoted literal also works on PostgreSQL.
+    revoked_by_publication: Mapped[bool] = mapped_column(Boolean, server_default="0")
     key_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     key_prefix: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     agent_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
