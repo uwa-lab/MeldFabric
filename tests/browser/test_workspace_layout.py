@@ -21,7 +21,7 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
         ("/orchestrations/orch_workflow", ".orchestration-editor"),
         ("/endpoints/new", ".entity-editor-page"),
         ("/resources/models", ".directory-page"),
-        ("/resources/databases/db_default", ".entity-editor-page"),
+        ("/resources/models/new", ".entity-editor-page"),
         ("/extensions/plugins/new", ".entity-editor-page"),
         ("/system", ".system-actions"),
         ("/diagnostics", ".diagnostics-page"),

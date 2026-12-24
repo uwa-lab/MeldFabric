@@ -165,7 +165,7 @@ function defaultEntity(type) {
     defaults.plugins = { name: kind, enabled: true, kind };
     if (kind === "context_offloader")
       Object.assign(defaults.plugins, {
-        database_ref: collection("databases")[0]?.id || null,
+        database_ref: state.config.default_database_ref,
         max_result_tokens: 2500,
         preview_tokens: 1000,
         include_retrieval_tool: true,

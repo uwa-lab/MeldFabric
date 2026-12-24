@@ -105,6 +105,15 @@ export function logout() {
   });
 }
 
+export function storageOptions() {
+  return [
+    { value: state.config.default_database_ref, label: "默认业务数据库" },
+    ...collection("databases")
+      .filter((item) => item.enabled)
+      .map((item) => ({ value: item.id, label: item.display_name || item.name })),
+  ];
+}
+
 export function collection(type) {
   if (type === "agents") return state.config?.agents || [];
   if (type === "orchestrations") return state.config?.orchestrations || [];

@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from "vue";
-import { collection, state } from "../store.js";
+import { collection, state, storageOptions } from "../store.js";
 import { generateId } from "../domain/uuidGenerator.js";
 import { orchestrationKinds } from "../domain/metadata.js";
 import SelectControl from "./SelectControl.vue";
@@ -12,7 +12,6 @@ import RequiredValue from "./RequiredValue.vue";
 defineProps({ creating: Boolean });
 const draft = defineModel("draft", { type: Object, required: true });
 const agents = computed(() => collection("agents").filter((item) => item.enabled !== false));
-const databases = computed(() => collection("databases").filter((item) => item.enabled !== false));
 const remotes = computed(() =>
   collection("remote_agents").filter((item) => item.enabled !== false),
 );
@@ -22,12 +21,7 @@ const agentOptions = computed(() =>
     label: item.display_name || item.name,
   })),
 );
-const databaseOptions = computed(() =>
-  databases.value.map((item) => ({
-    value: item.id,
-    label: item.display_name || item.name,
-  })),
-);
+const databaseOptions = computed(storageOptions);
 const graphConditions = computed(() => state.features?.code_registrations?.graph_condition || []);
 const graphConditionOptions = computed(() => [
   { value: null, label: "无条件" },
@@ -121,7 +115,7 @@ function removeMember(agentId) {
 function enableSession(value) {
   draft.value.session_manager = value
     ? {
-        database_ref: databases.value[0]?.id || null,
+        database_ref: state.config.default_database_ref,
         save_latest_on: "invocation",
       }
     : null;

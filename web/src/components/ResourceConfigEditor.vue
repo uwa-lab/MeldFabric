@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { post } from "../api.js";
 import { modelCategories } from "../domain/metadata.js";
-import { collection, notify, state } from "../store.js";
+import { collection, notify, state, storageOptions } from "../store.js";
 import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import SelectControl from "./SelectControl.vue";
@@ -43,7 +43,7 @@ const options = (items) =>
     .filter((item) => item.enabled !== false)
     .map((item) => ({ value: item.id, label: item.display_name || item.name }));
 const providerOptions = computed(() => options(collection("model_providers")));
-const databaseOptions = computed(() => options(collection("databases")));
+const databaseOptions = computed(storageOptions);
 const remoteCredentialRequired = computed(
   () =>
     ["bearer", "api_key", "oauth2"].includes(draft.value.auth?.kind) &&
@@ -246,7 +246,7 @@ function resetVariant(kind) {
   let specific = {};
   if (props.type === "plugins" && kind === "context_offloader")
     specific = {
-      database_ref: collection("databases")[0]?.id || null,
+      database_ref: state.config.default_database_ref,
       max_result_tokens: 2500,
       preview_tokens: 1000,
       include_retrieval_tool: true,
