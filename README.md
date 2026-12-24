@@ -74,7 +74,7 @@ python app.py
 
 默认在终端显示详细日志，同时写入工作区的 `log/meldfabric.log`。终端显示简短 ID，文件保留完整 ID，可按 `request_id` 或 `run_id` 追踪一次请求或推理。使用 `meldfabric serve --no-debug` 或 `AgentKit(debug=False)` 可关闭终端日志，文件仍记录 INFO 及以上级别的日志。
 
-进入后台后，依次完成 **添加模型 → 创建 Agent → 发布端点 → 保存并应用配置**，即可在「端点调试」中开始对话。
+进入后台后，依次完成 **添加提供商 → 注册模型 → 创建 Agent → 发布端点 → 保存并应用更新**，即可在「端点调试」中开始对话。
 
 ## 功能
 
@@ -90,7 +90,7 @@ python app.py
 | 多 Agent 编排 | Agent as Tool、Swarm、Graph、Workflow，支持可视化配置               |
 | 服务发布      | REST、AG-UI 流式接口与单 Agent A2A 发布，支持访问 Key 管理          |
 | 远程协作      | 接入 A2A 远程 Agent，配置鉴权并挂载到本地 Agent 或编排              |
-| 配置管理      | 保存与显式应用、版本快照、快照恢复和系统数据库备份                  |
+| 配置管理      | 保存与显式应用、版本快照、快照恢复和系统数据库导出                  |
 | 运行与调试    | 在线对话测试、历史会话管理、运行诊断和多 Worker 支持                |
 | 数据库        | 内置 SQLite、MySQL、PostgreSQL 支持                                 |
 
