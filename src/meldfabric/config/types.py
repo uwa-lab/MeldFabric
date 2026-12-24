@@ -22,6 +22,7 @@ class ConfigSnapshot:
     id: str
     version: int
     source_generation: int
+    legacy: bool
     label: str | None
     note: str | None
     fingerprint: str

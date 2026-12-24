@@ -94,6 +94,7 @@ class ControlConfigSnapshot(ControlBase):
     workspace_id: Mapped[str] = mapped_column(String(128), index=True)
     version: Mapped[int] = mapped_column(Integer)
     source_generation: Mapped[int] = mapped_column(BigInteger)
+    system_state: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     label: Mapped[str | None] = mapped_column(String(256), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     fingerprint: Mapped[str] = mapped_column(String(64))

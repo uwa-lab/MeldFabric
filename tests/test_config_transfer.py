@@ -155,7 +155,7 @@ def test_encrypted_generation_transfer_with_pinned_secrets_and_local_grants(tmp_
         assert target.config.config_generation == draft
         saved = client.post("/admin/config/import", json=request)
         assert saved.json() == {"saved_generation": draft + 1, "applied": False}
-        assert {s.source_generation for s in target.repository.list_snapshots()} == {active, draft}
+        assert [s.source_generation for s in target.repository.list_snapshots()] == [active]
         assert target.runtime_config.config_generation == active
         assert source.config.workspace.id != target.config.workspace.id
         assert target.repository.verify_admin_key("target-admin")
@@ -206,7 +206,7 @@ def test_encrypted_generation_transfer_with_pinned_secrets_and_local_grants(tmp_
             == "peer-token"
         )
         assert not target.config.resources.plugins
-        assert len(target.repository.list_snapshots()) == 2
+        assert len(target.repository.list_snapshots()) == 1
 
 
 def test_deletion_and_restore_only_change_grants_on_publication(tmp_path):
@@ -267,17 +267,19 @@ def test_deletion_and_restore_only_change_grants_on_publication(tmp_path):
             },
         ).is_success
         assert invoke(client, key).status_code == 401
+        url = f"/admin/config/snapshots/{snapshot.version}"
+        preview = client.get(url).json()
+        assert [item["action"] for item in preview["impact"]["keys"]] == ["enable"]
         assert client.post(
-            f"/admin/config/snapshots/{snapshot.version}/restore",
-            json={
-                **edit(kit),
-                "confirm": True,
-            },
+            url + "/restore",
+            json={**edit(kit), "confirm": True, "confirmation": preview["confirmation"]},
         ).is_success
-        assert client.post("/admin/runtime/apply", json=edit(kit)).is_success
-        assert invoke(client, key).status_code == 401
+        assert invoke(client, key).is_success
         keys = client.get(f"{path}/keys?include_inactive=true").json()["items"]
-        assert len(keys) == 2 and all(k["status"] == "revoked" for k in keys)
+        assert {k["kind"]: k["status"] for k in keys} == {
+            "agent_api": "active",
+            "remote_access": "revoked",
+        }
 
 
 def test_retarget_requires_review_but_keeps_local_keys_and_id(tmp_path):

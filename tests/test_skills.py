@@ -164,13 +164,14 @@ def test_imported_skill_package_is_immutable_and_survives_restore(
         deleted = client.delete(resource_url, params=mutation(client), headers=auth())
         assert deleted.is_success, deleted.text
         assert not restored.config.agents[0].skill_source_refs
+        preview = client.get(f"/admin/config/snapshots/{snapshot.version}", headers=auth()).json()
         rollback = client.post(
             f"/admin/config/snapshots/{snapshot.version}/restore",
             headers=auth(),
-            json={"confirm": True, **mutation(client)},
+            json={"confirm": True, "confirmation": preview["confirmation"], **mutation(client)},
         )
         assert rollback.is_success, rollback.text
-        apply(client)
+        assert restored.runtime_config.config_generation == generation(client)
         [review] = restored.skills.runtime_skills(
             restored.runtime_config, restored.runtime_config.agents[0].skill_source_refs
         )

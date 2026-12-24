@@ -644,7 +644,13 @@ def test_snapshot_can_be_deleted_without_reusing_its_version(tmp_path) -> None:
         created = client.post(
             "/admin/config/snapshots",
             headers=auth(),
-            json={"label": "temporary", "expected_generation": generation(client)},
+            json={
+                "label": "temporary",
+                "expected_generation": generation(client),
+                "confirmation": client.get(
+                    "/admin/config/snapshots/preview", headers=auth()
+                ).json()["confirmation"],
+            },
         )
         assert created.status_code == 200, created.text
         version = created.json()["version"]
@@ -655,7 +661,13 @@ def test_snapshot_can_be_deleted_without_reusing_its_version(tmp_path) -> None:
         next_snapshot = client.post(
             "/admin/config/snapshots",
             headers=auth(),
-            json={"label": "next", "expected_generation": generation(client)},
+            json={
+                "label": "next",
+                "expected_generation": generation(client),
+                "confirmation": client.get(
+                    "/admin/config/snapshots/preview", headers=auth()
+                ).json()["confirmation"],
+            },
         )
         assert next_snapshot.status_code == 200, next_snapshot.text
         assert next_snapshot.json()["version"] == version + 1

@@ -9,7 +9,7 @@ import secrets
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,7 @@ from meldfabric.config.types import (
     GenerationState,
     LoadedWorkspace,
 )
+from meldfabric.config.workspace_snapshots import RestoreOptions, SnapshotContext
 from meldfabric.errors import (
     ConfigurationConflictError,
     ConfigurationError,
@@ -477,9 +478,10 @@ class ConfigRepository:
         secret_writes: Sequence[EncryptedSecretWrite] = (),
         skill_packages: Sequence[bytes] = (),
         snapshot_before: bool = False,
+        refresh_credentials: bool = False,
     ) -> LoadedWorkspace:
         with self._write_connection() as connection, Session(bind=connection) as session:
-            workspace = session.get(ControlWorkspace, candidate.workspace.id)
+            workspace = session.get(ControlWorkspace, candidate.workspace.id, with_for_update=True)
             if workspace is None:
                 raise ControlDatabaseCorruptError("active workspace record is missing")
             if (
@@ -499,68 +501,92 @@ class ConfigRepository:
                     },
                 )
             if snapshot_before:
-                self._create_snapshot(
-                    session, workspace, latest_generation, label="导入前的最新配置"
-                )
-                if workspace.active_generation != latest_generation:
-                    self._create_snapshot(
-                        session, workspace, workspace.active_generation, label="导入前的运行配置"
-                    )
-            expected_next = expected_generation + 1
-            if candidate.config_generation != expected_next:
-                candidate = candidate.model_copy(update={"config_generation": expected_next})
-            packages = {
-                source.package_digest
-                for source in candidate.resources.skill_sources
-                if source.package_digest is not None
-            }
-            missing = packages.copy()
-            if packages:
-                query = select(ControlSkillPackage.digest).filter_by(workspace_id=workspace.id)
-                missing.difference_update(
-                    session.scalars(query.where(ControlSkillPackage.digest.in_(packages)))
-                )
-            for skill_package in skill_packages:
-                digest = hashlib.sha256(skill_package).hexdigest()
-                if digest not in packages:
-                    raise ConfigurationError("The uploaded Skill package has no source reference")
-                if digest in missing:
-                    session.add(
-                        ControlSkillPackage(
-                            workspace_id=workspace.id, digest=digest, archive=skill_package
-                        )
-                    )
-                    missing.remove(digest)
-            if missing:
-                raise ConfigurationError("A Skill source references a missing package")
-            candidate, secret_writes = self._prepare_database_secret_writes(
+                context = self._snapshot_context(session, workspace)
+                self._create_snapshot(session, workspace, context, label="导入前的运行配置")
+            return self._persist_generation(
                 session,
                 workspace,
                 candidate,
-                secret_source_generation or latest_generation,
-                secret_writes,
-            )
-            document = candidate.model_dump(mode="json")
-            fingerprint = _fingerprint(document)
-            self._write_generation(
-                session,
-                candidate,
-                parent_generation=expected_generation,
+                expected_generation=expected_generation,
                 reason=reason,
-                fingerprint=fingerprint,
                 created_by=created_by,
+                secret_source_generation=secret_source_generation,
+                secret_writes=secret_writes,
+                skill_packages=skill_packages,
+                refresh_credentials=refresh_credentials,
             )
-            self._write_secrets(session, secret_writes)
-            self._capture_secret_refs(
-                session,
-                candidate,
-                source_generation=secret_source_generation,
-                restore_current=secret_source_generation is not None,
-                written_ids={write.secret_id for write in secret_writes},
+
+    def _persist_generation(
+        self,
+        session: Session,
+        workspace: ControlWorkspace,
+        candidate: WorkspaceConfig,
+        *,
+        expected_generation: int,
+        reason: str,
+        created_by: str | None = None,
+        secret_source_generation: int | None = None,
+        secret_writes: Sequence[EncryptedSecretWrite] = (),
+        skill_packages: Sequence[bytes] = (),
+        refresh_credentials: bool = False,
+    ) -> LoadedWorkspace:
+        source = secret_source_generation or expected_generation
+        expected_next = expected_generation + 1
+        if candidate.config_generation != expected_next:
+            candidate = candidate.model_copy(update={"config_generation": expected_next})
+        packages = {
+            source.package_digest
+            for source in candidate.resources.skill_sources
+            if source.package_digest is not None
+        }
+        missing = packages.copy()
+        if packages:
+            query = select(ControlSkillPackage.digest).filter_by(workspace_id=workspace.id)
+            missing.difference_update(
+                session.scalars(query.where(ControlSkillPackage.digest.in_(packages)))
             )
-            workspace.config_schema_version = candidate.schema_version
-            session.flush()
-            return self._loaded_workspace(candidate)
+        for skill_package in skill_packages:
+            digest = hashlib.sha256(skill_package).hexdigest()
+            if digest not in packages:
+                raise ConfigurationError("The uploaded Skill package has no source reference")
+            if digest in missing:
+                session.add(
+                    ControlSkillPackage(
+                        workspace_id=workspace.id, digest=digest, archive=skill_package
+                    )
+                )
+                missing.remove(digest)
+        if missing:
+            raise ConfigurationError("A Skill source references a missing package")
+        candidate, secret_writes = self._prepare_database_secret_writes(
+            session,
+            workspace,
+            candidate,
+            source,
+            secret_writes,
+        )
+        document = candidate.model_dump(mode="json")
+        fingerprint = _fingerprint(document)
+        self._write_generation(
+            session,
+            candidate,
+            parent_generation=expected_generation,
+            reason=reason,
+            fingerprint=fingerprint,
+            created_by=created_by,
+        )
+        written = self._write_secrets(session, secret_writes)
+        self._capture_secret_refs(
+            session,
+            candidate,
+            source_generation=source,
+            refresh_credentials=refresh_credentials,
+            restore_current=secret_source_generation is not None,
+            written=written,
+        )
+        workspace.config_schema_version = candidate.schema_version
+        session.flush()
+        return self._loaded_workspace(candidate)
 
     def _prepare_database_secret_writes(
         self,
@@ -635,30 +661,30 @@ class ConfigRepository:
     def _write_secrets(
         session: Session,
         writes: Sequence[EncryptedSecretWrite],
-    ) -> None:
+    ) -> dict[str, int]:
         """Persist encrypted values inside the generation transaction.
 
         The control repository already serializes writes across processes.  Reusing that
         transaction makes version allocation and generation creation one atomic operation.
         """
 
-        seen: set[str] = set()
+        versions: dict[str, int] = {}
         for write in writes:
-            if write.secret_id in seen:
+            if write.secret_id in versions:
                 raise ConfigurationError(
                     "one configuration mutation cannot write the same secret twice",
                     details={"secret_id": write.secret_id},
                 )
-            seen.add(write.secret_id)
             current_version = session.scalar(
                 select(func.max(ControlSecretVersion.version)).where(
                     ControlSecretVersion.secret_id == write.secret_id
                 )
             )
+            versions[write.secret_id] = int(current_version or 0) + 1
             session.add(
                 ControlSecretVersion(
                     secret_id=write.secret_id,
-                    version=int(current_version or 0) + 1,
+                    version=versions[write.secret_id],
                     kind=write.kind,
                     encrypted_value=write.encrypted_value,
                 )
@@ -678,6 +704,8 @@ class ConfigRepository:
                 current.encrypted_value = write.encrypted_value
                 current.key_hash = None
                 current.status = "active"
+
+        return versions
 
     def activate_latest(
         self, *, expected_generation: int, confirmation: str | None = None
@@ -725,6 +753,39 @@ class ConfigRepository:
             credential.rotation_counter += 1
             session.flush()
 
+    @staticmethod
+    def _snapshot_row(session: Session, version: int) -> ControlConfigSnapshot:
+        row = session.scalar(select(ControlConfigSnapshot).filter_by(version=version))
+        if row is None:
+            raise ConfigurationError(f"configuration snapshot version {version} does not exist")
+        return row
+
+    def _snapshot_context(self, session: Session, workspace: ControlWorkspace) -> SnapshotContext:
+        return SnapshotContext(
+            session,
+            self._load_active(session, workspace),
+            self._latest_generation_number(session, workspace.id),
+        )
+
+    def snapshot_source(self, version: int) -> WorkspaceConfig:
+        with Session(self.engine) as session:
+            row = self._snapshot_row(session, version)
+            return self._load_generation(session, row.workspace_id, row.source_generation)
+
+    def snapshot_preview(
+        self, version: int | None = None
+    ) -> tuple[WorkspaceConfig, dict[str, Any]]:
+        with Session(self.engine) as session:
+            workspace = session.scalars(select(ControlWorkspace)).one()
+            context = self._snapshot_context(session, workspace)
+            row = self._snapshot_row(session, version) if version is not None else None
+            target = (
+                self._load_generation(session, workspace.id, row.source_generation)
+                if row
+                else context.active
+            )
+            return target, context.preview(session, target, row)
+
     def create_snapshot(
         self,
         *,
@@ -732,46 +793,40 @@ class ConfigRepository:
         note: str | None = None,
         created_by: str | None = None,
         expected_generation: int | None = None,
+        confirmation: str | None = None,
     ) -> ConfigSnapshot:
         with self._write_connection() as connection, Session(bind=connection) as session:
-            workspace = session.scalar(select(ControlWorkspace))
-            if workspace is None:
-                raise ControlDatabaseCorruptError("workspace record is missing")
-            latest_generation = self._latest_generation_number(session, workspace.id)
-            if expected_generation is not None and latest_generation != expected_generation:
+            workspace = session.scalars(select(ControlWorkspace).with_for_update()).one()
+            context = self._snapshot_context(session, workspace)
+            if expected_generation is not None and context.latest != expected_generation:
                 raise ConfigurationConflictError(
-                    "configuration changed before the snapshot was created",
-                    details={
-                        "expected_generation": expected_generation,
-                        "current_generation": latest_generation,
-                    },
+                    "Configuration changed. Review the snapshot again."
                 )
+            context.check(None, confirmation)
             return self._create_snapshot(
-                session, workspace, latest_generation, label=label, note=note, created_by=created_by
+                session, workspace, context, label=label, note=note, created_by=created_by
             )
 
     def _create_snapshot(
         self,
         session: Session,
         workspace: ControlWorkspace,
-        source_generation: int,
+        context: SnapshotContext,
         *,
         label: str | None,
         note: str | None = None,
         created_by: str | None = None,
     ) -> ConfigSnapshot:
-        generation = session.get(ControlConfigGeneration, (workspace.id, source_generation))
-        if generation is None:
-            raise ControlDatabaseCorruptError("snapshot source generation is missing")
         version = workspace.last_snapshot_version + 1
         record = ControlConfigSnapshot(
             id=f"snap_{uuid.uuid4().hex}",
             workspace_id=workspace.id,
             version=version,
-            source_generation=generation.generation,
+            source_generation=workspace.active_generation,
+            system_state=context.capture(),
             label=label,
             note=note,
-            fingerprint=generation.fingerprint,
+            fingerprint=_fingerprint(context.active.model_dump(mode="json")),
             created_by=created_by,
         )
         session.add(record)
@@ -791,12 +846,7 @@ class ConfigRepository:
 
     def delete_snapshot(self, version: int) -> None:
         with self._write_connection() as connection, Session(bind=connection) as session:
-            snapshot = session.scalar(
-                select(ControlConfigSnapshot).where(ControlConfigSnapshot.version == version)
-            )
-            if snapshot is None:
-                raise ConfigurationError(f"configuration snapshot version {version} does not exist")
-            session.delete(snapshot)
+            session.delete(self._snapshot_row(session, version))
             session.flush()
 
     def restore_snapshot(
@@ -804,34 +854,35 @@ class ConfigRepository:
         version: int,
         *,
         expected_generation: int,
-        created_by: str | None = None,
-        validator: Callable[[WorkspaceConfig], WorkspaceConfig | None] | None = None,
+        confirmation: str | None = None,
+        options: RestoreOptions | None = None,
     ) -> LoadedWorkspace:
-        with Session(self.engine) as session:
-            snapshot = session.scalar(
-                select(ControlConfigSnapshot).where(ControlConfigSnapshot.version == version)
+        """Commit the recovery point, new generation, access grants and publication together."""
+        options = options or RestoreOptions(snapshot_before=False)
+        with self._write_connection() as connection, Session(bind=connection) as session:
+            workspace = session.scalars(select(ControlWorkspace).with_for_update()).one()
+            snapshot = self._snapshot_row(session, version)
+            target = self._load_generation(session, workspace.id, snapshot.source_generation)
+            context = self._snapshot_context(session, workspace)
+            if context.latest != expected_generation:
+                raise ConfigurationConflictError("Configuration changed. Review the restore again.")
+            context.check(version, confirmation)
+            if options.snapshot_before:
+                self._create_snapshot(
+                    session, workspace, context, label=f"恢复 v{version} 前的运行配置"
+                )
+            context.restore(target, snapshot.system_state, options)
+            loaded = self._persist_generation(
+                session,
+                workspace,
+                target,
+                expected_generation=expected_generation,
+                reason=f"restore-snapshot:{version}",
+                secret_source_generation=snapshot.source_generation,
             )
-            if snapshot is None:
-                raise ConfigurationError(f"configuration snapshot version {version} does not exist")
-            generation = session.get(
-                ControlConfigGeneration,
-                (snapshot.workspace_id, snapshot.source_generation),
-            )
-            if generation is None:
-                raise ControlDatabaseCorruptError("snapshot source generation is missing")
-            restored = self._validate(generation.document, source=f"snapshot {version}")
-        restored = restored.model_copy(update={"config_generation": expected_generation + 1})
-        if validator is not None:
-            processed = validator(restored)
-            if processed is not None:
-                restored = processed
-        return self.save(
-            restored,
-            expected_generation=expected_generation,
-            reason=f"restore-snapshot:{version}",
-            created_by=created_by,
-            secret_source_generation=snapshot.source_generation,
-        )
+            workspace.active_generation = loaded.config.config_generation
+            session.flush()
+            return loaded
 
     def _load_active(self, session: Session, workspace: ControlWorkspace) -> WorkspaceConfig:
         return self._load_generation(session, workspace.id, workspace.active_generation)
@@ -930,52 +981,50 @@ class ConfigRepository:
         session: Session,
         config: WorkspaceConfig,
         *,
-        source_generation: int | None = None,
-        restore_current: bool = False,
-        written_ids: set[str] | None = None,
+        source_generation: int,
+        refresh_credentials: bool,
+        restore_current: bool,
+        written: dict[str, int],
     ) -> None:
         secret_ids = {ref for _, _, _, ref in credential_bindings(config)}
         if not secret_ids:
             return
-        new_ids = secret_ids if source_generation is None else secret_ids & (written_ids or set())
-        if new_ids:
-            for secret_id in sorted(new_ids):
-                latest_version = session.scalar(
-                    select(ControlSecretVersion.version)
-                    .where(ControlSecretVersion.secret_id == secret_id)
-                    .order_by(ControlSecretVersion.version.desc())
-                    .limit(1)
-                )
-                if latest_version is not None:
-                    session.add(
-                        ControlGenerationSecretRef(
-                            workspace_id=config.workspace.id,
-                            generation=config.config_generation,
-                            secret_id=secret_id,
-                            secret_version=latest_version,
-                        )
-                    )
-        if source_generation is None:
-            return
-
-        refs = list(
-            session.scalars(
-                select(ControlGenerationSecretRef).where(
-                    ControlGenerationSecretRef.workspace_id == config.workspace.id,
-                    ControlGenerationSecretRef.generation == source_generation,
-                    ControlGenerationSecretRef.secret_id.in_(secret_ids - new_ids),
-                )
-            ).all()
-        )
-        for reference in refs:
-            session.add(
-                ControlGenerationSecretRef(
-                    workspace_id=config.workspace.id,
-                    generation=config.config_generation,
-                    secret_id=reference.secret_id,
-                    secret_version=reference.secret_version,
-                )
+        # An ordinary edit inherits its base revision, even when a newer credential
+        # exists in another revision. Only explicit writes can supersede that pin.
+        pins = dict(
+            session.execute(
+                select(
+                    ControlGenerationSecretRef.secret_id, ControlGenerationSecretRef.secret_version
+                ).filter_by(workspace_id=config.workspace.id, generation=source_generation)
             )
+            .tuples()
+            .all()
+        )
+        for secret_id in sorted(secret_ids):
+            version = written.get(secret_id, pins.get(secret_id))
+            if secret_id not in written and (
+                refresh_credentials or (version is None and not restore_current)
+            ):
+                # For explicit credential-only updates and first bindings, use the
+                # current value, which may itself have been restored from history.
+                version = session.scalar(
+                    select(ControlSecretVersion.version)
+                    .join(
+                        SecretRecord,
+                        (SecretRecord.id == ControlSecretVersion.secret_id)
+                        & (SecretRecord.encrypted_value == ControlSecretVersion.encrypted_value),
+                    )
+                    .where(ControlSecretVersion.secret_id == secret_id)
+                )
+            if version is None:
+                continue
+            reference = ControlGenerationSecretRef(
+                workspace_id=config.workspace.id,
+                generation=config.config_generation,
+                secret_id=secret_id,
+                secret_version=version,
+            )
+            session.add(reference)
             if not restore_current:
                 continue
             secret_version = session.get(
@@ -1007,6 +1056,7 @@ class ConfigRepository:
             id=record.id,
             version=record.version,
             source_generation=record.source_generation,
+            legacy=record.system_state is None,
             label=record.label,
             note=record.note,
             fingerprint=record.fingerprint,

@@ -72,6 +72,7 @@ from meldfabric.management.schemas import (
     ConfigApplyRequest,
     ConfigPatchRequest,
     CreateEndpointKeyRequest,
+    DraftRecoveryRequest,
     EntityMutationRequest,
     HTTPStartupPatchRequest,
     InvokeRequest,
@@ -85,8 +86,6 @@ from meldfabric.management.schemas import (
     RemoteDiscoveryRequest,
     RuntimeSuspendRequest,
     SecretRequest,
-    SnapshotCreateRequest,
-    SnapshotRestoreRequest,
     SystemDatabaseTestRequest,
     ToolOverrideRequest,
 )
@@ -510,7 +509,7 @@ def create_management_app(
         return await configuration_status()
 
     @app.post("/admin/config/rebuild-draft", dependencies=admin, tags=["configuration"])
-    async def rebuild_draft(payload: SnapshotRestoreRequest):
+    async def rebuild_draft(payload: DraftRecoveryRequest):
         if not payload.confirm:
             raise ConfigurationError("draft recovery requires explicit confirmation")
         restored = await agent_kit.arebuild_draft(
@@ -1926,44 +1925,6 @@ def create_management_app(
             refresh=True,
         )
         return descriptor.model_dump(mode="json")
-
-    @app.get("/admin/config/snapshots", dependencies=admin, tags=["configuration"])
-    async def snapshots():
-        return {
-            "items": [
-                jsonable(item)
-                for item in await asyncio.to_thread(agent_kit.repository.list_snapshots)
-            ]
-        }
-
-    @app.post("/admin/config/snapshots", dependencies=draft_admin, tags=["configuration"])
-    async def create_snapshot(payload: SnapshotCreateRequest):
-        return jsonable(
-            await agent_kit.acreate_config_snapshot(
-                label=payload.label,
-                note=payload.note,
-                expected_generation=payload.expected_generation,
-            )
-        )
-
-    @app.post(
-        "/admin/config/snapshots/{version}/restore", dependencies=admin, tags=["configuration"]
-    )
-    async def restore_snapshot(version: int, payload: SnapshotRestoreRequest):
-        if not payload.confirm:
-            raise ConfigurationError("snapshot restore requires explicit confirmation")
-        loaded = await agent_kit.arestore_config_snapshot(
-            version,
-            expected_generation=payload.expected_generation,
-            expected_catalog_digest=payload.expected_catalog_digest,
-        )
-        return loaded.config.model_dump(mode="json")
-
-    @app.delete("/admin/config/snapshots/{version}", dependencies=admin, tags=["configuration"])
-    async def delete_snapshot(version: int):
-        await asyncio.to_thread(agent_kit.repository.delete_snapshot, version)
-        log_event("Snapshot", f"Deleted snapshot v{version}")
-        return {"deleted_version": version}
 
     @app.put("/admin/security/admin-key", dependencies=admin, tags=["security"])
     async def update_admin_key(

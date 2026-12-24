@@ -128,7 +128,7 @@ onMounted(() => loadVersions());
           <div class="target-switch">
             <button
               type="button"
-              v-for="(name, key) in { generations: '配置版本', snapshots: '配置快照' }"
+              v-for="(name, key) in { generations: '配置版本', snapshots: '工作空间快照' }"
               :key="key"
               :class="{ active: tab === key }"
               :aria-pressed="tab === key"
@@ -167,7 +167,7 @@ onMounted(() => loadVersions());
               >加载更早版本</UiButton
             >
             <UiDescription v-if="!versions.length">{{
-              loading ? "正在读取…" : "暂无配置快照"
+              loading ? "正在读取…" : "暂无工作空间快照"
             }}</UiDescription>
           </div>
         </div>
@@ -184,6 +184,10 @@ onMounted(() => loadVersions());
           </div>
         </ConfigurationSummary>
       </div>
+      <UiDescription v-if="tab === 'snapshots'"
+        >仅导出快照中的配置和外部服务凭证。管理员 Key、端点授权和 HTTP
+        启动设置留在本工作空间。</UiDescription
+      >
       <label class="transfer-field"
         ><span>管理员 Key<RequiredMark /></span>
         <input

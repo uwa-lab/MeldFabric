@@ -586,15 +586,15 @@ def test_default_and_override_use_expected_database_and_keep_pinned_generations(
         assert apply(client).status_code == 200
         assert kit.runtime_config.agents[0].session_manager.database_ref == default_ref
 
+        preview = client.get(f"/admin/config/snapshots/{snapshot.version}", headers=auth()).json()
         restored = client.post(
             f"/admin/config/snapshots/{snapshot.version}/restore",
             headers=auth(),
-            json={**edit_fields(client), "confirm": True},
+            json={**edit_fields(client), "confirm": True, "confirmation": preview["confirmation"]},
         )
         assert restored.status_code == 200, restored.text
         assert "new-sessions.db" not in restored.text
-        assert restored.json()["schema_version"] == "9"
-        assert apply(client).status_code == 200
+        assert restored.json()["applied_generation"] == kit.runtime_config.config_generation
         restored_ref = kit.runtime_config.agents[0].session_manager.database_ref
         assert restored_ref == agent.session_manager.database_ref
         restored_storage = kit.persistence.current.strands_storages[restored_ref]

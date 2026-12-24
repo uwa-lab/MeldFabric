@@ -101,7 +101,10 @@ async function save(apply) {
         </template>
       </ConfigurationSummary>
       <EndpointImpact :impact="preview.impact" />
-      <ToggleSwitch v-model="snapshot" label="导入前创建配置快照" :disabled="!!busy" />
+      <div v-if="preview.has_draft" class="snapshot-notices">
+        导入将覆盖未应用的修改，运行配置快照不包含这些修改。如需保留，请先导出。
+      </div>
+      <ToggleSwitch v-model="snapshot" label="导入前为当前运行配置创建快照" :disabled="!!busy" />
       <ToggleSwitch
         v-if="preview.impact.confirmation"
         v-model="confirmed"

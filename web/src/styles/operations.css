@@ -392,17 +392,12 @@
 }
 .snapshot-workbench > header {
   display: grid;
-  grid-template-columns: minmax(220px, 0.7fr) minmax(420px, 1.3fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 26px;
 }
 .snapshot-workbench h2 {
   margin-top: 3px;
-}
-.snapshot-composer {
-  display: grid;
-  grid-template-columns: minmax(130px, 0.7fr) minmax(180px, 1fr) auto;
-  gap: 8px;
 }
 .snapshot-timeline {
   max-height: 330px;
@@ -1216,9 +1211,6 @@
   .system-config-grid {
     grid-template-columns: 1fr;
   }
-  .snapshot-workbench > header {
-    grid-template-columns: 1fr;
-  }
   .lifecycle-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1247,9 +1239,14 @@
   .system-actions {
     grid-template-columns: 1fr;
   }
-  .snapshot-composer,
+  .snapshot-workbench > header,
   .snapshot-timeline article {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 8px;
+  }
+  .snapshot-copy {
+    max-width: 100%;
   }
   .snapshot-timeline article {
     padding: 10px 0;

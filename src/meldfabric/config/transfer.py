@@ -8,7 +8,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -18,12 +18,14 @@ from meldfabric._version import __version__
 from meldfabric.config.documents import credential_bindings
 from meldfabric.config.models import WorkspaceConfig
 from meldfabric.config.publication import target_names
-from meldfabric.config.repository import ConfigRepository
 from meldfabric.config.schema import ControlGenerationSecretRef, ControlSecretVersion
 from meldfabric.config.sql_types import utc_now
 from meldfabric.config.types import EncryptedSecretWrite
 from meldfabric.errors import ConfigurationError
 from meldfabric.security.crypto import SecretCipher, SecretDecryptionError
+
+if TYPE_CHECKING:
+    from meldfabric.config.repository import ConfigRepository
 
 _PACKAGE_CONTEXT = "MeldFabric configuration package"
 _FORMAT_VERSION = 1
@@ -159,6 +161,15 @@ def import_package(
         raise ConfigurationError("Invalid or incomplete configuration package") from None
 
 
+def resource_groups(config: WorkspaceConfig) -> dict[str, list[Any]]:
+    return {
+        "agents": config.agents,
+        "orchestrations": config.orchestrations,
+        "endpoints": config.endpoints,
+        **{key: getattr(config.resources, key) for key in type(config.resources).model_fields},
+    }
+
+
 def configuration_summary(config: WorkspaceConfig) -> dict[str, Any]:
     """Allow-list labels only. Do not expose prompts, paths, URLs or arbitrary parameters."""
     targets = target_names(config)
@@ -173,18 +184,12 @@ def configuration_summary(config: WorkspaceConfig) -> dict[str, Any]:
             detail = item.engine.value
         return {"name": item.display_name or item.name, "enabled": item.enabled, "detail": detail}
 
-    groups = {
-        "agents": config.agents,
-        "orchestrations": config.orchestrations,
-        "endpoints": config.endpoints,
-        **{key: getattr(config.resources, key) for key in type(config.resources).model_fields},
-    }
     return {
         "workspace": config.workspace.name,
         "generation": config.config_generation,
         "groups": {
             group: [describe(group, item) for item in items]
-            for group, items in groups.items()
+            for group, items in resource_groups(config).items()
             if items
         },
     }

@@ -147,15 +147,24 @@ class PlaygroundResumeRequest(BaseModel):
 
 
 class SnapshotCreateRequest(BaseModel):
+    confirmation: CatalogDigest
     label: str | None = Field(default=None, max_length=256)
     note: str | None = Field(default=None, max_length=4000)
     expected_generation: int | None = None
 
 
-class SnapshotRestoreRequest(BaseModel):
+class DraftRecoveryRequest(BaseModel):
     confirm: bool = False
     expected_generation: int = Field(ge=1)
     expected_catalog_digest: CatalogDigest
+
+
+class SnapshotRestoreRequest(DraftRecoveryRequest):
+    confirmation: CatalogDigest
+    snapshot_before: bool = True
+    restore_admin: bool = False
+    current_admin_key: SecretStr | None = None
+    snapshot_admin_key: SecretStr | None = None
 
 
 class AdminKeyUpdateRequest(BaseModel):

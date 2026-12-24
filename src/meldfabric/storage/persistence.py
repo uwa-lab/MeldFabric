@@ -143,57 +143,71 @@ class PersistenceManager:
         async with self._lock:
             revision = config.config_generation
             existing = self._revisions.get(revision)
-            bundle = existing or PersistenceRevision(revision=revision)
-            try:
-                if existing is None:
-                    uses = self._uses(config)
-                    if required and config.default_database_ref in required:
-                        uses.setdefault(config.default_database_ref, set()).add("system/database")
-                    names = {db.id: resource_name(db) for db in config.resources.databases}
-                    for reference, paths in uses.items():
-                        name = names.get(reference, reference)
-                        try:
-                            await self._open_strands_storage(bundle, config, reference)
-                            log_event(
-                                "Storage",
-                                f'Agent storage ready "{name}"',
-                                database_id=reference,
-                                config=revision,
-                            )
-                        except Exception as exc:
-                            log_event(
-                                "Storage",
-                                f'Agent storage unavailable "{name}"',
-                                database_id=reference,
-                                level=logging.WARNING,
-                                error=type(exc).__name__,
-                            )
-                            bundle.issues.append(
-                                {
-                                    "code": "STRANDS_STORAGE_UNAVAILABLE",
-                                    "message": f"Storage setup failed ({type(exc).__name__})",
-                                    "database_ref": reference,
-                                    "usages": sorted(paths),
-                                }
-                            )
-                failures = [
-                    issue
-                    for issue in bundle.issues
-                    if required and issue["database_ref"] in required
-                ]
-                if failures:
-                    raise ConfigurationError(
-                        "storage database could not be prepared",
-                        details={"issues": failures},
-                    )
-            except BaseException:
-                if existing is None:
-                    await bundle.stack.aclose()
-                raise
-            self._revisions[revision] = bundle
+            if existing is None:
+                bundle = await self.prepare_revision(config, revision, required=required)
+            else:
+                self._check_required(existing, required)
+                bundle = existing
+            self.install_prepared(bundle)
             if make_current:
                 self._current_revision = revision
             return bundle
+
+    async def prepare_revision(
+        self, config: WorkspaceConfig, revision: int, *, required: set[str] | None
+    ) -> PersistenceRevision:
+        """Build an unpublished bundle using the source configuration's pinned credentials."""
+        bundle = PersistenceRevision(revision=revision)
+        try:
+            uses = self._uses(config)
+            if required and config.default_database_ref in required:
+                uses.setdefault(config.default_database_ref, set()).add("system/database")
+            names = {db.id: resource_name(db) for db in config.resources.databases}
+            for reference, paths in uses.items():
+                name = names.get(reference, reference)
+                try:
+                    await self._open_strands_storage(bundle, config, reference)
+                    log_event(
+                        "Storage",
+                        f'Agent storage ready "{name}"',
+                        database_id=reference,
+                        config=revision,
+                    )
+                except Exception as exc:
+                    log_event(
+                        "Storage",
+                        f'Agent storage unavailable "{name}"',
+                        database_id=reference,
+                        level=logging.WARNING,
+                        error=type(exc).__name__,
+                    )
+                    bundle.issues.append(
+                        {
+                            "code": "STRANDS_STORAGE_UNAVAILABLE",
+                            "message": f"Storage setup failed ({type(exc).__name__})",
+                            "database_ref": reference,
+                            "usages": sorted(paths),
+                        }
+                    )
+            self._check_required(bundle, required)
+            return bundle
+        except BaseException:
+            await bundle.stack.aclose()
+            raise
+
+    @staticmethod
+    def _check_required(bundle: PersistenceRevision, required: set[str] | None) -> None:
+        failures = [
+            issue for issue in bundle.issues if required and issue["database_ref"] in required
+        ]
+        if failures:
+            raise ConfigurationError(
+                "storage database could not be prepared",
+                details={"issues": failures},
+            )
+
+    def install_prepared(self, bundle: PersistenceRevision) -> None:
+        self._revisions[bundle.revision] = bundle
 
     def for_revision(self, revision: int) -> PersistenceRevision:
         try:

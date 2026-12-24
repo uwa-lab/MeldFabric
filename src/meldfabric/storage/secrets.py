@@ -175,7 +175,7 @@ class SecretRepository:
         key_hash = await asyncio.to_thread(hash_inbound_key, value)
         async with self.database.session() as session, session.begin():
             # Serialize grants with publication. SQLite serializes writers on flush.
-            if expected_generation is not None and self.database.engine.dialect.name != "sqlite":
+            if self.database.engine.dialect.name != "sqlite":
                 await session.scalar(select(ControlWorkspace.id).with_for_update())
             session.add(
                 SecretRecord(
@@ -340,7 +340,11 @@ class SecretRepository:
         if status != "revoked":
             change = change.where(SecretRecord.status != "revoked")
         async with self.database.session() as session, session.begin():
-            result = await session.execute(change.values(status=status))
+            if self.database.engine.dialect.name != "sqlite":
+                await session.scalar(select(ControlWorkspace.id).with_for_update())
+            result = await session.execute(
+                change.values(status=status, revoked_by_publication=False)
+            )
             if not affected_rows(result):
                 return False
         await self._invalidate_key_cache(key_id)

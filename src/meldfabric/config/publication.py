@@ -101,5 +101,5 @@ def publish_endpoint_changes(
                 SecretRecord.key_hash.is_not(None),
                 SecretRecord.status != "revoked",
             )
-            .values(status="revoked")
+            .values(status="revoked", revoked_by_publication=True)
         )

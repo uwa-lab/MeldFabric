@@ -232,7 +232,77 @@
 .transfer-dialog .dialog-foot {
   flex-wrap: wrap;
 }
+.snapshot-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.snapshot-note,
+.snapshot-impact {
+  overflow-wrap: anywhere;
+}
+.snapshot-notices {
+  display: grid;
+  gap: 4px;
+  padding: 10px 14px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--font-13);
+  border-radius: var(--radius-md);
+}
+.snapshot-target > .disclosure-trigger {
+  width: 100%;
+  color: var(--ink);
+  background: var(--soft);
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  white-space: nowrap;
+}
+.snapshot-target > .disclosure-trigger:hover {
+  background: var(--hover);
+}
+.snapshot-target > .disclosure-trigger > span {
+  font-size: var(--font-12);
+  color: var(--muted);
+}
+.snapshot-target > .disclosure-trigger > span:first-of-type {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.snapshot-target .transfer-summary {
+  margin-top: 6px;
+}
+.snapshot-impact {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.snapshot-impact .disclosure-trigger {
+  width: 100%;
+  min-height: 32px;
+  padding-inline: 6px;
+  border-radius: var(--radius-md);
+  font-size: var(--font-13);
+  color: var(--ink);
+}
+.snapshot-impact .disclosure-trigger:hover {
+  background: var(--soft);
+}
+.snapshot-impact .disclosure-trigger > span:last-child {
+  margin-left: auto;
+  color: var(--muted);
+}
+.snapshot-impact .summary-items {
+  max-height: 130px;
+  overflow: auto;
+  font-size: var(--font-12);
+}
 @media (max-width: 620px) {
+  .snapshot-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .transfer-selector {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;

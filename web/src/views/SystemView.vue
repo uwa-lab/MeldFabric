@@ -5,6 +5,7 @@ import { api, post } from "../api.js";
 import { logout, notify, refreshAfterMutation, state } from "../store.js";
 import { confirmAction } from "../dialogs.js";
 import { validateFields } from "../formValidation.js";
+import WorkspaceSnapshot from "../components/WorkspaceSnapshot.vue";
 import ConfigurationExport from "../components/ConfigurationExport.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import ConfigurationImport from "../components/ConfigurationImport.vue";
@@ -14,8 +15,7 @@ import Icon from "../components/Icon.vue";
 import PageHeadingCopy from "../components/PageHeadingCopy.vue";
 
 const snapshots = ref([]);
-const label = ref("");
-const note = ref("");
+const snapshotDialog = ref(null);
 const keyOpen = ref(false);
 const keyBusy = ref(false);
 const newAdminKey = ref("");
@@ -131,46 +131,29 @@ async function saveStartupSettings() {
   }
 }
 
-async function createSnapshot() {
-  try {
-    await post("/admin/config/snapshots", {
-      label: label.value || null,
-      note: note.value || null,
-      expected_generation: state.config.config_generation,
-    });
-    label.value = "";
-    note.value = "";
-    notify("配置快照已创建");
-    await loadSnapshots();
-  } catch (error) {
-    notify(error.message, true);
-  }
+async function createdSnapshot(item) {
+  snapshotDialog.value = null;
+  notify(`已为运行配置 #${item.source_generation} 创建快照 v${item.version}`);
+  await loadSnapshots().catch((error) => notify(error.message, true));
 }
 
-async function restore(item) {
-  if (
-    !(await confirmAction(
-      `恢复快照 v${item.version} 后会创建一条新的配置修订记录，管理员 Key 不受影响。`,
-      { title: "恢复配置快照？", confirmText: "恢复", danger: true },
-    ))
-  )
+async function restoredSnapshot(result) {
+  snapshotDialog.value = null;
+  if (result.admin_restored) {
+    await router.replace("/");
     return;
-  try {
-    await post(`/admin/config/snapshots/${item.version}/restore`, {
-      confirm: true,
-      expected_generation: state.config.config_generation,
-      expected_catalog_digest: state.features.code_catalog_digest,
-    });
-    location.reload();
-  } catch (error) {
-    notify(error.message, true);
   }
+  await refreshAfterMutation("工作空间快照已恢复并应用");
+  systemDraft.workspace = clone(state.config.workspace);
+  await Promise.all([loadSnapshots(), loadStartupSettings(), loadDatabase()]).catch((error) =>
+    notify(error.message, true),
+  );
 }
 
 async function removeSnapshot(item) {
   if (
-    !(await confirmAction(`删除配置快照 v${item.version}。此操作无法撤销。`, {
-      title: "删除配置快照？",
+    !(await confirmAction(`删除工作空间快照 v${item.version}。此操作无法撤销。`, {
+      title: "删除工作空间快照？",
       confirmText: "删除",
       danger: true,
     }))
@@ -306,7 +289,7 @@ onMounted(async () => {
         <PageHeadingCopy
           eyebrow="SYSTEM CONTROL"
           :title="systemDraft.workspace.name"
-          description="管理工作空间、服务启动设置、配置快照与配置迁移。"
+          description="管理工作空间、服务启动设置、工作空间快照与配置迁移。"
         />
         <UiButton variant="primary" :busy="savingSystem" @click="saveSystem">保存工作空间</UiButton>
       </section>
@@ -435,15 +418,11 @@ onMounted(async () => {
       <section class="snapshot-workbench">
         <header>
           <div>
-            <p class="eyebrow">CONFIG HISTORY</p>
-            <h2>配置快照</h2>
-            <UiDescription>创建快照时分配版本号，保存配置时版本号不变。</UiDescription>
+            <p class="eyebrow">WORKSPACE SNAPSHOTS</p>
+            <h2>工作空间快照</h2>
+            <UiDescription>保存已应用的配置和访问授权，恢复后直接生效。</UiDescription>
           </div>
-          <div class="snapshot-composer">
-            <input v-model="label" class="field" placeholder="快照名称" />
-            <input v-model="note" class="field" placeholder="备注（可选）" />
-            <UiButton variant="secondary" @click="createSnapshot">创建快照</UiButton>
-          </div>
+          <UiButton @click="snapshotDialog = {}">创建快照</UiButton>
         </header>
         <div v-if="snapshots.length" class="snapshot-timeline">
           <article v-for="item in snapshots" :key="item.version">
@@ -452,16 +431,20 @@ onMounted(async () => {
             </div>
             <div class="snapshot-copy">
               <strong>{{ item.label || "未命名快照" }}</strong>
-              <small>{{ item.note || "没有备注" }}</small>
+              <small :title="item.note"
+                >配置 #{{ item.source_generation }}{{ item.legacy ? " · 旧版" : ""
+                }}{{ item.note ? " · " + item.note : "" }}</small
+              >
             </div>
             <time>{{ new Date(item.created_at).toLocaleString() }}</time>
             <div class="button-row">
-              <UiButton variant="secondary" @click="restore(item)">恢复</UiButton
-              ><UiButton variant="danger" @click="removeSnapshot(item)">删除</UiButton>
+              <UiButton variant="ghost" @click="snapshotDialog = { snapshot: item }">查看</UiButton>
+              <UiButton @click="snapshotDialog = { snapshot: item, restore: true }">恢复</UiButton>
+              <UiButton variant="danger" @click="removeSnapshot(item)">删除</UiButton>
             </div>
           </article>
         </div>
-        <p v-else class="empty-copy">还没有配置快照。</p>
+        <p v-else class="empty-copy">还没有工作空间快照。</p>
       </section>
 
       <section class="system-actions">
@@ -484,6 +467,13 @@ onMounted(async () => {
       </section>
     </div>
 
+    <WorkspaceSnapshot
+      v-if="snapshotDialog"
+      v-bind="snapshotDialog"
+      @dismiss="snapshotDialog = null"
+      @created="createdSnapshot"
+      @restored="restoredSnapshot"
+    />
     <ConfigurationExport v-if="transfer === 'export'" @dismiss="transfer = null" />
     <ConfigurationImport
       v-if="transfer === 'import'"

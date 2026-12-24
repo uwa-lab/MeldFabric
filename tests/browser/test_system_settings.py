@@ -143,3 +143,47 @@ def test_database_settings_and_agent_overrides_keep_urls_write_only(tmp_path, ad
         url_box = memory_url.bounding_box()
         assert memory_box and namespace_box and url_box
         assert memory_box["y"] < namespace_box["y"] < url_box["y"]
+
+
+def test_workspace_snapshot_preview_and_recovery(tmp_path, admin_page) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
+    with admin_page(kit, ScriptedStrandsModel(), viewport={"width": 1440, "height": 900}) as (
+        page,
+        origin,
+    ):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("layout-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        panel = page.locator(".snapshot-workbench")
+        expect(panel).to_be_visible()
+        draft = kit.config.model_copy(
+            update={"workspace": kit.config.workspace.model_copy(update={"name": "Draft"})}
+        )
+        kit.repository.save(draft, expected_generation=kit.config.config_generation)
+        panel.get_by_role("button", name="创建快照").click()
+        dialog = page.get_by_role("dialog")
+        expect(dialog.get_by_text("创建工作空间快照", exact=True)).to_be_visible()
+        expect(dialog.locator(".snapshot-notices")).to_contain_text("尚未应用")
+        expect(dialog.locator(".summary-source")).to_contain_text("MeldFabric")
+        dialog.get_by_label("快照名称").fill("上线前")
+        dialog.get_by_label("备注").fill("已核对资源")
+        dialog.get_by_role("button", name="创建快照", exact=True).click()
+        expect(panel.get_by_text("上线前")).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        panel.get_by_role("button", name="查看").click()
+        expect(dialog.get_by_text("已核对资源")).to_be_visible()
+        dialog.get_by_role("button", name="恢复此快照").click()
+        expect(dialog.get_by_role("switch", name="恢复前为当前运行配置创建快照")).to_be_checked()
+        notice = dialog.locator(".snapshot-notices")
+        expect(notice).to_contain_text(f"未应用的配置 #{draft.config_generation + 1}")
+        expect(notice).to_contain_text("将被覆盖")
+        details = dialog.get_by_role("button", name="快照明细")
+        expect(details).to_have_attribute("aria-expanded", "false")
+        details.click()
+        expect(dialog.locator(".transfer-summary")).to_be_visible()
+        details.click()
+        assert dialog.locator(".dialog-body").evaluate("e=>e.scrollWidth<=e.clientWidth")
+        dialog.get_by_role("button", name="确认恢复并应用").click()
+        expect(panel.get_by_text("恢复 v1 前的运行配置")).to_be_visible()
+        assert kit.runtime_config == kit.config
+        assert kit.config.workspace.name == "MeldFabric"

@@ -27,6 +27,7 @@ from meldfabric.config.repository import DEFAULT_ADMIN_KEY_ENV
 from meldfabric.config.structured import validate_workspace_structured_data
 from meldfabric.config.transfer import ImportedConfig
 from meldfabric.config.types import EncryptedSecretWrite
+from meldfabric.config.workspace_snapshots import RestoreOptions
 from meldfabric.domain.loading import load_instance
 from meldfabric.errors import (
     AgentKitError,
@@ -633,11 +634,13 @@ class AgentKit:
         label: str | None = None,
         note: str | None = None,
         expected_generation: int | None = None,
+        confirmation: str | None = None,
     ):
         snapshot = await asyncio.to_thread(
             self.repository.create_snapshot,
             label=label,
             note=note,
+            confirmation=confirmation,
             expected_generation=expected_generation,
         )
 
@@ -651,27 +654,48 @@ class AgentKit:
         version: int,
         *,
         expected_generation: int,
-        expected_catalog_digest: str | None = None,
+        expected_catalog_digest: str,
+        confirmation: str,
+        options: RestoreOptions,
     ) -> LoadedWorkspace:
         async with self._async_patch_lock:
             self._assert_catalog_digest(expected_catalog_digest)
             await self._assert_cluster_catalog_consistency()
-            loaded = await asyncio.to_thread(
-                self.repository.restore_snapshot,
-                version,
-                expected_generation=expected_generation,
-                validator=self._reconcile_candidate,
+            source = await asyncio.to_thread(self.repository.snapshot_source, version)
+            effective = self._reconcile_candidate(source)
+            self.capabilities.validate_workspace(effective, allow_unavailable=True)
+            self._validate_structured_config(effective)
+            # A revision number is only allocated at commit. Never put an uncommitted
+            # bundle in the revision cache: another worker could win the same number.
+            await self.storage.require_secrets(self.runtime_config)
+            bundle = await self.persistence.prepare_revision(
+                effective,
+                expected_generation + 1,
+                required=self.persistence.changed_references(self.runtime_config, effective),
             )
-            effective, _report = self._reconcile_loaded(loaded)
-            self.capabilities.validate_workspace(effective.config, allow_unavailable=True)
+            try:
+                loaded = await asyncio.to_thread(
+                    self.repository.restore_snapshot,
+                    version,
+                    expected_generation=expected_generation,
+                    confirmation=confirmation,
+                    options=options,
+                )
+            except BaseException:
+                await bundle.stack.aclose()
+                raise
+            self.persistence.install_prepared(bundle)
             self._publish_latest(loaded)
+            await self.storage.initialize_revision(self.config, make_current=False)
+            await self._activate_runtime(self._loaded)
+            self._active_reconciliation = self._latest_reconciliation
             log_event(
                 "Snapshot",
-                f"Restored snapshot v{version}",
-                saved=loaded.config.config_generation,
+                f"Restored and published snapshot v{version}",
+                source=source.config_generation,
                 active=self.runtime_config.config_generation,
             )
-            return effective
+            return self._loaded
 
     async def atouch_config(self, *, reason: str) -> LoadedWorkspace:
         """Create a generation after a configuration-bound secret-only change."""
@@ -687,6 +711,7 @@ class AgentKit:
                 candidate,
                 expected_generation=current.config_generation,
                 reason=reason,
+                refresh_credentials=True,
             )
             self._publish_latest(loaded)
             logger.info(
