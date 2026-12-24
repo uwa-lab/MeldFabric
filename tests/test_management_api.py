@@ -615,7 +615,20 @@ def test_configuration_write_rejects_mixed_ready_code_catalogs(tmp_path) -> None
             },
         )
         assert response.status_code == 409
-        assert response.json()["error"]["code"] == "CODE_CATALOG_CONFLICT"
+        error = response.json()["error"]
+        assert error["code"] == "CODE_CATALOG_CONFLICT"
+        assert "foreign-pod (PID 999)" in error["message"]
+        assert "share a system database" in error["message"]
+        assert "different tool or extension definitions" in error["message"]
+        assert "separate system databases" in error["message"]
+        assert error["details"]["instances"] == [
+            {
+                "id": "foreign-code-instance",
+                "hostname": "foreign-pod",
+                "process_id": 999,
+                "catalog_digest": "0" * 64,
+            }
+        ]
 
 
 def test_admin_key_can_be_user_defined_and_old_key_expires_immediately(tmp_path) -> None:

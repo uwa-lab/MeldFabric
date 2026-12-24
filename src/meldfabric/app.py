@@ -757,7 +757,8 @@ class AgentKit:
         current = self.catalog_digest
         if expected != current:
             raise CodeCatalogConflictError(
-                "code registration catalog changed before this operation completed",
+                "Tool or extension definitions differ from those loaded on this page. "
+                "Refresh the page and try again.",
                 details={
                     "expected_catalog_digest": expected,
                     "current_catalog_digest": current,
@@ -781,23 +782,31 @@ class AgentKit:
             )
 
     async def _assert_cluster_catalog_consistency(self) -> None:
-        """Reject shared configuration writes while ready Pods run different code."""
+        """Block shared configuration changes when ready instances disagree on registrations."""
 
         repository = self.storage.system
         if repository is None:
             return
         status = await repository.runtime_coordination_status()
         ready = [item for item in status["instances"] if item["status"] == "ready"]
-        inconsistent = [item for item in ready if item.get("catalog_digest") != self.catalog_digest]
+        current = self.catalog_digest
+        inconsistent = [item for item in ready if item.get("catalog_digest") != current]
         if inconsistent:
+            first = inconsistent[0]
+            peer = f"{first['hostname']} (PID {first['process_id']})"
+            if len(inconsistent) > 1:
+                peer += f" (+{len(inconsistent) - 1} more)"
             raise CodeCatalogConflictError(
-                "ready runtime instances do not share the same code registration catalog",
+                f"Configuration changes blocked. This service and {peer} share a system "
+                "database but have different tool or extension definitions.\n"
+                "Load matching definitions or use separate system databases.",
                 details={
-                    "current_catalog_digest": self.catalog_digest,
+                    "current_catalog_digest": current,
                     "instances": [
                         {
                             "id": item["id"],
                             "hostname": item["hostname"],
+                            "process_id": item["process_id"],
                             "catalog_digest": item.get("catalog_digest"),
                         }
                         for item in inconsistent
