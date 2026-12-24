@@ -4,12 +4,13 @@ import { orchestrationKinds } from "../domain/metadata.js";
 import { groupNames } from "../domain/transfer.js";
 import Disclosure from "./Disclosure.vue";
 
-const props = defineProps({ status: { type: Object, required: true }, disabled: Boolean });
+const props = defineProps({ status: Object, disabled: Boolean, loading: Boolean });
+const inactive = computed(() => !props.status || props.loading || props.disabled);
 const roots = defineModel({ type: Array, required: true });
 const search = ref("");
 const query = computed(() => search.value.trim().toLowerCase());
 const visible = computed(() =>
-  Object.entries(props.status.groups)
+  Object.entries(props.status?.groups || {})
     .map(([key, items]) => {
       const results = items.filter((item) =>
         [item.name, groupNames[key], item.detail, item.id].some((text) =>
@@ -43,20 +44,21 @@ function reason(item) {
 }
 </script>
 <template>
-  <section class="transfer-summary transfer-picker">
+  <section class="transfer-summary transfer-picker" :aria-busy="loading">
     <div class="picker-toolbar">
       <input
         class="field"
         v-model="search"
         type="search"
+        :disabled="disabled || !status"
         placeholder="搜索配置项"
         aria-label="搜索配置项"
         @keydown.enter.prevent
       />
-      <UiButton variant="ghost" :disabled="disabled" @click="roots = status.all">全选</UiButton>
-      <UiButton variant="ghost" :disabled="disabled" @click="roots = []">清空</UiButton>
+      <UiButton variant="ghost" :disabled="inactive" @click="roots = status.all">全选</UiButton>
+      <UiButton variant="ghost" :disabled="inactive" @click="roots = []">清空</UiButton>
     </div>
-    <div class="summary-groups">
+    <div v-if="status" class="summary-groups" :inert="loading">
       <UiDescription v-if="!visible.length">没有匹配的配置</UiDescription>
       <div class="picker-group" v-for="group in visible" :key="group.key">
         <input
@@ -64,7 +66,7 @@ function reason(item) {
           :checked="group.count === group.items.length"
           :indeterminate="group.count > 0 && group.count < group.items.length"
           :aria-label="'选择全部' + groupNames[group.key]"
-          :disabled="disabled || group.items.every(isRequired)"
+          :disabled="inactive || group.items.every(isRequired)"
           @change="toggle(group.items, $event.target.checked)"
         />
         <Disclosure :key="!!query" :open="!!query || visible.length === 1">
@@ -89,7 +91,7 @@ function reason(item) {
             <input
               type="checkbox"
               :checked="status.selected.has(item.id)"
-              :disabled="disabled || isRequired(item)"
+              :disabled="inactive || isRequired(item)"
               :aria-label="item.name"
               @change="toggle([item], $event.target.checked)"
             />
@@ -103,7 +105,8 @@ function reason(item) {
         </Disclosure>
       </div>
     </div>
-    <footer class="summary-footer">
+    <div v-else class="summary-placeholder" role="status"><slot name="placeholder" /></div>
+    <footer v-if="status" class="summary-footer">
       <span class="picker-note" :title="status.usesDefault ? '默认业务库跟随目标环境' : undefined"
         >已选 {{ status.selected.size }} 项，{{ status.reasons.size }} 项必选</span
       >

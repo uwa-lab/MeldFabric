@@ -681,7 +681,6 @@ onBeforeUnmount(() => {
       :title="editingModel ? '编辑模型' : editor.type === 'models' ? '添加模型' : '编辑提供商'"
       :description="displayName(editingModel ? editor.draft : provider)"
       :dismissible="!state.saving"
-      :show-close="!state.saving"
       @dismiss="editor = null"
     >
       <template #default="{ dismiss }">
@@ -725,10 +724,10 @@ onBeforeUnmount(() => {
 
     <ModalFrame
       v-if="discoveryOpen"
+      class="model-discovery-dialog"
       title="探测模型"
       :description="displayName(provider)"
       :dismissible="!state.saving"
-      :show-close="!state.saving"
       @dismiss="closeDiscovery"
     >
       <div class="directory-section-title">

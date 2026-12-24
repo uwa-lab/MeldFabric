@@ -409,7 +409,8 @@
   grid-template-columns: minmax(280px, 0.78fr) minmax(440px, 1.22fr);
   gap: 18px;
 }
-.workspace-card {
+.workspace-card,
+.runtime-console {
   padding: 22px;
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -440,11 +441,13 @@
   gap: 16px;
   margin-top: 26px;
 }
-.workspace-fields label {
+.workspace-fields label,
+.console-grid label {
   color: var(--muted);
   font-size: var(--font-12);
 }
-.workspace-fields .field {
+.workspace-fields .field,
+.console-field .field {
   color: var(--ink);
   font-size: var(--font-13);
   font-weight: 400;
@@ -452,88 +455,80 @@
 .runtime-console {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--ink);
-  color: var(--white);
+  gap: 16px;
+  container-type: inline-size;
 }
 .runtime-console > header {
-  height: 42px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--ink-chip);
+  min-height: 32px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
-.runtime-console > header > div {
-  display: flex;
-  gap: 5px;
-}
-.console-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-circle);
-  background: var(--ink-control-muted);
-}
-.runtime-console header small,
-.runtime-console footer .ui-description {
-  color: var(--ink-muted);
+.runtime-console .pending {
+  color: var(--warning);
 }
 .console-grid {
   flex: 1;
   display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(118px, 1fr);
   align-content: center;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px 18px;
-  padding: 20px;
+  gap: 14px 18px;
 }
 .console-grid label {
   min-width: 0;
-  display: grid;
-  align-content: start;
-  gap: 5px;
 }
 .console-label {
-  color: var(--ink-muted);
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+.console-label small {
+  color: var(--faint);
   font-size: var(--font-10);
-  letter-spacing: 0.07em;
+  letter-spacing: 0.04em;
 }
 .console-field {
-  min-width: 0;
   position: relative;
   display: flex;
   align-items: center;
 }
-.console-field.locked .console-input {
+.console-field.locked .field {
   padding-right: 34px;
 }
 .console-field > .icon {
   position: absolute;
   right: 10px;
-  color: var(--ink-control-muted);
+  color: var(--muted);
   pointer-events: none;
 }
-.console-input {
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--ink-chip);
-  border-radius: var(--radius-sm);
-  background: var(--ink-control-bg);
-  color: var(--white);
-}
-.console-input:disabled {
-  color: var(--ink-control-muted);
+.console-field .field:disabled {
+  border-color: var(--line);
+  background: var(--soft);
+  color: var(--muted);
   cursor: not-allowed;
   opacity: 1;
 }
 .runtime-console > footer {
-  margin: 0 20px;
-  padding: 15px 0;
-  border-top: 1px solid var(--ink-chip);
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
 .console-actions {
   flex-shrink: 0;
+}
+@container (max-width: 450px) {
+  .runtime-console > footer.subsection-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .console-actions {
+    justify-content: flex-end;
+  }
+}
+@container (max-width: 300px) {
+  .console-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Backups and configuration transfer */
@@ -560,18 +555,9 @@
 .configuration-actions > button:active {
   background: var(--selected);
 }
-.configuration-actions .icon:first-child {
+.configuration-actions .icon {
   width: 22px;
   height: 22px;
-}
-.configuration-actions .icon:last-child {
-  margin-left: auto;
-  color: var(--muted);
-}
-@container (min-width: 671px) and (max-width: 800px) {
-  .configuration-actions .icon:last-child {
-    display: none;
-  }
 }
 .configuration-actions button > span,
 .backup-name {
@@ -1404,17 +1390,8 @@
     flex-direction: column;
     align-items: stretch;
   }
-  .capability-matrix,
-  .console-grid {
+  .capability-matrix {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .runtime-console > footer.subsection-heading {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-  .console-actions {
-    justify-content: flex-end;
   }
   .docs-layout {
     grid-template-columns: 1fr;

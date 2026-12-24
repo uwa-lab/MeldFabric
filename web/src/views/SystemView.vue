@@ -31,10 +31,10 @@ const systemDraft = reactive({
 });
 const startupPath = "/admin/system/startup-settings";
 const startupFields = [
-  { key: "host", label: "HOST", type: "text" },
-  { key: "port", label: "PORT", type: "number", max: 65535 },
-  { key: "workers", label: "WORKERS", type: "number" },
-  { key: "management_path", label: "ADMIN PATH", type: "text" },
+  { key: "host", name: "监听地址", label: "HOST", type: "text" },
+  { key: "port", name: "端口", label: "PORT", type: "number", max: 65535 },
+  { key: "management_path", name: "后台路径", label: "ADMIN PATH", type: "text" },
+  { key: "workers", name: "进程数", label: "WORKERS", type: "number" },
 ];
 const lockedFields = computed(() => new Set(startupSettings.value?.locked_fields));
 const startupPatch = computed(() =>
@@ -46,11 +46,9 @@ const startupPatch = computed(() =>
   ),
 );
 const startupDescription = computed(() => {
-  if (!startupSettings.value)
-    return startupNeedsReload.value ? "暂时无法读取启动设置，请重试。" : "正在读取启动设置…";
-  return startupSettings.value.restart_required
-    ? "启动设置已保存，待重启生效。关闭后台仅影响本次运行。"
-    : "启动设置重启后生效。关闭后台仅影响本次运行。";
+  if (startupNeedsReload.value) return "请重新读取启动设置";
+  if (!startupSettings.value) return "正在读取启动设置…";
+  return startupSettings.value.restart_required ? "已保存，待重启生效" : "更改在重启后生效";
 });
 async function saveSystem() {
   if (savingSystem.value || !(await validateFields(systemForm.value))) return;
@@ -225,20 +223,23 @@ onMounted(loadStartupSettings);
           novalidate
           @submit.prevent="saveStartupSettings"
         >
-          <header>
-            <div>
-              <span class="console-dot" /><span class="console-dot" /><span class="console-dot" />
-            </div>
-            <small>HTTP 启动设置</small>
+          <header class="subsection-heading">
+            <h2>HTTP 启动设置</h2>
+            <UiDescription
+              role="status"
+              :class="{ pending: startupSettings?.restart_required || startupNeedsReload }"
+              >{{ startupDescription }}</UiDescription
+            >
           </header>
-          <div v-if="startupSettings" class="console-grid">
+          <div class="console-grid">
             <label v-for="field in startupFields" :key="field.key">
-              <span class="console-label">{{ field.label }}</span>
+              <span class="console-label"
+                >{{ field.name }} <small>{{ field.label }}</small></span
+              >
               <span class="console-field" :class="{ locked: lockedFields.has(field.key) }">
                 <input
                   v-model="startupDraft[field.key]"
-                  class="console-input"
-                  :aria-label="field.label"
+                  class="field"
                   :aria-description="
                     lockedFields.has(field.key) ? '由启动代码指定，无法在后台修改' : undefined
                   "
@@ -246,7 +247,12 @@ onMounted(loadStartupSettings);
                   :type="field.type"
                   :min="field.type === 'number' ? 1 : undefined"
                   :max="field.max"
-                  :disabled="startupBusy || lockedFields.has(field.key)"
+                  :disabled="
+                    !startupSettings ||
+                    startupBusy ||
+                    startupNeedsReload ||
+                    lockedFields.has(field.key)
+                  "
                   required
                 />
                 <Icon v-if="lockedFields.has(field.key)" name="lock" />
@@ -256,7 +262,7 @@ onMounted(loadStartupSettings);
           <footer class="subsection-heading">
             <div class="heading-copy">
               <strong>管理后台</strong>
-              <UiDescription role="status">{{ startupDescription }}</UiDescription>
+              <UiDescription>关闭后，业务接口仍可使用。重启即可重新开放后台。</UiDescription>
             </div>
             <div class="button-row console-actions">
               <UiButton v-if="startupNeedsReload" :busy="startupBusy" @click="loadStartupSettings">
@@ -265,6 +271,7 @@ onMounted(loadStartupSettings);
               <UiButton
                 v-else
                 type="submit"
+                variant="primary"
                 :busy="startupBusy"
                 :disabled="!startupSettings || !Object.keys(startupPatch).length"
               >

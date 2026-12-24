@@ -20,11 +20,11 @@ const actions = computed(() => [
   {
     id: "backup",
     icon: "backup",
-    title: "创建备份",
+    title: "配置备份",
     detail: `运行配置 #${state.configStatus.active_generation} 与授权`,
   },
-  { id: "import", icon: "upload", title: "导入配置", detail: "合并或覆盖本地配置" },
-  { id: "export", icon: "download", title: "导出配置", detail: "选取配置，下载加密文件" },
+  { id: "export", icon: "download", title: "配置导出", detail: "选取配置，下载加密文件" },
+  { id: "import", icon: "upload", title: "配置导入", detail: "合并或覆盖本地配置" },
 ]);
 
 async function loadBackups() {
@@ -94,7 +94,6 @@ onMounted(loadBackups);
           <strong>{{ action.title }}</strong>
           <small>{{ action.detail }}</small>
         </span>
-        <Icon name="arrowRight" />
       </button>
     </div>
     <section class="backup-history" :aria-busy="loading" aria-label="备份记录">

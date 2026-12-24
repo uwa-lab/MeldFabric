@@ -6,7 +6,7 @@ const props = defineProps({ initial: Number, disabled: Boolean });
 const emit = defineEmits(["select"]);
 function choose(item) {
   selected.value[tab.value] = item;
-  emit("select", item?.source_generation ?? item?.generation, tab.value);
+  emit("select", item?.source_generation ?? item?.generation);
 }
 const tab = ref("generations");
 const history = ref(null);
@@ -45,6 +45,7 @@ async function loadVersions(more = false) {
       switchTab("generations");
     }
   } catch (error) {
+    if (!more) emit("select", null);
     notify(error.message, true);
   } finally {
     loading.value = false;
@@ -68,8 +69,8 @@ onMounted(() => loadVersions());
         {{ name }}
       </button>
     </div>
-    <UiButton v-if="!loading && !history" @click="loadVersions()">重新读取</UiButton>
     <div class="transfer-versions">
+      <UiButton v-if="!loading && !history" @click="loadVersions()">重新读取</UiButton>
       <button
         v-for="item in versions"
         type="button"
@@ -103,7 +104,7 @@ onMounted(() => loadVersions());
         @click="loadVersions(true)"
         >加载更早版本</UiButton
       >
-      <UiDescription v-if="!versions.length">{{
+      <UiDescription v-if="!versions.length && (loading || history)">{{
         loading ? "正在读取…" : "暂无备份"
       }}</UiDescription>
     </div>

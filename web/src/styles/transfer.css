@@ -9,6 +9,9 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
+.transfer-field > .field {
+  margin-top: 0;
+}
 .transfer-field input[type="file"] {
   padding: 14px;
   border-radius: var(--radius-md);
@@ -50,7 +53,7 @@
   align-content: start;
   gap: 2px;
   grid-template-columns: minmax(0, 1fr);
-  max-height: min(32vh, 300px);
+  max-height: min(calc(45dvh - 42px), 378px);
   overflow: auto;
 }
 .transfer-versions > button[aria-pressed] {
@@ -102,10 +105,6 @@
   border-radius: var(--radius-lg);
   padding: 0 10px 8px;
 }
-.transfer-selector .transfer-summary {
-  height: min(calc(32vh + 42px), 342px);
-  max-height: none;
-}
 .transfer-summary .transfer-title {
   min-height: 42px;
   padding-inline: 6px;
@@ -115,6 +114,12 @@
 .summary-placeholder {
   display: grid;
   place-items: center;
+  flex: 1;
+}
+.backup-details {
+  height: min(34dvh, 310px);
+}
+.backup-details .summary-groups {
   flex: 1;
 }
 .summary-groups {
@@ -309,12 +314,6 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
-  .transfer-selector .transfer-summary {
-    height: min(31vh, 250px);
-  }
-  .transfer-versions {
-    max-height: 145px;
-  }
   .transfer-dialog .dialog-foot {
     padding-inline: 12px;
   }
@@ -324,7 +323,7 @@
 }
 
 /* Shared selection and resolution steps */
-.transfer-dialog .dialog-surface:has(.transfer-picker, .conflict-selector) {
+.transfer-wide .dialog-surface {
   width: min(860px, calc(100vw - 28px));
   max-height: min(90dvh, 800px);
 }
@@ -498,19 +497,17 @@
   .import-base .target-switch {
     justify-self: end;
   }
-  .import-base .transfer-versions {
+  .version-source .transfer-versions {
+    height: 58px;
     grid-column: 1 / -1;
     display: flex;
     gap: 6px;
     scroll-snap-type: x proximity;
   }
-  .import-base .transfer-versions > button {
+  .version-source .transfer-versions > button {
     flex: 0 0 min(156px, 62%);
     min-width: 0;
     scroll-snap-align: start;
-  }
-  .import-builder .transfer-selector .transfer-picker {
-    height: clamp(224px, 35dvh, 355px);
   }
   .import-recap {
     flex-direction: column;
@@ -519,16 +516,17 @@
     padding: 10px;
   }
 }
-.transfer-summary.transfer-picker,
-.transfer-selector .transfer-picker {
+.transfer-picker {
   container-type: inline-size;
   padding: 10px 12px;
   gap: 8px;
-  height: min(45vh, 420px);
+  height: min(45dvh, 420px);
   max-height: none;
 }
-.transfer-dialog .transfer-versions {
-  max-height: min(calc(45vh - 42px), 378px);
+.transfer-picker[aria-busy="true"] .summary-groups,
+.transfer-picker[aria-busy="true"] .summary-footer {
+  opacity: 0.45;
+  transition: opacity var(--motion-fast) var(--ease-standard) var(--motion-fast);
 }
 .picker-toolbar,
 .picker-item,
@@ -643,6 +641,8 @@
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   overflow-wrap: anywhere;
+  height: min(45dvh, 420px);
+  overflow-y: auto;
 }
 .conflict-compare {
   display: grid;
@@ -674,13 +674,11 @@
   margin-top: 14px;
 }
 @media (max-width: 620px) {
-  .transfer-dialog .transfer-versions {
+  .conflict-selector .transfer-versions {
     max-height: 115px;
   }
-  .transfer-selector .transfer-picker {
-    height: min(39vh, 355px);
-  }
-  .transfer-summary.transfer-picker {
+  .transfer-picker {
+    height: clamp(224px, 35dvh, 355px);
     padding: 8px;
   }
   .picker-toolbar .ui-button,
@@ -731,8 +729,11 @@
   font-size: var(--font-13);
   margin-bottom: 8px;
 }
+.review-filters + .review-list {
+  height: min(34dvh, 310px);
+}
 .review-list {
-  max-height: min(34vh, 310px);
+  max-height: min(34dvh, 310px);
   overflow: auto;
   border-radius: var(--radius-md);
 }

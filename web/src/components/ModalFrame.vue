@@ -30,7 +30,7 @@ const props = defineProps({
       <UiButton
         v-if="showClose"
         variant="ghost"
-        :disabled="closing"
+        :disabled="closing || !dismissible"
         :aria-label="`关闭${title}`"
         @click="dismiss(false)"
       >

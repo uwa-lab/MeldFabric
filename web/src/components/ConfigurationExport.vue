@@ -9,34 +9,42 @@ import ConfigurationPicker from "./ConfigurationPicker.vue";
 import TechnicalId from "./TechnicalId.vue";
 
 defineEmits(["dismiss"]);
-const tab = ref("generations");
 const generation = ref(null);
 const roots = ref([]);
 const summary = ref(null);
-const status = computed(() => configurationSelection(summary.value, roots.value));
-const previewFailed = ref(false);
+const status = computed(() => summary.value && configurationSelection(summary.value, roots.value));
+const preview = ref("loading");
 const adminKey = ref("");
 const exporting = ref(false);
 const result = ref(null);
+const canExport = computed(
+  () => preview.value === "ready" && roots.value.length > 0 && !!adminKey.value,
+);
 let selection = 0;
 
-async function choose(revision, sourceTab) {
+async function choose(revision) {
+  if (revision && revision === generation.value && preview.value !== "error") return;
   const current = ++selection;
   generation.value = revision;
-  tab.value = sourceTab;
-  roots.value = [];
-  summary.value = null;
-  previewFailed.value = false;
-  if (!revision) return;
+  if (!revision) {
+    preview.value = "empty";
+    summary.value = null;
+    roots.value = [];
+    return;
+  }
+  preview.value = "loading";
   try {
     const data = await api(`/admin/config/generations/${revision}/summary`);
     if (selection === current) {
       summary.value = data;
       roots.value = allRoots(data);
+      preview.value = "ready";
     }
   } catch (error) {
     if (selection === current) {
-      previewFailed.value = true;
+      preview.value = "error";
+      summary.value = null;
+      roots.value = [];
       notify(error.message, true);
     }
   }
@@ -53,7 +61,7 @@ function download() {
 }
 
 async function runExport() {
-  if (exporting.value || !summary.value || !adminKey.value) return;
+  if (exporting.value || !canExport.value) return;
   exporting.value = true;
   try {
     result.value = await post("/admin/config/export", {
@@ -73,14 +81,14 @@ async function runExport() {
 <template>
   <ModalFrame
     class="transfer-dialog"
+    :class="{ 'transfer-wide': !result }"
     :title="result ? '保存解密密钥' : '导出配置'"
     :description="
       result
         ? '密钥仅在本次导出时显示，请与配置文件分开保管。'
-        : '配置包包含外部服务凭证，不含本系统签发的访问 Key。'
+        : '配置包包含外部服务凭证，不含管理员 Key、端点授权和 HTTP 启动设置。'
     "
     :dismissible="!exporting"
-    :show-close="!exporting"
     @dismiss="$emit('dismiss')"
   >
     <div v-if="result" class="transfer-form">
@@ -94,22 +102,19 @@ async function runExport() {
       <div class="transfer-selector">
         <ConfigurationVersions :disabled="exporting" @select="choose" />
         <ConfigurationPicker
-          v-if="summary"
           v-model="roots"
           :status="status"
+          :loading="preview === 'loading'"
           :disabled="exporting"
-        />
-        <div v-else class="summary-placeholder" role="status">
-          <UiButton v-if="previewFailed" @click="choose(generation, tab)">重新读取</UiButton>
-          <UiDescription v-else>{{
-            generation ? "正在读取配置…" : "暂无可预览的配置"
-          }}</UiDescription>
-        </div>
+        >
+          <template #placeholder>
+            <UiButton v-if="preview === 'error'" @click="choose(generation)">重新读取</UiButton>
+            <UiDescription v-else>{{
+              preview === "loading" ? "正在读取配置…" : "暂无可预览的配置"
+            }}</UiDescription>
+          </template>
+        </ConfigurationPicker>
       </div>
-      <UiDescription v-if="tab === 'snapshots'"
-        >仅导出备份中的配置和外部服务凭证。管理员 Key、端点授权和 HTTP
-        启动设置留在本工作空间。</UiDescription
-      >
       <label class="transfer-field"
         ><span>管理员 Key<RequiredMark /></span>
         <input
@@ -131,7 +136,7 @@ async function runExport() {
           type="submit"
           form="config-export"
           :busy="exporting"
-          :disabled="!summary || !roots.length || !adminKey"
+          :disabled="!canExport"
           >导出并下载</UiButton
         >
       </template>

@@ -123,10 +123,10 @@ async function save(apply) {
 <template>
   <ModalFrame
     class="transfer-dialog"
+    :class="{ 'transfer-wide': step !== 'file' }"
     title="导入配置"
     :description="subtitles[step]"
     :dismissible="!busy"
-    :show-close="!busy"
     @dismiss="$emit('dismiss')"
   >
     <form

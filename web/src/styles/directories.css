@@ -365,6 +365,15 @@ a.entity-open + .toggle-switch {
 .directory-section-title {
   margin-bottom: 12px;
 }
+.model-discovery-dialog .dialog-body {
+  height: min(56dvh, 520px);
+  display: flex;
+  flex-direction: column;
+}
+.model-discovery-dialog .entity-list {
+  flex: 1;
+  overflow-y: auto;
+}
 .template-gallery > header {
   margin-bottom: 13px;
 }

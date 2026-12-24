@@ -21,16 +21,16 @@ def test_startup_console_locks_fields_and_saves_settings(tmp_path, monkeypatch, 
         page.get_by_role("button", name="进入工作台").click()
 
         console = page.locator(".runtime-console")
-        port = console.get_by_label("PORT", exact=True)
+        port = console.get_by_label("端口 PORT", exact=True)
         expect(port).to_have_value("9000")
-        for label in ("HOST", "PORT", "ADMIN PATH"):
+        for label in ("监听地址 HOST", "端口 PORT", "后台路径 ADMIN PATH"):
             field = console.get_by_label(label, exact=True)
             expect(field).to_be_disabled()
             field.click(force=True)
             expect(field).not_to_be_focused()
         page.get_by_label("时区", exact=True).focus()
         page.keyboard.press("Tab")
-        expect(console.get_by_label("WORKERS", exact=True)).to_be_focused()
+        expect(console.get_by_label("进程数 WORKERS", exact=True)).to_be_focused()
         expect(console.get_by_text("由代码配置", exact=True)).to_have_count(0)
         lock = console.locator(".console-field.locked > svg")
         expect(lock).to_have_count(3)
@@ -38,7 +38,7 @@ def test_startup_console_locks_fields_and_saves_settings(tmp_path, monkeypatch, 
         save = console.get_by_role("button", name="保存配置", exact=True)
         expect(save).to_be_disabled()
 
-        console.get_by_label("WORKERS", exact=True).fill("2")
+        console.get_by_label("进程数 WORKERS", exact=True).fill("2")
         expect(save).to_be_enabled()
 
         with page.expect_response(
@@ -70,13 +70,59 @@ def assert_import_footer_layout(dialog) -> None:
     }""")
 
 
+def test_export_switches_versions_without_replacing_the_picker(tmp_path, admin_page) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
+    with admin_page(kit, ScriptedStrandsModel(), reduced_motion="reduce") as (page, origin):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("layout-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        expect(page.locator(".configuration-actions strong")).to_have_text(
+            ["配置备份", "配置导出", "配置导入"]
+        )
+        page.get_by_role("button", name="配置导出").click()
+        dialog = page.get_by_role("dialog", name="导出配置")
+        picker = dialog.locator(".transfer-picker")
+        versions = dialog.locator(".transfer-versions button")
+        submit = dialog.get_by_role("button", name="导出并下载")
+        search = dialog.get_by_label("搜索配置项")
+        search.fill("coordinator")
+        dialog.get_by_label("管理员 Key").fill("layout-admin")
+        expect(submit).to_be_enabled()
+        panel = picker.element_handle()
+        assert panel is not None
+        surface = dialog.locator(".dialog-surface")
+        bounds = surface.bounding_box(), picker.bounding_box()
+        pending = []
+        page.route("**/admin/config/generations/1/summary", lambda route: pending.append(route))
+        versions.last.click()
+        expect(picker).to_have_attribute("aria-busy", "true")
+        expect(submit).to_be_disabled()
+        assert (surface.bounding_box(), picker.bounding_box()) == bounds
+        pending.pop().fulfill(status=503, json={"error": {"message": "Preview unavailable"}})
+        retry = picker.get_by_role("button", name="重新读取")
+        expect(retry).to_be_visible()
+        expect(submit).to_be_disabled()
+        assert (surface.bounding_box(), picker.bounding_box()) == bounds
+        retry.click()
+        expect(picker).to_have_attribute("aria-busy", "true")
+        versions.first.click()
+        expect(submit).to_be_enabled()
+        # The older response must not replace the more recently selected configuration.
+        with page.expect_request_finished(lambda req: req.url.endswith("/generations/1/summary")):
+            pending.pop().continue_()
+        expect(search).to_have_value("coordinator")
+        expect(picker.get_by_role("checkbox", name="coordinator", exact=True)).to_be_visible()
+        assert panel.evaluate("el => el.isConnected")
+        assert (surface.bounding_box(), picker.bounding_box()) == bounds
+
+
 def test_transfer_dialog_download_preview_and_publish(tmp_path, admin_page) -> None:
     source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
     with admin_page(source, viewport={"width": 1440, "height": 900}) as (page, origin):
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("source-admin")
         page.get_by_role("button", name="进入工作台").click()
-        page.get_by_role("button", name="导出配置", exact=True).click()
+        page.get_by_role("button", name="配置导出", exact=True).click()
         export = page.get_by_role("dialog", name="导出配置")
         expect(export.get_by_text("运行中")).to_be_visible()
         export.get_by_label("管理员 Key").fill("source-admin")
@@ -96,7 +142,7 @@ def test_transfer_dialog_download_preview_and_publish(tmp_path, admin_page) -> N
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("target-admin")
         page.get_by_role("button", name="进入工作台").click()
-        page.get_by_role("button", name="导入配置", exact=True).click()
+        page.get_by_role("button", name="配置导入", exact=True).click()
         dialog = page.get_by_role("dialog", name="导入配置")
         dialog.locator('input[type="file"]').set_input_files(file)
         dialog.get_by_label("解密密钥").fill(key)
@@ -226,7 +272,7 @@ def test_workspace_snapshot_preview_and_recovery(tmp_path, admin_page) -> None:
             update={"workspace": kit.config.workspace.model_copy(update={"name": "Draft"})}
         )
         kit.repository.save(draft, expected_generation=kit.config.config_generation)
-        panel.get_by_role("button", name="创建备份").click()
+        panel.get_by_role("button", name="配置备份").click()
         dialog = page.get_by_role("dialog")
         expect(dialog.get_by_role("heading", name="创建备份", exact=True)).to_be_visible()
         expect(dialog.locator(".snapshot-notices")).to_contain_text("尚未应用")
@@ -268,7 +314,7 @@ def test_transfer_picker_locks_dependencies_until_last_reference_is_gone(
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("source-admin")
         page.get_by_role("button", name="进入工作台").click()
-        page.get_by_role("button", name="导出配置", exact=True).click()
+        page.get_by_role("button", name="配置导出", exact=True).click()
         dialog = page.get_by_role("dialog", name="导出配置")
         search = dialog.get_by_label("搜索配置项")
         model = dialog.get_by_role("checkbox", name="Scripted/scripted-model", exact=True)
@@ -321,7 +367,7 @@ def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_pag
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("source-admin")
         page.get_by_role("button", name="进入工作台").click()
-        page.get_by_role("button", name="导出配置", exact=True).click()
+        page.get_by_role("button", name="配置导出", exact=True).click()
         dialog = page.get_by_role("dialog", name="导出配置")
         expect(dialog.get_by_text("运行中")).to_be_visible()
         dialog.get_by_role("button", name="清空").click()
@@ -342,7 +388,7 @@ def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_pag
         file = tmp_path / download.value.suggested_filename
         download.value.save_as(file)
         page.get_by_role("button", name="完成", exact=True).click()
-        page.get_by_role("button", name="导入配置", exact=True).click()
+        page.get_by_role("button", name="配置导入", exact=True).click()
         dialog = page.get_by_role("dialog", name="导入配置")
         dialog.locator('input[type="file"]').set_input_files(file)
         dialog.get_by_label("解密密钥").fill(key)
@@ -366,7 +412,7 @@ def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_pag
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("target-admin")
         page.get_by_role("button", name="进入工作台").click()
-        page.get_by_role("button", name="导入配置", exact=True).click()
+        page.get_by_role("button", name="配置导入", exact=True).click()
         dialog = page.get_by_role("dialog", name="导入配置")
         dialog.locator('input[type="file"]').set_input_files(file)
         dialog.get_by_label("解密密钥").fill(key)
