@@ -9,6 +9,10 @@ defineProps({ impact: { type: Object, required: true } });
       >保留 {{ impact.retained }} 个端点及 {{ impact.retained_keys }} 个本地 Key，新增
       {{ impact.added }} 个端点。</UiDescription
     >
+    <div v-if="impact.indirect?.length" class="impact-block">
+      <strong>下游配置发生变化</strong>
+      <div>{{ impact.indirect.join("、") }}</div>
+    </div>
     <div v-if="impact.removed.length" class="impact-block destructive">
       <strong>应用后移除</strong>
       <div class="impact-line" v-for="item in impact.removed" :key="item.id">

@@ -3,6 +3,7 @@ from __future__ import annotations
 from playwright.sync_api import expect
 
 from meldfabric.config.http_startup import HTTPStartupSettings, ResolvedHTTPStartupSettings
+from meldfabric.config.models import AgentDefinition
 from meldfabric.management import create_management_app
 from tests.support.strands_model import ScriptedStrandsModel
 from tests.support.workspace import prepare_test_kit
@@ -46,6 +47,19 @@ def test_startup_console_locks_fields_and_saves_settings(tmp_path, monkeypatch, 
         assert stored.values.port == 8000
 
 
+def assert_import_footer_layout(dialog) -> None:
+    footer = dialog.locator(".summary-footer")
+    expect(footer.locator("time")).to_be_visible()
+    assert footer.evaluate("""footer => {
+        const row = footer.getBoundingClientRect();
+        const left = footer.querySelector('.picker-note').getBoundingClientRect();
+        const right = footer.querySelector('.picker-origin').getBoundingClientRect();
+        return Math.abs(left.top - right.top) < 1 && left.right < right.left
+            && Math.abs(row.left - left.left) < 1 && Math.abs(row.right - right.right) < 1
+            && footer.scrollWidth <= footer.clientWidth;
+    }""")
+
+
 def test_transfer_dialog_download_preview_and_publish(tmp_path, admin_page) -> None:
     source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
     with admin_page(source, viewport={"width": 1440, "height": 900}) as (page, origin):
@@ -77,7 +91,23 @@ def test_transfer_dialog_download_preview_and_publish(tmp_path, admin_page) -> N
         dialog.locator('input[type="file"]').set_input_files(file)
         dialog.get_by_label("解密密钥").fill(key)
         dialog.get_by_role("button", name="预览配置").click()
+        expect(dialog.get_by_role("button", name="合并导入")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(dialog.get_by_role("heading", name="本地版本")).to_be_visible()
+        replace = dialog.get_by_role("button", name="覆盖导入")
+        expect(replace).not_to_contain_text("本地")
+        replace.click()
+        expect(dialog.get_by_role("heading", name="本地版本")).to_be_hidden()
+        assert_import_footer_layout(dialog)
+        dialog.get_by_role("button", name="下一步").click()
         expect(dialog.get_by_text("应用后移除")).to_be_visible()
+        expect(dialog.locator(".import-recap")).to_contain_text("覆盖导入")
+        dialog.get_by_role("button", name="未保留 14").click()
+        expect(dialog.locator(".review-delta.removed")).to_have_count(14)
+        dialog.get_by_role("button", name="按包导入 1").click()
+        expect(dialog.locator(".review-row")).to_have_count(1)
+        expect(dialog.locator(".review-row")).to_contain_text("工作空间设置")
         expect(dialog.get_by_role("button", name="导入并应用")).to_be_disabled()
         assert dialog.locator(".dialog-body").evaluate("e => e.scrollWidth <= e.clientWidth")
         dialog.get_by_role("button", name="仅保存").click()
@@ -187,3 +217,164 @@ def test_workspace_snapshot_preview_and_recovery(tmp_path, admin_page) -> None:
         expect(panel.get_by_text("恢复 v1 前的运行配置")).to_be_visible()
         assert kit.runtime_config == kit.config
         assert kit.config.workspace.name == "MeldFabric"
+
+
+def test_transfer_picker_locks_dependencies_until_last_reference_is_gone(
+    tmp_path, admin_page
+) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="source-admin")
+    with admin_page(kit, ScriptedStrandsModel(), include_orchestrations=False) as (page, origin):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("source-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("button", name="导出配置", exact=True).click()
+        dialog = page.get_by_role("dialog", name="导出配置")
+        search = dialog.get_by_label("搜索配置项")
+        model = dialog.get_by_role("checkbox", name="Scripted/scripted-model", exact=True)
+        provider = dialog.get_by_role("checkbox", name="Scripted", exact=True)
+        search.fill("Scripted")
+        expect(model).to_be_checked()
+        expect(model).to_be_disabled()
+        expect(provider).to_be_disabled()
+        expect(dialog.get_by_role("checkbox", name="选择全部模型", exact=True)).to_be_disabled()
+
+        # Bulk changes must leave the endpoint's required Agent untouched.
+        search.fill("agent")
+        dialog.get_by_role("checkbox", name="选择全部Agent", exact=True).uncheck()
+        coordinator = dialog.get_by_role("checkbox", name="coordinator", exact=True)
+        expect(coordinator).to_be_checked()
+        expect(coordinator).to_be_disabled()
+        dialog.get_by_role("checkbox", name="agent_endpoint", exact=True).uncheck()
+        expect(coordinator).to_be_enabled()
+        expect(coordinator).to_be_checked()
+        search.fill("Scripted")
+        expect(model).to_be_disabled()
+        search.fill("coordinator")
+        coordinator.uncheck()
+        search.fill("Scripted")
+        expect(model).to_be_enabled()
+        expect(model).to_be_checked()
+        model.uncheck()
+        expect(provider).to_be_enabled()
+
+        # Implicit dependencies disappear again when their only owner is removed.
+        dialog.get_by_role("button", name="清空").click()
+        search.fill("coordinator")
+        coordinator.check()
+        search.fill("Scripted")
+        expect(model).to_be_checked()
+        expect(model).to_be_disabled()
+        expect(provider).to_be_disabled()
+        search.fill("coordinator")
+        coordinator.uncheck()
+        search.fill("Scripted")
+        expect(model).not_to_be_checked()
+        expect(model).to_be_enabled()
+        expect(provider).not_to_be_checked()
+        expect(provider).to_be_enabled()
+
+
+def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_page) -> None:
+    source = prepare_test_kit(state_dir=tmp_path / "source", admin_key="source-admin")
+    with admin_page(source, ScriptedStrandsModel()) as (page, origin):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("source-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("button", name="导出配置", exact=True).click()
+        dialog = page.get_by_role("dialog", name="导出配置")
+        expect(dialog.get_by_text("运行中")).to_be_visible()
+        dialog.get_by_role("button", name="清空").click()
+        dialog.get_by_label("搜索配置项").fill("agent_endpoint")
+        dialog.get_by_role("checkbox", name="agent_endpoint", exact=True).check()
+        expect(dialog.locator(".picker-note")).to_contain_text("已选 4 项")
+        expect(dialog.locator(".picker-note")).to_contain_text("3 项必选")
+        dialog.get_by_label("搜索配置项").fill("coordinator")
+        expect(dialog.get_by_role("checkbox", name="coordinator", exact=True)).to_be_disabled()
+        dialog.get_by_label("管理员 Key").fill("source-admin")
+        with page.expect_download(timeout=5000) as download:
+            dialog.get_by_role("button", name="导出并下载").click()
+        key = (
+            page.get_by_role("dialog", name="保存解密密钥")
+            .locator(".technical-id code")
+            .inner_text()
+        )
+        file = tmp_path / download.value.suggested_filename
+        download.value.save_as(file)
+        page.get_by_role("button", name="完成", exact=True).click()
+        page.get_by_role("button", name="导入配置", exact=True).click()
+        dialog = page.get_by_role("dialog", name="导入配置")
+        dialog.locator('input[type="file"]').set_input_files(file)
+        dialog.get_by_label("解密密钥").fill(key)
+        dialog.get_by_role("button", name="预览配置").click()
+        dialog.get_by_role("button", name="下一步").click()
+        expect(dialog.get_by_text("自动复用 4 项", exact=True)).to_be_visible()
+        expect(dialog.locator(".review-delta.unchanged")).to_have_count(4)
+        reused = dialog.locator(".review-row").filter(has_text="coordinator")
+        expect(reused).to_contain_text("ID 和配置一致")
+        reused.get_by_role("button").click()
+        expect(reused.locator(".review-details")).to_contain_text("agent_coordinator")
+    target = prepare_test_kit(state_dir=tmp_path / "target", admin_key="target-admin")
+    target.repository.create_snapshot(label="初始配置")
+    target.repository.save(
+        target.config.model_copy(
+            update={"agents": [AgentDefinition(id="local", name="coordinator")]}
+        ),
+        expected_generation=target.config.config_generation,
+    )
+    with admin_page(target, viewport={"width": 1280, "height": 850}) as (page, origin):
+        page.goto(origin + "/admin/ui/system")
+        page.get_by_label("管理员 Key").fill("target-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("button", name="导入配置", exact=True).click()
+        dialog = page.get_by_role("dialog", name="导入配置")
+        dialog.locator('input[type="file"]').set_input_files(file)
+        dialog.get_by_label("解密密钥").fill(key)
+        dialog.get_by_role("button", name="预览配置").click()
+        expect(dialog.get_by_text("最新", exact=True)).to_be_visible()
+        merge = dialog.get_by_role("button", name="合并导入")
+        expect(merge).to_contain_text("本地 #2")
+        expect(merge).to_contain_text("新配置 #3")
+        dialog.get_by_role("button", name="快照", exact=True).click()
+        expect(merge).to_contain_text("本地 #1")
+        dialog.get_by_role("button", name="下一步").click()
+        expect(dialog.locator(".import-recap")).to_contain_text("本地 #1")
+        expect(dialog.get_by_text("与最新配置 #2 对比")).to_be_visible()
+        dialog.get_by_role("button", name="上一步").click()
+        dialog.get_by_role("button", name="配置版本", exact=True).click()
+        expect(merge).to_contain_text("本地 #2")
+        dialog.get_by_label("搜索配置项").fill("coordinator")
+        coordinator = dialog.get_by_role("checkbox", name="coordinator", exact=True)
+        expect(coordinator).to_be_checked()
+        expect(coordinator).to_be_disabled()
+        dialog.get_by_role("button", name="清空").click()
+        expect(merge).to_contain_text("包内 0 项")
+        dialog.get_by_label("搜索配置项").fill("agent_endpoint")
+        dialog.get_by_role("checkbox", name="agent_endpoint", exact=True).check()
+        expect(merge).to_contain_text("包内 4 项")
+        dialog.get_by_role("button", name="覆盖导入").click()
+        merge.click()
+        expect(merge).to_contain_text("本地 #2")
+        dialog.get_by_label("搜索配置项").clear()
+        expect(dialog.locator(".picker-note")).to_contain_text("已选 4 项")
+        expect(dialog.locator(".picker-note")).to_contain_text("3 项必选")
+        assert_import_footer_layout(dialog)
+        dialog.get_by_role("button", name="下一步").click()
+        dialog.get_by_role("button", name="两者保留").click()
+        expect(dialog.get_by_label("新名称")).to_have_value("coordinator_imported")
+        dialog.get_by_label("新名称").fill("team assistant")
+        expect(dialog.locator(".conflict-compare")).to_contain_text("Scripted/scripted-model")
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert dialog.locator(".dialog-body").evaluate("e=>e.scrollWidth<=e.clientWidth")
+        dialog.get_by_role("button", name="检查结果").click()
+        dialog.get_by_role("button", name="两者保留 1").click()
+        copied = dialog.locator(".review-row")
+        expect(copied).to_have_count(1)
+        expect(copied.locator(".review-reason")).to_contain_text("ID 不同")
+        copied.get_by_role("button").click()
+        expect(copied.locator(".review-details")).to_contain_text("team assistant")
+        assert dialog.locator(".dialog-body").evaluate("e=>e.scrollWidth<=e.clientWidth")
+        dialog.get_by_role("button", name="仅保存").click()
+        expect(page.get_by_text("配置已导入并保存", exact=True)).to_be_visible()
+        result = target.repository.load_config()
+        assert [a.name for a in result.agents] == ["coordinator", "team_assistant"]
+        assert result.endpoints[0].target_ref == result.agents[1].id

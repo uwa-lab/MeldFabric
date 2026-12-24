@@ -1,6 +1,9 @@
 <script setup>
 defineProps({ name: String });
 const paths = {
+  plus: "M5 12h14 M12 5v14",
+  arrowRight: "M3 12h18 M15 6l6 6-6 6",
+  package: "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5V13",
   search: "M10.5 3a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15 M16 16l5 5",
   menu: "M4 6h16 M4 12h16 M4 18h16",
   overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
