@@ -474,7 +474,6 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             base_config=agent_kit.config,
         )
-        preview.validate_default_database()
         document = preview.model_dump(mode="json")
         for database in document["resources"]["databases"]:
             database["url"] = ""

@@ -121,17 +121,11 @@ class PersistenceManager:
         old = {database.id: database for database in previous.resources.databases}
         current = {database.id: database for database in candidate.resources.databases}
         old_uses = cls._uses(previous)
-        default = candidate.default_database_ref
-        required = {
+        return {
             ref
             for ref, paths in cls._uses(candidate).items()
             if paths - old_uses.get(ref, set()) or old.get(ref) != current.get(ref)
         }
-        if default in current and (
-            default != previous.default_database_ref or old.get(default) != current[default]
-        ):
-            required.add(default)
-        return required
 
     async def initialize_revision(
         self,
@@ -241,13 +235,13 @@ class PersistenceManager:
     async def resolve(
         self, config: WorkspaceConfig, reference: str
     ) -> DatabaseConnection | ControlDatabaseSpec:
-        database = next((item for item in config.resources.databases if item.id == reference), None)
-        if database is None or not database.enabled:
-            raise AgentNotReadyError("storage database connection is unavailable")
-        if database.use_agent_database:
+        if reference == config.default_database_ref:
             if self.agent_database is None:
                 raise AgentNotReadyError("deployment Agent database connection is unavailable")
             return self.agent_database
+        database = next((item for item in config.resources.databases if item.id == reference), None)
+        if database is None or not database.enabled:
+            raise AgentNotReadyError("storage database connection is unavailable")
         secret_ref = database.database_secret_ref
         if secret_ref is None:
             return database

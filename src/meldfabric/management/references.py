@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
+from meldfabric.config.references import references
+
 MODULES = {
     "agents": "Agents",
     "orchestrations": "编排",
@@ -30,7 +32,8 @@ USAGES = {
     "plugin_ref": ("插件绑定", "extensions"),
     "hook_ref": ("Hook 绑定", "extensions"),
     "intervention_ref": ("Intervention 绑定", "extensions"),
-    "skill_source_refs": ("Skill 来源", "capabilities"),
+    "tool_refs": ("审批工具", "tools"),
+    "skill_source_ref": ("Skill 来源", "capabilities"),
     "database_ref": ("持久化数据库", "persistence"),
     "agent_ref": ("编排成员", "members"),
     "agent_refs": ("Swarm 成员", "members"),
@@ -59,41 +62,6 @@ def _collections(document: dict[str, Any]):
 def resource_references(document: dict[str, Any], target_id: str) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {}
 
-    def scan(value: Any, *, owner: dict[str, Any], module: str, href: str, active: bool) -> None:
-        if isinstance(value, list):
-            for item in value:
-                scan(item, owner=owner, module=module, href=href, active=active)
-            return
-        if not isinstance(value, dict):
-            return
-        effective = active and value.get("enabled", True)
-        for field, child in value.items():
-            metadata = USAGES.get(field)
-            if field == "skill_source_refs" and isinstance(child, list):
-                matches = any(
-                    isinstance(binding, dict) and binding.get("skill_source_ref") == target_id
-                    for binding in child
-                )
-            else:
-                matches = child == target_id or (isinstance(child, list) and target_id in child)
-            if metadata and matches:
-                usage, section = metadata
-                target = href
-                if module == "model_providers":
-                    target += "?entity=model_providers"
-                groups.setdefault(module, []).append(
-                    {
-                        "owner_id": owner.get("id"),
-                        "owner_name": owner.get("display_name") or owner.get("name") or "未命名",
-                        "usage": usage,
-                        "section": section,
-                        "href": target,
-                        "enabled": effective,
-                    }
-                )
-            if field not in {"metadata", "headers", "parameters", "initial_state", "json_schema"}:
-                scan(child, owner=owner, module=module, href=href, active=effective)
-
     for module, items, base in _collections(document):
         if module not in MODULES or not isinstance(items, list):
             continue
@@ -101,7 +69,22 @@ def resource_references(document: dict[str, Any], target_id: str) -> dict[str, A
             if not isinstance(owner, dict):
                 continue
             href = f"{base}/{quote(str(owner.get('id', '')), safe='')}"
-            scan(owner, owner=owner, module=module, href=href, active=True)
+            if module == "model_providers":
+                href += "?entity=model_providers"
+            for ref in references(module, owner):
+                if ref.target != target_id:
+                    continue
+                usage, section = USAGES[ref.field]
+                groups.setdefault(module, []).append(
+                    {
+                        "owner_id": owner["id"],
+                        "owner_name": owner.get("display_name") or owner["name"],
+                        "usage": usage,
+                        "section": section,
+                        "href": href,
+                        "enabled": owner["enabled"] and ref.owner.get("enabled", True),
+                    }
+                )
     return {
         "target_id": target_id,
         "total": sum(len(items) for items in groups.values()),

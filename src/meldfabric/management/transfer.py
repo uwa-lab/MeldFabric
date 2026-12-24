@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse
 
 from meldfabric.config.publication import confirm_impact
 from meldfabric.config.reconciliation import reconcile_workspace
-from meldfabric.config.transfer import configuration_summary, export_package, import_package
+from meldfabric.config.transfer import configuration_summary, export_package, plan_import
 from meldfabric.config.workspace_snapshots import RestoreOptions
 from meldfabric.domain.serialization import jsonable
-from meldfabric.errors import AgentKitError, ConfigurationError
+from meldfabric.errors import AgentKitError, ConfigurationConflictError, ConfigurationError
 from meldfabric.management.schemas import (
     ConfigExportRequest,
     ConfigImportPreview,
@@ -49,47 +49,39 @@ def transfer_router(kit: AgentKit) -> APIRouter:
             repository.load_generation, workspace_id, payload.generation
         )
         secrets = await kit.storage.require_secrets(kit.runtime_config)
-        result = await asyncio.to_thread(export_package, repository, config, secrets.cipher)
+        result = await asyncio.to_thread(
+            export_package, repository, config, secrets.cipher, payload.selection
+        )
         log_event("Config", "Exported encrypted configuration", source=payload.generation)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
-    async def read_package(payload: ConfigImportPreview):
+    async def plan(payload: ConfigImportPreview):
         secrets = await kit.storage.require_secrets(kit.runtime_config)
         return await asyncio.to_thread(
-            import_package,
+            plan_import,
+            repository,
+            secrets.cipher,
             payload.package.get_secret_value(),
             payload.key.get_secret_value(),
-            workspace_id,
-            secrets.cipher,
+            payload.expected_generation,
+            payload,
         )
 
     @router.post("/import/preview")
     async def preview_import(payload: ConfigImportPreview):
-        package = await read_package(payload)
-        impact = await asyncio.to_thread(
-            repository.publication_impact,
-            expected_generation=payload.expected_generation,
-            candidate=package.config,
-        )
-        return {
-            "summary": configuration_summary(package.config),
-            "has_draft": (await asyncio.to_thread(repository.generation_state)).active_generation
-            != payload.expected_generation,
-            "version": package.version,
-            "exported_at": package.exported_at,
-            "impact": impact,
-        }
+        preview, _ = await plan(payload)
+        return jsonable(preview)
 
     @router.post("/import")
     async def import_configuration(payload: ConfigImportRequest):
-        package = await read_package(payload)
-        if payload.apply:
-            impact = await asyncio.to_thread(
-                repository.publication_impact,
-                expected_generation=payload.expected_generation,
-                candidate=package.config,
+        preview, package = await plan(payload)
+        if package is None:
+            raise ConfigurationConflictError(
+                "Resolve the configuration conflicts before importing.",
+                details={"conflicts": preview["conflicts"], "issues": preview["issues"]},
             )
-            confirm_impact(impact, payload.confirmation)
+        if payload.apply:
+            confirm_impact(preview["impact"], payload.confirmation)
         loaded = await kit.aimport_config(
             package,
             expected_generation=payload.expected_generation,

@@ -52,7 +52,7 @@ ResourceName = Annotated[
 PromptVersionName = Annotated[str, BeforeValidator(version_name)]
 JsonObject = Annotated[dict[str, Any], AfterValidator(validate_json_object)]
 ModelCategory = Literal["llm", "embedding", "rerank"]
-DEFAULT_DATABASE_REF = "db_default"
+DEFAULT_DATABASE_REF: Literal["db_default"] = "db_default"
 
 
 class StrictModel(BaseModel):
@@ -102,12 +102,9 @@ class DatabaseConnection(BaseResource):
     url: str = ""
     options: JsonObject = Field(default_factory=dict)
     database_secret_ref: Identifier | None = None
-    use_agent_database: bool = False
 
     @model_validator(mode="after")
     def options_match_engine(self) -> DatabaseConnection:
-        if self.use_agent_database and (self.options or self.url or self.database_secret_ref):
-            raise ValueError("the default Agent database uses deployment settings")
         try:
             options = validate_database_options(
                 self.options,
@@ -731,20 +728,29 @@ class WorkspaceConfig(StrictModel):
     orchestrations: list[OrchestrationDefinition] = Field(default_factory=list)
     endpoints: list[PublishedEndpoint] = Field(default_factory=list)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
-    default_database_ref: Identifier = DEFAULT_DATABASE_REF
+    default_database_ref: Literal["db_default"] = DEFAULT_DATABASE_REF
 
-    def validate_default_database(self) -> None:
-        defaults = [
-            database for database in self.resources.databases if database.use_agent_database
-        ]
-        if (
-            len(defaults) != 1
-            or defaults[0].id != self.default_database_ref
-            or not defaults[0].enabled
-        ):
-            raise ConfigurationError(
-                "the default Agent database must use the deployment connection"
-            )
+    @model_validator(mode="before")
+    @classmethod
+    def read_deployment_reference(cls, value: Any) -> Any:
+        """Read older generations without persisting their virtual database row."""
+        if not isinstance(value, dict) or not isinstance(resources := value.get("resources"), dict):
+            return value
+        rows = resources.get("databases")
+        if not isinstance(rows, list):
+            return value
+        databases = []
+        for row in rows:
+            if isinstance(row, dict) and "use_agent_database" in row:
+                row = row.copy()
+                if row.pop("use_agent_database"):
+                    if row.get("id") != DEFAULT_DATABASE_REF or any(
+                        row.get(key) for key in ("url", "options", "database_secret_ref")
+                    ):
+                        raise ValueError("Invalid deployment database placeholder")
+                    continue
+            databases.append(row)
+        return {**value, "resources": {**resources, "databases": databases}}
 
     @model_validator(mode="after")
     def validate_identity_and_references(self) -> WorkspaceConfig:
@@ -808,6 +814,9 @@ class WorkspaceConfig(StrictModel):
             key for key, count in Counter(item.id for item in bindings).items() if count > 1
         ]
         entity_ids = {item.id for item in all_entities}
+        if DEFAULT_DATABASE_REF in entity_ids:
+            raise ValueError("db_default is reserved for the deployment Agent database")
+        entity_ids.add(DEFAULT_DATABASE_REF)
         colliding_bindings = sorted(entity_ids.intersection(item.id for item in bindings))
         if duplicate_bindings or colliding_bindings:
             raise ValueError(
@@ -828,6 +837,8 @@ class WorkspaceConfig(StrictModel):
         }
 
         def active_ref(reference, pool, path):
+            if pool == "databases" and reference == DEFAULT_DATABASE_REF:
+                return
             self._optional_typed_ref(reference, pools[pool], path)
             if reference is not None and not by_id[reference].enabled:
                 raise ValueError(f"{path} references disabled resource {reference!r}")
@@ -869,11 +880,11 @@ class WorkspaceConfig(StrictModel):
                     # process. Their administrative resource row is optional;
                     # runtime compilation remains the source of truth for
                     # availability. All other resource kinds are fully declared.
-                    if pool != "tools" or reference in pools[pool]:
+                    if pool != "tools" or reference in by_id:
                         self._typed_ref(reference, pools[pool], f"binding {binding.id}")
                     if not binding.enabled:
                         continue
-                    if pool != "tools" or reference in pools[pool]:
+                    if pool != "tools" or reference in by_id:
                         active_ref(reference, pool, f"binding {binding.id}")
             resumable_intervention = any(
                 binding.enabled
@@ -897,7 +908,7 @@ class WorkspaceConfig(StrictModel):
         for intervention in self.resources.interventions:
             if isinstance(intervention, HumanInTheLoopInterventionResource):
                 for reference in intervention.tool_refs:
-                    if reference in pools["tools"]:
+                    if reference in by_id:
                         active_ref(
                             reference,
                             "tools",

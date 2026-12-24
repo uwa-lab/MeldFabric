@@ -8,6 +8,7 @@ from enum import StrEnum
 from functools import cache
 
 from meldfabric.config.models import (
+    DEFAULT_DATABASE_REF,
     ContextOffloaderPluginResource,
     DatabaseConnection,
     WorkspaceConfig,
@@ -70,7 +71,7 @@ class CapabilityRegistry:
         self,
         database: DatabaseConnection,
     ) -> set[Capability]:
-        if database.use_agent_database or database.database_secret_ref:
+        if database.database_secret_ref:
             return self._common_capabilities()
         if database.engine is DatabaseEngine.SQLITE:
             return self._common_capabilities()
@@ -193,6 +194,8 @@ class CapabilityRegistry:
         if reference is None:
             if required:
                 raise ResourceNotFoundError(f"{path} is required")
+            return
+        if reference == DEFAULT_DATABASE_REF and capability in self._common_capabilities():
             return
         database = databases.get(reference)
         if database is None:

@@ -523,7 +523,11 @@ def test_default_and_override_use_expected_database_and_keep_pinned_generations(
             headers=auth(),
             json={
                 **edit_fields(client),
-                "patch": {"resources": {"databases": []}},
+                "patch": {
+                    "resources": {
+                        "databases": [{"id": default_ref, "name": "fake", "engine": "sqlite"}]
+                    }
+                },
             },
         )
         assert blocked.status_code == 422

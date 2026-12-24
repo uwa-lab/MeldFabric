@@ -132,7 +132,7 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
     )
     intervention = HumanInTheLoopInterventionResource(name="approval")
     agent = workspace["agents"][0]
-    agent.session_manager = SessionManagerConfig(database_ref=kit.config.resources.databases[0].id)
+    agent.session_manager = SessionManagerConfig(database_ref=kit.config.default_database_ref)
     agent.tool_bindings = [ToolBinding(tool_ref="tool_a2a_approval_echo")]
     agent.intervention_bindings = [InterventionBinding(intervention_ref=intervention.id)]
     loaded = await kit.apatch_config(
@@ -318,7 +318,7 @@ async def test_delegated_a2a_context_lifecycle(tmp_path, scenario) -> None:
         id="remote_peer", name="remote_peer", base_url=address, auth={"kind": "none"}
     )
     agent = workspace["agents"][0]
-    agent.session_manager = SessionManagerConfig(database_ref=kit.config.resources.databases[0].id)
+    agent.session_manager = SessionManagerConfig(database_ref=kit.config.default_database_ref)
     agent.remote_tool_bindings = [
         RemoteToolBinding(
             remote_agent_ref=remote.id,

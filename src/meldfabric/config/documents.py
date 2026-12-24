@@ -19,7 +19,7 @@ SERVICE_CREDENTIAL_FIELDS = {
     "remote_agents": ("credential_secret_ref", "remote_agent_key"),
 }
 MODEL_SECRET_KIND = "model_provider_api_key"
-_CREDENTIAL_FIELDS = {
+CREDENTIAL_FIELDS = {
     "databases": ("database_secret_ref", DATABASE_SECRET_KIND),
     "model_providers": ("api_key_secret_ref", MODEL_SECRET_KIND),
     **SERVICE_CREDENTIAL_FIELDS,
@@ -28,7 +28,7 @@ _CREDENTIAL_FIELDS = {
 
 def credential_bindings(config: WorkspaceConfig) -> Iterator[tuple[BaseResource, str, str, str]]:
     """Only typed resource references select credentials, never arbitrary plugin data."""
-    for collection, (attribute, kind) in _CREDENTIAL_FIELDS.items():
+    for collection, (attribute, kind) in CREDENTIAL_FIELDS.items():
         for resource in getattr(config.resources, collection):
             if ref := getattr(resource, attribute):
                 yield resource, attribute, kind, ref

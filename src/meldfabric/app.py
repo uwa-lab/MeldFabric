@@ -531,6 +531,7 @@ class AgentKit:
                 expected_generation=expected_generation,
                 reason=f"import:{package.config.config_generation}",
                 snapshot_before=snapshot_before,
+                secret_source_generation=package.base_generation,
                 secret_writes=package.writes,
                 skill_packages=package.packages,
             )
@@ -622,6 +623,7 @@ class AgentKit:
                 expected_generation=expected_generation,
                 expected_active_generation=state.active_generation,
                 secret_source_generation=state.active_generation,
+                restore_credentials=True,
                 reason="rebuild-draft",
             )
             self._publish_latest(loaded)

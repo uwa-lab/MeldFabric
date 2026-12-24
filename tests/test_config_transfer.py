@@ -31,7 +31,7 @@ def export(client, generation, admin="source-admin"):
     )
     assert result.is_success, result.text
     assert result.headers["cache-control"] == "no-store"
-    return result.json()
+    return {**result.json(), "strategy": "replace"}
 
 
 def issue(client, kind="agent_api"):
@@ -171,8 +171,7 @@ def test_encrypted_generation_transfer_with_pinned_secrets_and_local_grants(tmp_
         assert (
             client.portal.call(secrets.get_secret, provider.api_key_secret_ref) == "original-value"
         )
-        [default, orders] = target.config.resources.databases
-        assert default.use_agent_database
+        [orders] = target.config.resources.databases
         database = client.portal.call(secrets.get_secret, orders.database_secret_ref)
         assert json.loads(database)["url"] == "sqlite:///orders.db"
 

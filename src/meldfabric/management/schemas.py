@@ -15,6 +15,7 @@ from meldfabric.config.models import (
     ModelResource,
     RemoteAgentAuth,
 )
+from meldfabric.config.transfer.selection import ImportOptions
 
 CatalogDigest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
@@ -173,11 +174,12 @@ class AdminKeyUpdateRequest(BaseModel):
 
 
 class ConfigExportRequest(BaseModel):
+    selection: list[str] | None = None
     generation: int = Field(ge=1)
     admin_key: SecretStr
 
 
-class ConfigImportPreview(BaseModel):
+class ConfigImportPreview(ImportOptions):
     package: SecretStr = Field(min_length=1)
     key: SecretStr = Field(min_length=1)
     expected_generation: int = Field(ge=1)

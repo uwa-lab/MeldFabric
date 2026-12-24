@@ -478,6 +478,7 @@ class ConfigRepository:
         secret_writes: Sequence[EncryptedSecretWrite] = (),
         skill_packages: Sequence[bytes] = (),
         snapshot_before: bool = False,
+        restore_credentials: bool = False,
         refresh_credentials: bool = False,
     ) -> LoadedWorkspace:
         with self._write_connection() as connection, Session(bind=connection) as session:
@@ -511,6 +512,7 @@ class ConfigRepository:
                 reason=reason,
                 created_by=created_by,
                 secret_source_generation=secret_source_generation,
+                restore_credentials=restore_credentials,
                 secret_writes=secret_writes,
                 skill_packages=skill_packages,
                 refresh_credentials=refresh_credentials,
@@ -529,6 +531,7 @@ class ConfigRepository:
         secret_writes: Sequence[EncryptedSecretWrite] = (),
         skill_packages: Sequence[bytes] = (),
         refresh_credentials: bool = False,
+        restore_credentials: bool = False,
     ) -> LoadedWorkspace:
         source = secret_source_generation or expected_generation
         expected_next = expected_generation + 1
@@ -581,7 +584,7 @@ class ConfigRepository:
             candidate,
             source_generation=source,
             refresh_credentials=refresh_credentials,
-            restore_current=secret_source_generation is not None,
+            restore_current=restore_credentials,
             written=written,
         )
         workspace.config_schema_version = candidate.schema_version
@@ -596,7 +599,6 @@ class ConfigRepository:
         source_generation: int,
         writes: Sequence[EncryptedSecretWrite],
     ) -> tuple[WorkspaceConfig, Sequence[EncryptedSecretWrite]]:
-        candidate.validate_default_database()
         pending_values: dict[str, str] = {}
         databases = []
         for database in candidate.resources.databases:
@@ -879,6 +881,7 @@ class ConfigRepository:
                 expected_generation=expected_generation,
                 reason=f"restore-snapshot:{version}",
                 secret_source_generation=snapshot.source_generation,
+                restore_credentials=True,
             )
             workspace.active_generation = loaded.config.config_generation
             session.flush()
@@ -944,7 +947,6 @@ class ConfigRepository:
                     },
                 )
             config = WorkspaceConfig.model_validate(document)
-            config.validate_default_database()
             return config
         except ValidationError as exc:
             raise ControlDatabaseCorruptError(
