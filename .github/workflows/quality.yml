@@ -43,7 +43,10 @@ jobs:
       - name: Install Chromium
         run: uv run playwright install --with-deps chromium
       - name: Run tests
-        run: uv run pytest -n 3 --dist=loadfile --durations=10 --exclude-warning-annotations
+        timeout-minutes: 15
+        run: >-
+          uv run pytest -n 3 --dist=loadfile --durations=10 --exclude-warning-annotations
+          -o faulthandler_timeout=60
       - name: Build and inspect distributions
         uses: hynek/build-and-inspect-python-package@v3.0.2
 
