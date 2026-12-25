@@ -545,3 +545,82 @@ async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
         server.should_exit = True
         await asyncio.to_thread(server_thread.join, 15)
         assert not server_thread.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_a2a_stream_persists_checkpoints_and_final_output_not_each_delta(
+    tmp_path, monkeypatch
+):
+    text = "abcdefghijklmnopqrstuvwxyz"
+
+    class StreamingModel(ScriptedStrandsModel):
+        async def stream(self, *args, **kwargs):
+            async for event in super().stream(*args, **kwargs):
+                if "contentBlockDelta" in event:
+                    for char in text:
+                        yield {"contentBlockDelta": {"delta": {"text": char}}}
+                else:
+                    yield event
+
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    await configure_strands_workspace(kit, StreamingModel(), include_orchestrations=False)
+    app = kit.create_app()
+    async with app.router.lifespan_context(app):
+        key = await kit.storage.secrets.create_inbound_key(
+            kind="remote_access", agent_id="endpoint_agent", scopes=["invoke"]
+        )
+        writes = []
+        original = kit.storage.system.put_a2a_task
+
+        async def track(**kwargs):
+            writes.append(kwargs["state"])
+            return await original(**kwargs)
+
+        monkeypatch.setattr(kit.storage.system, "put_a2a_task", track)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"Authorization": f"Bearer {key.value}"},
+        ) as client:
+            response = await client.post(
+                "/a2a/endpoint_agent/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "test",
+                    "method": "message/stream",
+                    "params": {
+                        "message": {
+                            "messageId": "test",
+                            "role": "user",
+                            "parts": [{"kind": "text", "text": "hello"}],
+                        },
+                    },
+                },
+            )
+            events = [
+                json.loads(line[5:])["result"]
+                for line in response.text.splitlines()
+                if line.startswith("data:")
+            ]
+            pieces = [
+                part["text"]
+                for event in events
+                if "artifact" in event
+                for part in event["artifact"]["parts"]
+                if part.get("text")
+            ]
+            assert pieces == list(text)
+            assert events[-1]["status"]["state"] == "completed"
+            assert writes[-1] == "completed"
+            assert 1 <= writes.count("working") < len(text)
+            task = await client.post(
+                "/a2a/endpoint_agent/",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "read",
+                    "method": "tasks/get",
+                    "params": {"id": events[-1]["taskId"]},
+                },
+            )
+            parts = task.json()["result"]["artifacts"][0]["parts"]
+            assert "".join(part["text"] for part in parts) == text

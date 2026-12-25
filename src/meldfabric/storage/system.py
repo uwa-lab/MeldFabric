@@ -13,12 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meldfabric.domain.identity import identity_digest
-from meldfabric.errors import (
-    RunAlreadyActiveError,
-    RunConflictError,
-    ThreadBusyError,
-)
-from meldfabric.storage.database import AsyncDatabase
+from meldfabric.errors import RunConflictError
+from meldfabric.storage.runs import RunRepository, coordination_transaction
 from meldfabric.storage.schema import (
     A2ATaskRecord,
     AgentRunRecord,
@@ -33,45 +29,13 @@ from meldfabric.storage.schema import (
 from meldfabric.storage.sql import affected_rows
 from meldfabric.storage.types import (
     RemoteSessionMapping,
-    RuntimeLease,
     StoredA2ATask,
-    StoredAgentRun,
     StoredRemoteInteraction,
     StoredToolExecution,
 )
 
 
-class SystemRepository:
-    def __init__(self, database: AsyncDatabase) -> None:
-        self.database = database
-
-    @staticmethod
-    def thread_lease_id(
-        workspace_id: str,
-        agent_id: str,
-        user_id: str,
-        external_thread_id: str,
-    ) -> str:
-        return identity_digest(workspace_id, agent_id, user_id, external_thread_id)
-
-    @staticmethod
-    async def _database_now(session) -> datetime:
-        dialect = session.bind.dialect.name
-        if dialect == "mysql":
-            clock = func.utc_timestamp()
-        elif dialect == "postgresql":
-            clock = func.timezone("UTC", func.clock_timestamp())
-        else:
-            clock = func.current_timestamp()
-        value = await session.scalar(select(clock))
-        if isinstance(value, str):
-            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if not isinstance(value, datetime):
-            raise TypeError("the control database did not return a valid UTC timestamp")
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=UTC)
-        return value.astimezone(UTC).replace(microsecond=0)
-
+class SystemRepository(RunRepository):
     async def register_runtime_instance(
         self,
         *,
@@ -82,7 +46,7 @@ class SystemRepository:
         config_generation: int,
         catalog_digest: str,
     ) -> None:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             now = await self._database_now(session)
             record = await session.get(RuntimeInstanceRecord, instance_id)
             if record is None:
@@ -117,7 +81,7 @@ class SystemRepository:
         catalog_digest: str,
         status: str = "ready",
     ) -> bool:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             now = await self._database_now(session)
             result = await session.execute(
                 update(RuntimeInstanceRecord)
@@ -152,7 +116,7 @@ class SystemRepository:
         deliberately does not survive a restart and never becomes configuration state.
         """
 
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             result = await session.execute(
                 update(RuntimeInstanceRecord)
                 .where(
@@ -164,7 +128,7 @@ class SystemRepository:
             return affected_rows(result)
 
     async def stop_runtime_instance(self, instance_id: str) -> None:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             now = await self._database_now(session)
             await session.execute(
                 update(RuntimeInstanceRecord)
@@ -173,171 +137,7 @@ class SystemRepository:
             )
             await self._fail_owned_a2a_tasks(session, {instance_id}, now, reason="INSTANCE_STOPPED")
 
-    async def acquire_thread_lease(
-        self,
-        *,
-        workspace_id: str,
-        agent_id: str,
-        user_id: str,
-        external_thread_id: str,
-        owner_instance_id: str,
-        run_id: str,
-        ttl_seconds: int,
-    ) -> RuntimeLease:
-        """Atomically acquire or take over one expired logical-thread lease."""
-
-        lease_id = self.thread_lease_id(workspace_id, agent_id, user_id, external_thread_id)
-        for _attempt in range(2):
-            try:
-                async with self.database.session() as session, session.begin():
-                    now = await self._database_now(session)
-                    expires_at = now + timedelta(seconds=ttl_seconds)
-                    takeover = await session.execute(
-                        update(ThreadLeaseRecord)
-                        .where(
-                            ThreadLeaseRecord.id == lease_id,
-                            ThreadLeaseRecord.expires_at <= now,
-                        )
-                        .values(
-                            owner_instance_id=owner_instance_id,
-                            run_id=run_id,
-                            fencing_token=ThreadLeaseRecord.fencing_token + 1,
-                            expires_at=expires_at,
-                            updated_at=now,
-                        )
-                    )
-                    if affected_rows(takeover):
-                        await session.execute(
-                            update(AgentRunRecord)
-                            .where(
-                                AgentRunRecord.workspace_id == workspace_id,
-                                AgentRunRecord.agent_id == agent_id,
-                                AgentRunRecord.user_id == user_id,
-                                AgentRunRecord.external_thread_id == external_thread_id,
-                                AgentRunRecord.status == "running",
-                            )
-                            .values(
-                                status="abandoned",
-                                terminal_reason="THREAD_LEASE_EXPIRED",
-                                updated_at=now,
-                            )
-                        )
-                        record = await session.get(ThreadLeaseRecord, lease_id)
-                        assert record is not None
-                        return self._runtime_lease(record)
-
-                    current = await session.get(ThreadLeaseRecord, lease_id)
-                    if current is not None:
-                        if current.run_id == run_id:
-                            raise RunAlreadyActiveError(
-                                f"run id {run_id!r} is already active",
-                                details={
-                                    "run_id": run_id,
-                                    "agent_id": agent_id,
-                                    "thread_id": external_thread_id,
-                                },
-                            )
-                        raise ThreadBusyError(
-                            "another run is already active for this Agent thread",
-                            details={
-                                "agent_id": agent_id,
-                                "thread_id": external_thread_id,
-                                "active_run_id": current.run_id,
-                            },
-                        )
-
-                    record = ThreadLeaseRecord(
-                        id=lease_id,
-                        workspace_id=workspace_id,
-                        agent_id=agent_id,
-                        user_id=user_id,
-                        external_thread_id=external_thread_id,
-                        owner_instance_id=owner_instance_id,
-                        run_id=run_id,
-                        fencing_token=1,
-                        expires_at=expires_at,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    session.add(record)
-                    await session.flush()
-                    return self._runtime_lease(record)
-            except IntegrityError:
-                # Two empty-database contenders can both observe no row. The unique
-                # key decides the winner; the retry reports the stable business error.
-                continue
-
-        async with self.database.session() as session:
-            current = await session.get(ThreadLeaseRecord, lease_id)
-            if current is not None and current.run_id == run_id:
-                raise RunAlreadyActiveError(
-                    f"run id {run_id!r} is already active",
-                    details={"run_id": run_id, "thread_id": external_thread_id},
-                )
-            raise ThreadBusyError(
-                "another run is already active for this Agent thread",
-                details={
-                    "agent_id": agent_id,
-                    "thread_id": external_thread_id,
-                    "active_run_id": current.run_id if current is not None else None,
-                },
-            )
-
-    async def renew_thread_lease(
-        self,
-        lease: RuntimeLease,
-        *,
-        ttl_seconds: int,
-        config_generation: int,
-    ) -> RuntimeLease | None:
-        async with self.database.session() as session, session.begin():
-            now = await self._database_now(session)
-            expires_at = now + timedelta(seconds=ttl_seconds)
-            result = await session.execute(
-                update(ThreadLeaseRecord)
-                .where(
-                    ThreadLeaseRecord.id == lease.id,
-                    ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
-                    ThreadLeaseRecord.fencing_token == lease.fencing_token,
-                    ThreadLeaseRecord.run_id == lease.run_id,
-                    ThreadLeaseRecord.expires_at > now,
-                )
-                .values(expires_at=expires_at, updated_at=now)
-            )
-            await session.execute(
-                update(RuntimeInstanceRecord)
-                .where(RuntimeInstanceRecord.id == lease.owner_instance_id)
-                .values(
-                    config_generation=config_generation,
-                    last_heartbeat_at=now,
-                )
-            )
-            if not affected_rows(result):
-                return None
-            return RuntimeLease(
-                id=lease.id,
-                workspace_id=lease.workspace_id,
-                agent_id=lease.agent_id,
-                user_id=lease.user_id,
-                thread_id=lease.thread_id,
-                owner_instance_id=lease.owner_instance_id,
-                run_id=lease.run_id,
-                fencing_token=lease.fencing_token,
-                expires_at=expires_at,
-            )
-
-    async def release_thread_lease(self, lease: RuntimeLease) -> bool:
-        async with self.database.session() as session, session.begin():
-            result = await session.execute(
-                delete(ThreadLeaseRecord).where(
-                    ThreadLeaseRecord.id == lease.id,
-                    ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
-                    ThreadLeaseRecord.fencing_token == lease.fencing_token,
-                    ThreadLeaseRecord.run_id == lease.run_id,
-                )
-            )
-            return bool(affected_rows(result))
-
+    @coordination_transaction
     async def cleanup_expired_runtime_state(
         self,
         *,
@@ -345,7 +145,7 @@ class SystemRepository:
     ) -> dict[str, int]:
         """Fence abandoned work without attempting unsafe automatic replay."""
 
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             now = await self._database_now(session)
             expired = list(
                 (
@@ -354,8 +154,22 @@ class SystemRepository:
                     )
                 ).all()
             )
-            abandoned_runs = 0
+            abandoned_runs = released = 0
             for lease in expired:
+                removed = await session.execute(
+                    delete(ThreadLeaseRecord)
+                    .where(
+                        ThreadLeaseRecord.id == lease.id,
+                        ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
+                        ThreadLeaseRecord.run_id == lease.run_id,
+                        ThreadLeaseRecord.fencing_token == lease.fencing_token,
+                        ThreadLeaseRecord.expires_at <= now,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                if not affected_rows(removed):
+                    continue
+                released += 1
                 result = await session.execute(
                     update(AgentRunRecord)
                     .where(
@@ -365,6 +179,7 @@ class SystemRepository:
                         AgentRunRecord.external_thread_id == lease.external_thread_id,
                         AgentRunRecord.owner_instance_id == lease.owner_instance_id,
                         AgentRunRecord.fencing_token == lease.fencing_token,
+                        AgentRunRecord.run_id == lease.run_id,
                         AgentRunRecord.status == "running",
                     )
                     .values(
@@ -374,7 +189,6 @@ class SystemRepository:
                     )
                 )
                 abandoned_runs += affected_rows(result)
-                await session.delete(lease)
 
             cutoff = now - timedelta(seconds=instance_timeout_seconds)
             stale_instances = list(
@@ -389,19 +203,28 @@ class SystemRepository:
                     )
                 ).all()
             )
-            stale_ids = {item.id for item in stale_instances}
+            stale_ids = set()
             for instance in stale_instances:
-                instance.status = "lost"
-                instance.stopped_at = now
+                changed = await session.execute(
+                    update(RuntimeInstanceRecord)
+                    .where(
+                        RuntimeInstanceRecord.id == instance.id,
+                        RuntimeInstanceRecord.status == instance.status,
+                        RuntimeInstanceRecord.last_heartbeat_at <= cutoff,
+                    )
+                    .values(status="lost", stopped_at=now)
+                )
+                if affected_rows(changed):
+                    stale_ids.add(instance.id)
 
             abandoned_tasks = await self._fail_owned_a2a_tasks(
                 session, stale_ids, now, reason="INSTANCE_LEASE_EXPIRED"
             )
 
             return {
-                "leases": len(expired),
+                "leases": released,
                 "runs": abandoned_runs,
-                "instances": len(stale_instances),
+                "instances": len(stale_ids),
                 "a2a_tasks": abandoned_tasks,
             }
 
@@ -491,20 +314,6 @@ class SystemRepository:
             ],
         }
 
-    @staticmethod
-    def _runtime_lease(record: ThreadLeaseRecord) -> RuntimeLease:
-        return RuntimeLease(
-            id=record.id,
-            workspace_id=record.workspace_id,
-            agent_id=record.agent_id,
-            user_id=record.user_id,
-            thread_id=record.external_thread_id,
-            owner_instance_id=record.owner_instance_id,
-            run_id=record.run_id,
-            fencing_token=record.fencing_token,
-            expires_at=record.expires_at,
-        )
-
     async def get_remote_mapping(self, mapping_key: str) -> RemoteSessionMapping | None:
         statement = select(RemoteSessionMappingRecord).where(
             RemoteSessionMappingRecord.mapping_key == mapping_key
@@ -528,7 +337,7 @@ class SystemRepository:
     ) -> RemoteSessionMapping:
         record_id = hashlib.sha256(mapping_key.encode("utf-8")).hexdigest()
         try:
-            async with self.database.session() as session, session.begin():
+            async with self._write_transaction() as session:
                 session.add(
                     RemoteSessionMappingRecord(
                         id=record_id,
@@ -568,7 +377,7 @@ class SystemRepository:
         cleanup_types: list[str],
     ) -> str:
         record_id = f"residual_{uuid.uuid4().hex}"
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             session.add(
                 DeletedAgentResidualRecord(
                     id=record_id,
@@ -597,57 +406,12 @@ class SystemRepository:
         residual_id: str,
         cleanup_types: list[str],
     ) -> bool:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             record = await session.get(DeletedAgentResidualRecord, residual_id)
             if record is None:
                 return False
             record.cleaned_types = sorted(set(record.cleaned_types).union(cleanup_types))
             return True
-
-    async def find_agent_session(
-        self, *, workspace_id: str, agent_id: str, user_id: str, external_thread_id: str
-    ) -> str | None:
-        statement = select(AgentSessionRecord.internal_thread_id).where(
-            AgentSessionRecord.workspace_id == workspace_id,
-            AgentSessionRecord.agent_id == agent_id,
-            AgentSessionRecord.user_id == user_id,
-            AgentSessionRecord.external_thread_id == external_thread_id,
-            # Explicit namespace partitions use a separate prefix. Returning one
-            # here would silently adopt it when switching back to the default.
-            ~AgentSessionRecord.internal_thread_id.startswith(
-                "meldfabric_namespace_", autoescape=True
-            ),
-        )
-        async with self.database.session() as session:
-            return await session.scalar(statement)
-
-    async def record_agent_session(
-        self,
-        *,
-        workspace_id: str,
-        agent_id: str,
-        user_id: str,
-        external_thread_id: str,
-        internal_thread_id: str,
-        session_database_ref: str | None,
-        memory_database_ref: str | None,
-    ) -> None:
-        record_id = hashlib.sha256(internal_thread_id.encode("utf-8")).hexdigest()
-        async with self.database.session() as session, session.begin():
-            record = await session.get(AgentSessionRecord, record_id)
-            if record is None:
-                session.add(
-                    AgentSessionRecord(
-                        id=record_id,
-                        workspace_id=workspace_id,
-                        agent_id=agent_id,
-                        user_id=user_id,
-                        external_thread_id=external_thread_id,
-                        internal_thread_id=internal_thread_id,
-                        session_database_ref=session_database_ref,
-                        memory_database_ref=memory_database_ref,
-                    )
-                )
 
     async def list_agent_sessions(self, agent_id: str) -> list[AgentSessionRecord]:
         statement = select(AgentSessionRecord).where(AgentSessionRecord.agent_id == agent_id)
@@ -655,14 +419,14 @@ class SystemRepository:
             return list((await session.scalars(statement)).all())
 
     async def delete_agent_sessions(self, agent_id: str) -> int:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             result = await session.execute(
                 delete(AgentSessionRecord).where(AgentSessionRecord.agent_id == agent_id)
             )
             return affected_rows(result)
 
     async def delete_agent_run_records(self, agent_id: str) -> int:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             deleted = 0
             for model in (
                 AgentSessionRecord,
@@ -685,7 +449,7 @@ class SystemRepository:
             return deleted
 
     async def delete_remote_mappings(self, local_agent_id: str) -> int:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             mappings = await session.execute(
                 delete(RemoteSessionMappingRecord).where(
                     RemoteSessionMappingRecord.local_agent_id == local_agent_id
@@ -752,7 +516,7 @@ class SystemRepository:
         remote_run_id: str,
         stages: list[dict[str, Any]],
     ) -> StoredRemoteInteraction:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             record = RemoteInteractionRecord(
                 id=interaction_id,
                 workspace_id=workspace_id,
@@ -773,7 +537,7 @@ class SystemRepository:
     async def update_remote_interaction(
         self, interaction_id: str, *, stages: list[dict[str, Any]], status: str = "pending"
     ) -> None:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             await session.execute(
                 update(RemoteInteractionRecord)
                 .where(RemoteInteractionRecord.id == interaction_id)
@@ -781,7 +545,7 @@ class SystemRepository:
             )
 
     async def delete_remote_interaction(self, interaction_id: str) -> bool:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             record = await session.get(RemoteInteractionRecord, interaction_id)
             if record is None:
                 return False
@@ -803,179 +567,6 @@ class SystemRepository:
             status=record.status,
         )
 
-    @staticmethod
-    def _run_record_id(
-        workspace_id: str,
-        agent_id: str,
-        user_id: str,
-        external_thread_id: str,
-        run_id: str,
-    ) -> str:
-        return identity_digest(workspace_id, agent_id, user_id, external_thread_id, run_id)
-
-    async def start_agent_run(
-        self,
-        *,
-        workspace_id: str,
-        agent_id: str,
-        user_id: str,
-        external_thread_id: str,
-        internal_thread_id: str,
-        run_id: str,
-        config_generation: int,
-        parent_run_id: str | None = None,
-        owner_instance_id: str | None = None,
-        fencing_token: int | None = None,
-    ) -> StoredAgentRun | None:
-        record_id = self._run_record_id(
-            workspace_id,
-            agent_id,
-            user_id,
-            external_thread_id,
-            run_id,
-        )
-        try:
-            async with self.database.session() as session, session.begin():
-                record = AgentRunRecord(
-                    id=record_id,
-                    workspace_id=workspace_id,
-                    agent_id=agent_id,
-                    user_id=user_id,
-                    external_thread_id=external_thread_id,
-                    internal_thread_id=internal_thread_id,
-                    run_id=run_id,
-                    config_generation=config_generation,
-                    status="running",
-                    owner_instance_id=owner_instance_id,
-                    fencing_token=fencing_token,
-                    cancel_requested=False,
-                    interrupt_ids=[],
-                    parent_run_id=parent_run_id,
-                )
-                session.add(record)
-                await session.flush()
-                stored = self._stored_run(record)
-            return stored
-        except IntegrityError:
-            return None
-
-    async def finish_agent_run(
-        self,
-        record_id: str,
-        *,
-        status: str,
-        interrupt_ids: list[str] | None = None,
-        terminal_reason: str | None = None,
-        lease: RuntimeLease | None = None,
-        superseded_record_id: str | None = None,
-    ) -> bool:
-        async with self.database.session() as session, session.begin():
-            conditions = [AgentRunRecord.id == record_id]
-            if lease is not None:
-                now = await self._database_now(session)
-                # Lock the same row a competing Worker must update to take over.
-                owned = await session.execute(
-                    update(ThreadLeaseRecord)
-                    .where(
-                        ThreadLeaseRecord.id == lease.id,
-                        ThreadLeaseRecord.owner_instance_id == lease.owner_instance_id,
-                        ThreadLeaseRecord.fencing_token == lease.fencing_token,
-                        ThreadLeaseRecord.run_id == lease.run_id,
-                        ThreadLeaseRecord.expires_at > now,
-                    )
-                    .values(updated_at=now)
-                )
-                if not affected_rows(owned):
-                    return False
-                conditions.extend(
-                    [
-                        AgentRunRecord.status == "running",
-                        AgentRunRecord.run_id == lease.run_id,
-                        AgentRunRecord.owner_instance_id == lease.owner_instance_id,
-                        AgentRunRecord.fencing_token == lease.fencing_token,
-                    ]
-                )
-            result = await session.execute(
-                update(AgentRunRecord)
-                .where(*conditions)
-                .values(
-                    status=status,
-                    interrupt_ids=list(interrupt_ids or []),
-                    terminal_reason=terminal_reason,
-                )
-            )
-            changed = bool(affected_rows(result))
-            if changed and superseded_record_id is not None:
-                await session.execute(
-                    update(AgentRunRecord)
-                    .where(
-                        AgentRunRecord.id == superseded_record_id,
-                        AgentRunRecord.status == "interrupted",
-                    )
-                    .values(status="resumed", interrupt_ids=[])
-                )
-            return changed
-
-    async def get_paused_agent_run(
-        self,
-        *,
-        workspace_id: str,
-        agent_id: str,
-        user_id: str,
-        external_thread_id: str,
-    ) -> StoredAgentRun | None:
-        statement = (
-            select(AgentRunRecord)
-            .where(
-                AgentRunRecord.workspace_id == workspace_id,
-                AgentRunRecord.agent_id == agent_id,
-                AgentRunRecord.user_id == user_id,
-                AgentRunRecord.external_thread_id == external_thread_id,
-                AgentRunRecord.status == "interrupted",
-            )
-            .order_by(AgentRunRecord.updated_at.desc(), AgentRunRecord.created_at.desc())
-            .limit(1)
-        )
-        async with self.database.session() as session:
-            record = await session.scalar(statement)
-            return self._stored_run(record) if record is not None else None
-
-    async def request_run_cancellation(
-        self,
-        *,
-        workspace_id: str,
-        agent_id: str,
-        run_id: str,
-        user_id: str | None = None,
-        external_thread_id: str | None = None,
-    ) -> int:
-        conditions = [
-            AgentRunRecord.workspace_id == workspace_id,
-            AgentRunRecord.agent_id == agent_id,
-            AgentRunRecord.run_id == run_id,
-            AgentRunRecord.status == "running",
-        ]
-        if external_thread_id is not None:
-            conditions.append(AgentRunRecord.external_thread_id == external_thread_id)
-        if user_id is not None:
-            conditions.append(AgentRunRecord.user_id == user_id)
-        statement = select(AgentRunRecord).where(*conditions)
-        async with self.database.session() as session, session.begin():
-            records = list((await session.scalars(statement)).all())
-            if len(records) > 1:
-                raise RunConflictError(
-                    "run id is ambiguous; provide a user identity and thread_id",
-                    details={"run_id": run_id},
-                )
-            for record in records:
-                record.cancel_requested = True
-            return len(records)
-
-    async def is_run_cancellation_requested(self, record_id: str) -> bool:
-        async with self.database.session() as session:
-            record = await session.get(AgentRunRecord, record_id)
-            return bool(record and record.cancel_requested)
-
     async def put_a2a_task(
         self,
         *,
@@ -992,7 +583,7 @@ class SystemRepository:
         task: dict[str, Any],
         owner_instance_id: str | None = None,
     ) -> StoredA2ATask:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             record = await session.get(A2ATaskRecord, task_id)
             if record is None:
                 record = A2ATaskRecord(
@@ -1029,7 +620,7 @@ class SystemRepository:
                     record.run_id == run_id
                     or (record.state == "input-required" and state == "working")
                 ):
-                    await session.execute(
+                    changed = await session.execute(
                         update(A2ATaskRecord)
                         .where(
                             A2ATaskRecord.id == task_id,
@@ -1045,7 +636,8 @@ class SystemRepository:
                             updated_at=datetime.now(UTC),
                         )
                     )
-                    await session.refresh(record)
+                    if not affected_rows(changed):
+                        await session.refresh(record)
             return self._stored_a2a_task(record)
 
     async def get_a2a_task(
@@ -1089,7 +681,7 @@ class SystemRepository:
             A2ATaskRecord.agent_id == agent_id,
             A2ATaskRecord.access_key_id == access_key_id,
         )
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             await session.execute(statement)
 
     async def list_a2a_tasks(
@@ -1160,25 +752,6 @@ class SystemRepository:
         )
 
     @staticmethod
-    def _stored_run(record: AgentRunRecord) -> StoredAgentRun:
-        return StoredAgentRun(
-            id=record.id,
-            run_id=record.run_id,
-            agent_id=record.agent_id,
-            user_id=record.user_id,
-            external_thread_id=record.external_thread_id,
-            internal_thread_id=record.internal_thread_id,
-            config_generation=record.config_generation,
-            status=record.status,
-            cancel_requested=record.cancel_requested,
-            interrupt_ids=tuple(record.interrupt_ids or []),
-            owner_instance_id=record.owner_instance_id,
-            fencing_token=record.fencing_token,
-            terminal_reason=record.terminal_reason,
-            parent_run_id=record.parent_run_id,
-        )
-
-    @staticmethod
     def tool_execution_id(
         *,
         workspace_id: str,
@@ -1224,7 +797,7 @@ class SystemRepository:
         result: dict[str, Any],
         status: str = "executed",
     ) -> StoredToolExecution:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             record = await session.get(ToolExecutionRecord, record_id)
             if record is None:
                 record = ToolExecutionRecord(
@@ -1252,7 +825,7 @@ class SystemRepository:
         )
 
     async def set_tool_execution_status(self, record_id: str, status: str) -> None:
-        async with self.database.session() as session, session.begin():
+        async with self._write_transaction() as session:
             record = await session.get(ToolExecutionRecord, record_id)
             if record is not None:
                 record.status = status

@@ -8,11 +8,15 @@ import os
 import socket
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from anyio import CancelScope
+
 from meldfabric.agents.concurrency import KeyedAsyncLock
+from meldfabric.agents.coordination import RunCoordinator
+from meldfabric.agents.execution import stream_events
 from meldfabric.agents.logging_hooks import RunLog
 from meldfabric.agents.types import ActiveRun, NativeExecutionResult, PausedRun
 from meldfabric.domain.identity import identity_digest
@@ -24,31 +28,25 @@ from meldfabric.errors import (
     RunAlreadyActiveError,
     RunCancelledError,
     RunConflictError,
-    RunIdAlreadyUsedError,
     RunLeaseLostError,
     RunNotFoundError,
     ServiceSuspendedError,
-    ThreadAwaitingResumeError,
     ThreadBusyError,
     public_run_error,
 )
 from meldfabric.identity import UserIdentity
 from meldfabric.runtime.logging import log_context, log_event, resource_name
-from meldfabric.storage import RuntimeLease
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from meldfabric.agents.native_compiler import StrandsCompiledExecutable
     from meldfabric.app import AgentKit
+    from meldfabric.config.models import WorkspaceConfig
     from meldfabric.storage import SystemRepository
 
 
 class AgentRuntimeManager:
-    lease_ttl_seconds = 45
-    lease_renew_interval_seconds = 10
-    lease_abort_margin_seconds = 10
-    coordination_io_timeout_seconds = 5
     instance_heartbeat_interval_seconds = 3
 
     def __init__(self, agent_kit: AgentKit, *, config_dir: Path) -> None:
@@ -56,7 +54,6 @@ class AgentRuntimeManager:
         self.config_dir = config_dir
         self._compiled: dict[tuple[int, str, str, int, int], StrandsCompiledExecutable] = {}
         self._locks: dict[tuple[int, str, str, int, int], asyncio.Lock] = {}
-        self._active_runs: dict[tuple[str, str, str, str], ActiveRun] = {}
         self._paused_runs: dict[tuple[str, str, str], PausedRun] = {}
         # Runtime state is owned by a logical Agent thread.  A keyed lock keeps
         # start/resume/finish transitions atomic for that thread without serializing
@@ -64,6 +61,7 @@ class AgentRuntimeManager:
         # remains the responsibility of the database-backed thread lease.
         self._run_locks: KeyedAsyncLock[tuple[str, str, str]] = KeyedAsyncLock()
         self.instance_id = f"inst_{uuid.uuid4().hex}"
+        self.coordinator = RunCoordinator(self.instance_id)
         self._hostname = socket.gethostname()
         self._process_id = os.getpid()
         self._instance_heartbeat_task: asyncio.Task[None] | None = None
@@ -85,7 +83,7 @@ class AgentRuntimeManager:
 
     @property
     def active_run_count(self) -> int:
-        return len(self._active_runs)
+        return len(self.coordinator.active)
 
     @property
     def started(self) -> bool:
@@ -101,6 +99,7 @@ class AgentRuntimeManager:
                 self.agent_kit.runtime_config
             )
             await self._register_instance(repository)
+            self.coordinator.start(repository)
             self._instance_heartbeat_task = asyncio.create_task(
                 self._instance_heartbeat_loop(repository),
                 name=f"meldfabric-runtime-heartbeat-{self.instance_id}",
@@ -118,6 +117,9 @@ class AgentRuntimeManager:
             self._lifecycle_references -= 1
         if self._lifecycle_references > 0:
             return
+        await self.coordinator.close()
+        self._compiled.clear()
+        self._locks.clear()
         task = self._instance_heartbeat_task
         self._instance_heartbeat_task = None
         maintenance = self._maintenance_task
@@ -126,7 +128,10 @@ class AgentRuntimeManager:
         for item in tasks:
             item.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            _, pending = await asyncio.wait(tasks, timeout=5)
+            if pending:
+                logger.error("Worker maintenance did not stop in time")
+        await self.agent_kit.model_adapters.prune_clients(set())
         secrets = self.agent_kit.storage.secrets
         if secrets is not None:
             try:
@@ -152,7 +157,7 @@ class AgentRuntimeManager:
 
     async def _instance_heartbeat_loop(self, repository: SystemRepository) -> None:
         failures = 0
-        while True:
+        while self._lifecycle_references:
             try:
                 await asyncio.sleep(self.instance_heartbeat_interval_seconds)
                 suspended = await repository.runtime_instance_is_suspended(self.instance_id)
@@ -193,7 +198,7 @@ class AgentRuntimeManager:
     async def _maintenance_loop(self, repository: SystemRepository) -> None:
         """Run eventual-consistency work outside the liveness heartbeat."""
 
-        while True:
+        while self._lifecycle_references:
             await asyncio.sleep(self.maintenance_interval_seconds)
             try:
                 await self.agent_kit.asynchronize_configuration()
@@ -476,58 +481,25 @@ class AgentRuntimeManager:
                 "meldfabric.run.id": run_id,
             }
             session_identity = (snapshot.config.workspace.id, endpoint_id, user_id, thread_id)
-            internal_thread_id = "meldfabric_" + identity_digest(*session_identity)
-            system_repository = self.agent_kit.storage.ready_system_for(snapshot.revision)
-            async with self._exclusive_thread(
-                snapshot.config.workspace.id,
-                endpoint_id,
-                user_id,
-                thread_id,
+            control = await self._register_run(
+                pause_key=pause_key,
                 run_id=run_id,
-            ) as lease:
-                if system_repository is not None:
-                    # Preserve earlier checkpoints only when their recorded owner matches
-                    # all identity fields; a delimiter collision must never adopt them.
-                    existing_thread = await system_repository.find_agent_session(
-                        workspace_id=snapshot.config.workspace.id,
-                        agent_id=endpoint_id,
-                        user_id=user_id,
-                        external_thread_id=thread_id,
-                    )
-                    if existing_thread is not None:
-                        internal_thread_id = existing_thread
-                    await system_repository.record_agent_session(
-                        workspace_id=snapshot.config.workspace.id,
-                        agent_id=endpoint_id,
-                        user_id=user_id,
-                        external_thread_id=thread_id,
-                        internal_thread_id=internal_thread_id,
-                        session_database_ref=session_database_ref,
-                        memory_database_ref=(
-                            agent.memory_manager.database_ref
-                            if agent.memory_manager is not None
-                            else None
-                        ),
-                    )
+                resume=resume_entries is not None,
+                revision=selected_revision,
+                workspace_id=snapshot.config.workspace.id,
+                repository=self.agent_kit.storage.for_revision(snapshot.revision).system,
+                session_database_ref=session_database_ref,
+                memory_database_ref=agent.memory_manager.database_ref
+                if agent.memory_manager
+                else None,
+            )
+            internal_thread_id = control.internal_thread_id
+            try:
                 effective_input = runtime_input
                 if resume_entries is not None:
                     effective_input = await compiled.resume_input(
-                        resume_entries,
-                        user_id=user_id,
-                        thread_id=internal_thread_id,
+                        resume_entries, user_id=user_id, thread_id=internal_thread_id
                     )
-                control = await self._register_run(
-                    run_id=run_id,
-                    endpoint_id=endpoint_id,
-                    user_id=user_id,
-                    thread_id=thread_id,
-                    resume=resume_entries is not None,
-                    revision=selected_revision,
-                    workspace_id=snapshot.config.workspace.id,
-                    internal_thread_id=internal_thread_id,
-                    system_repository=system_repository,
-                    lease=lease,
-                )
                 target = orchestration if endpoint.target_type == "orchestration" else agent
                 verb = "resumed" if resume_entries is not None else "started"
                 if resume_entries is not None:
@@ -555,111 +527,74 @@ class AgentRuntimeManager:
                     endpoint_id=endpoint_id,
                     run_id=run_id,
                     origin_run_id=control.origin_run_id,
+                    control=control,
                 ).__aiter__()
-                events: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=1)
-
-                async def consume_stream() -> None:
-                    """Keep every Strands ``anext`` call in one asyncio context.
-
-                    Strands and OpenTelemetry attach context variables for the lifetime of
-                    an async generator.  Calling successive ``anext`` operations from newly
-                    created tasks detaches those tokens in a different context.  A dedicated
-                    producer task preserves the context while this method independently waits
-                    for distributed cancellation requests.
-                    """
-
-                    try:
-                        async for streamed_item in iterator:
-                            await events.put(("item", streamed_item))
-                    except asyncio.CancelledError:
-                        raise
-                    except BaseException as exc:
-                        await events.put(("error", exc))
-                    else:
-                        await events.put(("done", None))
-                    finally:
-                        close = getattr(iterator, "aclose", None)
-                        if close is not None:
-                            await close()
-
-                # Tasks copy context at creation. Never hold a ContextVar token across
-                # generator yields, as the caller may advance it from a different task.
-                with activity.observe(snapshot.revision):
-                    producer = asyncio.create_task(
-                        consume_stream(),
-                        name=f"meldfabric-strands-stream-{run_id}",
-                    )
-                cancellation = asyncio.create_task(self._wait_for_cancellation(control))
-                next_event: asyncio.Task[tuple[str, Any]] | None = None
-                try:
-                    while True:
-                        next_event = asyncio.create_task(events.get())
-                        done, _pending = await asyncio.wait(
-                            {next_event, cancellation},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if cancellation in done:
-                            next_event.cancel()
-                            await asyncio.gather(next_event, return_exceptions=True)
-                            producer.cancel()
-                            await asyncio.gather(producer, return_exceptions=True)
-                            if control.abort_error is not None:
-                                raise control.abort_error
-                            raise RunCancelledError(
-                                f"run {run_id!r} was cancelled",
-                                details={"run_id": run_id},
-                            )
-                        event_kind, item = next_event.result()
-                        if event_kind == "done":
-                            if terminal is not None:
-                                for interrupt in terminal.interrupts:
-                                    interrupt_id = interrupt.get("id") or interrupt.get(
-                                        "interruptId"
-                                    )
-                                    if interrupt_id:
-                                        interrupt_ids.add(str(interrupt_id))
-                            completed = True
-                            break
-                        if event_kind == "error":
-                            raise item
+                async with aclosing(stream_events(iterator, control, activity)) as events:
+                    async for item in events:
                         if isinstance(item, NativeExecutionResult):
                             terminal = item
                         else:
                             yield item
-                finally:
-                    cancellation.cancel()
-                    await asyncio.gather(cancellation, return_exceptions=True)
-                    if next_event is not None and not next_event.done():
-                        next_event.cancel()
-                        await asyncio.gather(next_event, return_exceptions=True)
-                    if not producer.done():
-                        producer.cancel()
-                    await asyncio.gather(producer, return_exceptions=True)
-                    try:
-                        finished = await self._finish_run(
-                            control,
-                            pause_key=pause_key,
-                            revision=snapshot.revision,
-                            interrupt_ids=interrupt_ids,
-                            completed=completed,
-                            was_resume=resume_entries is not None,
-                        )
-                    except Exception:
-                        if completed:
-                            raise
-                        logger.exception("Failed to persist the outcome of run %s", run_id)
-                    else:
-                        if finished and not interrupt_ids and (completed or resume_entries is None):
-                            try:
-                                await self.agent_kit.remote_agents.close_interactions(
-                                    snapshot.config, internal_thread_id
-                                )
-                            except Exception:
-                                logger.exception(
-                                    "Failed to close remote interactions for %s", run_id
-                                )
+                if terminal is not None:
+                    interrupt_ids = {
+                        str(key)
+                        for interrupt in terminal.interrupts
+                        if (key := interrupt.get("id") or interrupt.get("interruptId"))
+                    }
+                completed = True
+            finally:
+                with CancelScope(shield=True):
+                    await self._finalize_run(
+                        control,
+                        snapshot.config,
+                        interrupt_ids=interrupt_ids,
+                        completed=completed,
+                        was_resume=resume_entries is not None,
+                    )
             if terminal is not None:
                 yield terminal
+
+    async def _finalize_run(
+        self,
+        control: ActiveRun,
+        config: WorkspaceConfig,
+        *,
+        interrupt_ids: set[str],
+        completed: bool,
+        was_resume: bool,
+    ) -> None:
+        if control.abandoned:
+            self.coordinator.remove(control)
+            return
+
+        try:
+            if (
+                config.resources.remote_agents
+                and not interrupt_ids
+                and (completed or not was_resume)
+                and control.abort_error is None
+            ):
+                async with asyncio.timeout(5):
+                    await self.agent_kit.remote_agents.close_interactions(
+                        config, control.internal_thread_id
+                    )
+        except Exception:
+            logger.exception("Failed to close remote interactions for %s", control.run_id)
+        finally:
+            self.coordinator.remove(control)
+            try:
+                await self._finish_run(
+                    control,
+                    interrupt_ids=interrupt_ids if control.abort_error is None else set(),
+                    completed=completed and control.abort_error is None,
+                    was_resume=was_resume,
+                )
+            except Exception:
+                if completed:
+                    raise
+                logger.exception("Failed to persist the outcome of run %s", control.run_id)
+        if completed and control.abort_error is not None:
+            raise control.abort_error
 
     @asynccontextmanager
     async def coordination_lease(self, scope: str, key: str, *, ttl_seconds: int = 45):
@@ -686,7 +621,6 @@ class AgentRuntimeManager:
         ttl_seconds: int | None = None,
     ):
         repository = await self.agent_kit.storage.control_repository(self.agent_kit.runtime_config)
-        await self._register_instance(repository)
         lease = await repository.acquire_thread_lease(
             workspace_id=workspace_id,
             agent_id=endpoint_id,
@@ -694,7 +628,7 @@ class AgentRuntimeManager:
             external_thread_id=thread_id,
             owner_instance_id=self.instance_id,
             run_id=run_id or f"lease_{uuid.uuid4().hex}",
-            ttl_seconds=ttl_seconds or self.lease_ttl_seconds,
+            ttl_seconds=ttl_seconds or self.coordinator.ttl_seconds,
         )
         try:
             yield lease
@@ -809,102 +743,36 @@ class AgentRuntimeManager:
         user_id: str | None = None,
         thread_id: str | None = None,
     ) -> None:
-        lock_key: tuple[str, str, str] | None = None
-        if thread_id is not None and user_id is not None:
-            lock_key = (endpoint_id, user_id, thread_id)
-        else:
-            # A caller may omit ``thread_id`` when its run id is unambiguous.  Use the
-            # local run index to recover the same session-scoped lock when possible;
-            # a run owned by another process is coordinated by the database update.
-            matches = self._matching_active_runs(
-                run_id,
-                endpoint_id=endpoint_id,
-                user_id=user_id,
-                thread_id=thread_id,
-            )
-            if len(matches) > 1:
-                raise RunConflictError(
-                    "run id is ambiguous; provide user identity and thread_id",
-                    details={"run_id": run_id, "endpoint_id": endpoint_id},
-                )
-            if len(matches) == 1:
-                matched = matches[0]
-                lock_key = (matched.endpoint_id, matched.user_id, matched.thread_id)
+        # Only a fully scoped identity is unique across workers. For partial
+        # identities the database must check ambiguity even when a local run fits.
+        if user_id is not None and thread_id is not None:
+            key = endpoint_id, user_id, thread_id
+            async with self._run_locks.hold(key):
+                control = self.coordinator.active.get(key)
+                if control is not None and control.run_id == run_id:
+                    control.request_cancel()
+                    log_event(
+                        "Endpoint",
+                        "Run cancellation requested",
+                        run_id=run_id,
+                        endpoint_id=endpoint_id,
+                    )
+                    return
 
-        if lock_key is None:
-            await self._cancel_run_locked(
-                run_id,
-                endpoint_id=endpoint_id,
-                user_id=user_id,
-                thread_id=thread_id,
-            )
-            return
-        async with self._run_locks.hold(lock_key):
-            await self._cancel_run_locked(
-                run_id,
-                endpoint_id=endpoint_id,
-                user_id=user_id,
-                thread_id=thread_id,
-            )
-
-    async def _cancel_run_locked(
-        self,
-        run_id: str,
-        *,
-        endpoint_id: str,
-        user_id: str | None,
-        thread_id: str | None,
-    ) -> None:
-        matches = self._matching_active_runs(
-            run_id,
-            endpoint_id=endpoint_id,
+        repository = await self.agent_kit.storage.control_repository(self.agent_kit.runtime_config)
+        requested = await repository.request_run_cancellation(
+            workspace_id=self.agent_kit.runtime_config.workspace.id,
+            agent_id=endpoint_id,
             user_id=user_id,
-            thread_id=thread_id,
+            run_id=run_id,
+            external_thread_id=thread_id,
         )
-        if len(matches) > 1:
-            raise RunConflictError(
-                "run id is ambiguous; provide user identity and thread_id",
-                details={"run_id": run_id, "endpoint_id": endpoint_id},
-            )
-        # Notify a run owned by this process before waiting for database I/O.  Its
-        # cancellation watcher can stop inference immediately while the durable flag is
-        # propagated for other processes.
-        for control in matches:
-            control.cancel_requested.set()
-
-        persisted = 0
-        for repository in self.agent_kit.storage.all_system_repositories():
-            persisted += await repository.request_run_cancellation(
-                workspace_id=self.agent_kit.runtime_config.workspace.id,
-                agent_id=endpoint_id,
-                user_id=user_id,
-                run_id=run_id,
-                external_thread_id=thread_id,
-            )
-        if not matches and persisted == 0:
+        if not requested:
             raise RunNotFoundError(
                 f"active run {run_id!r} was not found",
                 details={"run_id": run_id, "endpoint_id": endpoint_id},
             )
-
         log_event("Endpoint", "Run cancellation requested", run_id=run_id, endpoint_id=endpoint_id)
-
-    def _matching_active_runs(
-        self,
-        run_id: str,
-        *,
-        endpoint_id: str,
-        user_id: str | None,
-        thread_id: str | None,
-    ) -> list[ActiveRun]:
-        return [
-            item
-            for item in self._active_runs.values()
-            if item.run_id == run_id
-            and item.endpoint_id == endpoint_id
-            and (user_id is None or item.user_id == user_id)
-            and (thread_id is None or item.thread_id == thread_id)
-        ]
 
     async def abandon_interrupted_run(
         self,
@@ -942,8 +810,12 @@ class AgentRuntimeManager:
             await compiled.abandon_interrupt(user_id=user_id, thread_id=internal_thread_id)
             config = self.agent_kit.snapshots.snapshot(paused.revision).config
             await self.agent_kit.remote_agents.close_interactions(config, internal_thread_id)
-            if repository is not None and paused.record_id is not None:
-                await repository.finish_agent_run(paused.record_id, status="cancelled")
+            if (
+                repository is not None
+                and paused.record_id is not None
+                and not await repository.finish_agent_run(paused.record_id, status="cancelled")
+            ):
+                raise RunConflictError("the interrupted run is no longer available")
             self._paused_runs.pop(pause_key)
             self.agent_kit.snapshots.release(paused.revision)
         log_event("Interaction", "Interrupt abandoned", run_id=run_id, endpoint_id=endpoint_id)
@@ -952,139 +824,109 @@ class AgentRuntimeManager:
     async def _register_run(
         self,
         *,
+        pause_key: tuple[str, str, str],
         run_id: str,
-        endpoint_id: str,
-        user_id: str,
-        thread_id: str,
         resume: bool,
         revision: int,
         workspace_id: str,
-        internal_thread_id: str,
-        system_repository: SystemRepository | None,
-        lease: RuntimeLease,
+        repository: SystemRepository,
+        session_database_ref: str | None,
+        memory_database_ref: str | None,
     ) -> ActiveRun:
-        pause_key = (endpoint_id, user_id, thread_id)
+        endpoint_id, user_id, thread_id = pause_key
         async with self._run_locks.hold(pause_key):
-            if any(
-                item.run_id == run_id
-                and item.endpoint_id == endpoint_id
-                and item.user_id == user_id
-                and item.thread_id == thread_id
-                for item in self._active_runs.values()
-            ):
-                raise RunAlreadyActiveError(
-                    f"run id {run_id!r} is already active",
-                    details={"run_id": run_id},
-                )
-            if any(
-                item.endpoint_id == endpoint_id
-                and item.user_id == user_id
-                and item.thread_id == thread_id
-                for item in self._active_runs.values()
-            ):
+            current = self.coordinator.active.get(pause_key)
+            if current is not None:
+                if current.run_id == run_id:
+                    raise RunAlreadyActiveError(
+                        f"run id {run_id!r} is already active", details={"run_id": run_id}
+                    )
                 raise ThreadBusyError(
                     "another run is already active for this Agent thread",
-                    details={"endpoint_id": endpoint_id, "thread_id": thread_id},
-                )
-            paused, _ = await self._paused_run_locked(pause_key)
-            if resume and (paused is None or paused.revision != revision):
-                raise RunConflictError("the interrupted run revision is no longer available")
-            if not resume and paused is not None:
-                raise ThreadAwaitingResumeError(
-                    "the thread has a pending interrupt",
                     details={
                         "endpoint_id": endpoint_id,
                         "thread_id": thread_id,
-                        "paused_run_id": paused.run_id,
+                        "active_run_id": current.run_id,
                     },
                 )
+            paused = None
+            if resume:
+                paused, _ = await self._paused_run_locked(pause_key)
+                if paused is None or paused.revision != revision or paused.record_id is None:
+                    raise RunConflictError("the interrupted run revision is no longer available")
+            started = time.monotonic()
+            lease, record = await repository.admit_run(
+                workspace_id=workspace_id,
+                agent_id=endpoint_id,
+                user_id=user_id,
+                external_thread_id=thread_id,
+                owner_instance_id=self.instance_id,
+                run_id=run_id,
+                config_generation=revision,
+                ttl_seconds=self.coordinator.ttl_seconds,
+                session_database_ref=session_database_ref,
+                memory_database_ref=memory_database_ref,
+                resume_record_id=paused.record_id if paused else None,
+            )
+            if not resume and (stale := self._paused_runs.pop(pause_key, None)):
+                self.agent_kit.snapshots.release(stale.revision)
             control = ActiveRun(
                 run_id=run_id,
                 endpoint_id=endpoint_id,
                 user_id=user_id,
-                thread_id=thread_id,
-                cancel_requested=asyncio.Event(),
+                record_id=record.id,
+                system_repository=repository,
                 lease=lease,
-                origin_run_id=(
-                    paused.origin_run_id or paused.run_id if resume and paused else None
-                ),
+                revision=revision,
+                thread_id=thread_id,
+                internal_thread_id=record.internal_thread_id,
+                origin_run_id=record.parent_run_id,
             )
-            if system_repository is not None:
-                stored = await system_repository.start_agent_run(
-                    workspace_id=workspace_id,
-                    agent_id=endpoint_id,
-                    user_id=user_id,
-                    external_thread_id=thread_id,
-                    internal_thread_id=internal_thread_id,
-                    run_id=run_id,
-                    config_generation=revision,
-                    parent_run_id=control.origin_run_id,
-                    owner_instance_id=self.instance_id,
-                    fencing_token=lease.fencing_token,
-                )
-                if stored is None:
-                    raise RunIdAlreadyUsedError(
-                        "run id has already been used on this thread",
-                        details={"run_id": run_id, "thread_id": thread_id},
-                    )
-                control.record_id = stored.id
-                control.system_repository = system_repository
-            active_key = (endpoint_id, user_id, thread_id, run_id)
-            self._active_runs[active_key] = control
+            self.coordinator.add(control, started)
             return control
 
     async def _finish_run(
         self,
         control: ActiveRun,
         *,
-        pause_key: tuple[str, str, str],
-        revision: int,
         interrupt_ids: set[str],
         completed: bool,
         was_resume: bool,
-    ) -> bool:
+    ) -> None:
+        pause_key = control.key
+        revision = control.revision
         async with self._run_locks.hold(pause_key):
-            active_key = (
-                control.endpoint_id,
-                control.user_id,
-                control.thread_id,
-                control.run_id,
-            )
-            self._active_runs.pop(active_key, None)
             previous = self._paused_runs.get(pause_key)
             repository = control.system_repository
-            if repository is not None and control.record_id is not None:
-                if interrupt_ids:
-                    status = "interrupted"
-                elif completed:
-                    status = "completed"
-                elif control.cancel_requested.is_set():
-                    status = "cancelled"
-                else:
-                    status = "failed"
-                finished = await repository.finish_agent_run(
-                    control.record_id,
-                    status=status,
-                    interrupt_ids=sorted(interrupt_ids),
-                    terminal_reason=(
-                        "RUN_LEASE_LOST"
-                        if isinstance(control.abort_error, RunLeaseLostError)
-                        else None
-                    ),
-                    lease=control.lease,
-                    superseded_record_id=(
-                        previous.record_id
-                        if was_resume and (completed or interrupt_ids) and previous is not None
-                        else None
-                    ),
-                )
-                if not finished:
-                    if completed:
-                        raise RunLeaseLostError(
-                            "the run lost its thread lease before the result could be recorded",
-                            details={"run_id": control.run_id},
-                        )
-                    return False
+            if interrupt_ids:
+                status = "interrupted"
+            elif completed:
+                status = "completed"
+            elif control.cancel_requested:
+                status = "cancelled"
+            else:
+                status = "failed"
+            finished = await repository.finish_agent_run(
+                control.record_id,
+                status=status,
+                interrupt_ids=sorted(interrupt_ids),
+                terminal_reason=(
+                    "RUN_LEASE_LOST" if isinstance(control.abort_error, RunLeaseLostError) else None
+                ),
+                lease=control.lease,
+                superseded_record_id=(
+                    previous.record_id
+                    if was_resume and (completed or interrupt_ids) and previous is not None
+                    else None
+                ),
+            )
+            if not finished:
+                if completed:
+                    raise RunLeaseLostError(
+                        "the run lost its thread lease before the result could be recorded",
+                        details={"run_id": control.run_id},
+                    )
+                return
             if interrupt_ids:
                 if previous is None:
                     self.agent_kit.snapshots.retain(revision)
@@ -1097,91 +939,6 @@ class AgentRuntimeManager:
             elif completed and was_resume and previous is not None:
                 self._paused_runs.pop(pause_key, None)
                 self.agent_kit.snapshots.release(previous.revision)
-            return True
-
-    async def _wait_for_cancellation(self, control: ActiveRun) -> None:
-        next_renewal = time.monotonic() + self.lease_renew_interval_seconds
-        last_successful_renewal = time.monotonic()
-        while True:
-            if control.cancel_requested.is_set():
-                return
-            repository = control.system_repository
-            now = time.monotonic()
-            safe_lease_age = max(
-                self.lease_renew_interval_seconds,
-                self.lease_ttl_seconds - self.lease_abort_margin_seconds,
-            )
-            if (
-                repository is not None
-                and control.lease is not None
-                and now - last_successful_renewal >= safe_lease_age
-            ):
-                control.abort_error = RunLeaseLostError(
-                    "the execution lease for this Agent thread was lost",
-                    details={
-                        "run_id": control.run_id,
-                        "endpoint_id": control.endpoint_id,
-                        "thread_id": control.thread_id,
-                    },
-                )
-                control.cancel_requested.set()
-                return
-            if repository is not None and control.lease is not None and now >= next_renewal:
-                lease_rejected = False
-                try:
-                    renewed = await asyncio.wait_for(
-                        repository.renew_thread_lease(
-                            control.lease,
-                            ttl_seconds=self.lease_ttl_seconds,
-                            config_generation=self.agent_kit.snapshots.current.revision,
-                        ),
-                        timeout=self.coordination_io_timeout_seconds,
-                    )
-                except Exception:
-                    renewed = None
-                    logger.exception("Failed to renew thread lease %s", control.lease.id)
-                else:
-                    lease_rejected = renewed is None
-                if renewed is not None:
-                    control.lease = renewed
-                    last_successful_renewal = time.monotonic()
-                elif lease_rejected:
-                    # A completed conditional update returning no row is definitive:
-                    # this owner was fenced or the lease already expired. Unlike an I/O
-                    # failure, there is no safe grace period left.
-                    control.abort_error = RunLeaseLostError(
-                        "the execution lease for this Agent thread was lost",
-                        details={
-                            "run_id": control.run_id,
-                            "endpoint_id": control.endpoint_id,
-                            "thread_id": control.thread_id,
-                        },
-                    )
-                    control.cancel_requested.set()
-                    return
-                next_renewal = time.monotonic() + self.lease_renew_interval_seconds
-            if repository is not None and control.record_id is not None:
-                try:
-                    cancellation_requested = await asyncio.wait_for(
-                        repository.is_run_cancellation_requested(control.record_id),
-                        timeout=self.coordination_io_timeout_seconds,
-                    )
-                except Exception:
-                    # Cancellation polling shares the coordination database with lease
-                    # renewal. A transient outage must not be mistaken for a user cancel;
-                    # the renewal deadline above is the authority for safely aborting.
-                    cancellation_requested = False
-                if cancellation_requested:
-                    control.cancel_requested.set()
-                    return
-            try:
-                await asyncio.wait_for(
-                    control.cancel_requested.wait(),
-                    timeout=min(0.25, self.lease_renew_interval_seconds),
-                )
-            except TimeoutError:
-                continue
-            return
 
     def prune(self) -> None:
         active = set(self.agent_kit.snapshots.active_revisions())
@@ -1193,6 +950,7 @@ class AgentRuntimeManager:
     async def aprune(self) -> None:
         self.prune()
         active = set(self.agent_kit.snapshots.active_revisions())
+        await self.agent_kit.model_adapters.prune_clients(active)
         await self.agent_kit.mcp.prune(active)
         self.agent_kit.remote_agents.prune(active)
         self.agent_kit.tool_registry.prune(active)
@@ -1205,5 +963,6 @@ class AgentRuntimeManager:
             with self.agent_kit.snapshots.pin(revision) as snapshot:
                 yield snapshot
         finally:
-            async with self.agent_kit._async_patch_lock:
-                await self.aprune()
+            if revision not in self.agent_kit.snapshots.active_revisions():
+                async with self.agent_kit._async_patch_lock:
+                    await self.aprune()

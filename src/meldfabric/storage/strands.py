@@ -88,7 +88,7 @@ class SQLStorage:
             raise TypeError("Strands storage payload must be bytes")
         await self.initialize()
         digest = self._key_hash(key)
-        async with self.database.session() as session, session.begin():
+        async with self.database.agent_write() as session:
             record = await session.get(StrandsStorageRecord, (self.namespace, digest))
             if record is None:
                 session.add(
@@ -121,7 +121,7 @@ class SQLStorage:
     async def delete(self, key: str) -> None:
         self._validate_key(key)
         await self.initialize()
-        async with self.database.session() as session, session.begin():
+        async with self.database.agent_write() as session:
             record = await session.get(
                 StrandsStorageRecord,
                 (self.namespace, self._key_hash(key)),
@@ -154,7 +154,7 @@ class SQLStorage:
         """Remove this namespace without touching unrelated MeldFabric data."""
 
         await self.initialize()
-        async with self.database.session() as session, session.begin():
+        async with self.database.agent_write() as session:
             await session.execute(
                 delete(StrandsStorageRecord).where(StrandsStorageRecord.namespace == self.namespace)
             )

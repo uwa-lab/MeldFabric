@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import (
     JSON,
     Boolean,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -169,6 +170,10 @@ class PlaygroundMessageRecord(Base):
 
 class AgentRunRecord(Base):
     __tablename__ = "meldfabric_agent_runs"
+    __table_args__ = (
+        Index("ix_run_owner_cancel", "owner_instance_id", "cancel_requested", "status"),
+        Index("ix_run_thread_status", "external_thread_id", "user_id", "status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(String(128), index=True)

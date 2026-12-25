@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 @dataclass(slots=True)
 class StorageRevision:
     revision: int
-    system: SystemRepository | None = None
+    system: SystemRepository
     secrets: GenerationSecretRepository | None = None
     issues: list[dict[str, Any]] = field(default_factory=list)
 

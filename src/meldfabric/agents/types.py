@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from meldfabric.domain.serialization import jsonable
+from meldfabric.errors import RunLeaseLostError
 
 if TYPE_CHECKING:
     from meldfabric.storage import RuntimeLease, SystemRepository
@@ -50,12 +53,38 @@ class ActiveRun:
     endpoint_id: str
     user_id: str
     thread_id: str
-    cancel_requested: asyncio.Event
-    record_id: str | None = None
-    system_repository: SystemRepository | None = None
-    lease: RuntimeLease | None = None
-    abort_error: Exception | None = None
+    record_id: str
+    revision: int
+    system_repository: SystemRepository
+    lease: RuntimeLease
+    internal_thread_id: str
     origin_run_id: str | None = None
+    abort_error: Exception | None = None
+    abandoned: bool = False
+    cancel_requested: bool = False
+    cancel_native: Callable[[], None] | None = None
+    deadline: asyncio.TimerHandle | None = None
+    write_until: float = 0.0
+    events: asyncio.Queue[tuple[str, Any]] = field(default_factory=lambda: asyncio.Queue(maxsize=1))
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.endpoint_id, self.user_id, self.thread_id
+
+    def check_writer(self) -> None:
+        if time.monotonic() >= self.write_until or self.abort_error is not None or self.abandoned:
+            raise RunLeaseLostError("the run no longer owns this session")
+
+    def request_cancel(self, error: Exception | None = None) -> None:
+        if error is not None:
+            self.abort_error = error
+        if self.cancel_requested:
+            return
+        self.cancel_requested = True
+        if self.events.empty():
+            self.events.put_nowait(("cancel", None))
+        if self.cancel_native is not None:
+            self.cancel_native()
 
 
 __all__ = ["ActiveRun", "NativeExecutionResult", "PausedRun"]

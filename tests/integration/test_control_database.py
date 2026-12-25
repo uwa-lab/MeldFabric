@@ -197,3 +197,58 @@ def test_import_from_sqlite_on_server_database(server_database, tmp_path) -> Non
         )
         assert result.json()["applied"]
         assert target.config.workspace.id != local.config.workspace.id
+
+
+@pytest.mark.asyncio
+async def test_concurrent_run_transactions_on_default_isolation(server_database, tmp_path):
+    """Exercise the real drivers and default isolation, including MySQL next-key locks."""
+    import asyncio
+
+    from meldfabric.config.database import ControlDatabaseSpec
+    from meldfabric.errors import ThreadBusyError
+    from meldfabric.storage import AsyncDatabase, SystemRepository
+
+    with server_database.connect() as conn:
+        upgrade_control_schema(conn)
+    database = AsyncDatabase(ControlDatabaseSpec.resolve(server_database.url, state_dir=tmp_path))
+    repository = SystemRepository(database)
+
+    async def admit(thread, run):
+        return await repository.admit_run(
+            workspace_id="workspace",
+            agent_id="endpoint",
+            user_id="user",
+            external_thread_id=thread,
+            owner_instance_id="worker",
+            run_id=run,
+            ttl_seconds=45,
+            config_generation=1,
+            session_database_ref=None,
+            memory_database_ref=None,
+            resume_record_id=None,
+        )
+
+    async def complete(pair):
+        lease, record = pair
+        assert await repository.finish_agent_run(record.id, status="completed", lease=lease)
+
+    try:
+        async with asyncio.timeout(20):
+            active = await asyncio.gather(*(admit(str(i), str(i)) for i in range(100)))
+            with pytest.raises(ThreadBusyError):
+                await admit("1", "another")
+            leases = [lease for lease, _ in active]
+            assert await repository.renew_thread_leases("worker", leases, ttl_seconds=45) == {
+                lease.id for lease in leases
+            }
+            assert (
+                await repository.request_run_cancellation(
+                    workspace_id="workspace", agent_id="endpoint", run_id="3"
+                )
+                == 1
+            )
+            assert await repository.cancellation_requests("worker") == {active[3][1].id}
+            await asyncio.gather(*(complete(pair) for pair in active))
+            assert not (await repository.runtime_coordination_status())["active_leases"]
+    finally:
+        await database.close()

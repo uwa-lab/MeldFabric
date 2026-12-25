@@ -121,7 +121,7 @@ class SQLMemoryStore(MemoryStore):
         # Extraction retries are at-least-once. Content identity makes the default
         # SQL store idempotent without collapsing the same sentence across users.
         entry_hash = self._digest(value)
-        async with self.database.session() as session, session.begin():
+        async with self.database.agent_write() as session:
             record = await session.get(
                 StrandsMemoryRecord,
                 (self.namespace, self._scope_hash, entry_hash),
@@ -148,7 +148,7 @@ class SQLMemoryStore(MemoryStore):
         """Delete only this Agent/user scope."""
 
         await self.initialize()
-        async with self.database.session() as session, session.begin():
+        async with self.database.agent_write() as session:
             await session.execute(
                 delete(StrandsMemoryRecord).where(
                     StrandsMemoryRecord.namespace == self.namespace,

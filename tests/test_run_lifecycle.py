@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import copy_context
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from meldfabric.agents.concurrency import KeyedAsyncLock
 from meldfabric.agents.types import NativeExecutionResult
-from meldfabric.errors import RunLeaseLostError, ThreadBusyError
+from meldfabric.errors import (
+    ControlDatabaseUnavailableError,
+    RunCancelledError,
+    RunConflictError,
+    RunLeaseLostError,
+    ThreadBusyError,
+)
+from meldfabric.storage.strands import SQLStorage
 from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
 from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
@@ -22,6 +31,109 @@ class BlockingModel(ScriptedStrandsModel):
         await self.release.wait()
         async for event in super().stream(*args, **kwargs):
             yield event
+
+
+def start_inference(kit, name: str):
+    return asyncio.create_task(
+        kit.agent_runtime.invoke(
+            "endpoint_agent",
+            [{"role": "user", "content": "hello"}],
+            user_id="user",
+            thread_id=name,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_blocked_worker_poll_does_not_delay_inference_or_lease_renewal(tmp_path, monkeypatch):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    model = BlockingModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    coordinator = kit.agent_runtime.coordinator
+    coordinator.poll_seconds = coordinator.renewal_seconds = 0.02
+    entered, renewed, release_poll = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    async with kit._runtime_lifespan():
+        repository = kit.storage.system
+        renew = repository.renew_thread_leases
+
+        async def stalled_poll(owner):
+            entered.set()
+            await release_poll.wait()
+            return set()
+
+        async def observe_renewal(owner, leases, **kwargs):
+            result = await renew(owner, leases, **kwargs)
+            if len(result) == 4:
+                renewed.set()
+            return result
+
+        monkeypatch.setattr(repository, "cancellation_requests", stalled_poll)
+        monkeypatch.setattr(repository, "renew_thread_leases", observe_renewal)
+        tasks = [start_inference(kit, str(i)) for i in range(4)]
+        try:
+            async with asyncio.timeout(5):
+                await entered.wait()
+                await renewed.wait()
+                model.release.set()
+                await asyncio.gather(*tasks)
+                assert not coordinator.active
+                assert not (await repository.runtime_coordination_status())["active_leases"]
+        finally:
+            release_poll.set()
+            model.release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_worker_batch_cancels_only_the_selected_remote_run(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    model = BlockingModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    other = prepare_test_kit(state_dir=tmp_path)
+    other.model_adapters.register(ScriptedModelAdapter(ScriptedStrandsModel()))
+    kit.agent_runtime.coordinator.poll_seconds = 0.03
+    async with kit._runtime_lifespan(), other._runtime_lifespan(), asyncio.timeout(8):
+        target = start_inference(kit, "target")
+        await model.started.wait()
+        sibling = start_inference(kit, "sibling")
+        try:
+            control = kit.agent_runtime.coordinator.active["endpoint_agent", "user", "target"]
+            await other.agent_runtime.cancel_run(
+                control.run_id, endpoint_id="endpoint_agent", user_id="user", thread_id="target"
+            )
+            with pytest.raises(RunCancelledError):
+                await target
+            assert not sibling.done()
+            model.release.set()
+            await sibling
+            await start_inference(kit, "target")
+            assert not kit.agent_runtime.active_run_count
+        finally:
+            model.release.set()
+            await asyncio.gather(target, sibling, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_lease_deadline_is_independent_of_blocked_database(tmp_path, monkeypatch):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    model = BlockingModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    coordinator = kit.agent_runtime.coordinator
+    coordinator.renewal_seconds = 0.02
+    coordinator.abort_margin_seconds = coordinator.ttl_seconds - 0.5
+    blocked = asyncio.Event()
+    async with kit._runtime_lifespan(), asyncio.timeout(4):
+
+        async def stall(*args, **kwargs):
+            blocked.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(kit.storage.system, "renew_thread_leases", stall)
+        task = start_inference(kit, "guarded")
+        await blocked.wait()
+        with pytest.raises(RunLeaseLostError):
+            await task
+        assert not coordinator.active
 
 
 @pytest.mark.asyncio
@@ -155,7 +267,7 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
     await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
     await kit.storage.initialize(kit.runtime_config)
     repository = await kit.storage.control_repository(kit.runtime_config)
-    lease = await repository.acquire_thread_lease(
+    lease, run = await repository.admit_run(
         workspace_id=kit.runtime_config.workspace.id,
         agent_id="endpoint_agent",
         user_id="user-one",
@@ -163,20 +275,12 @@ async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_pat
         owner_instance_id="dead-pod",
         run_id="dead-run",
         ttl_seconds=0,  # Expired at the database clock boundary.
+        config_generation=kit.runtime_config.config_generation,
+        session_database_ref=None,
+        memory_database_ref=None,
+        resume_record_id=None,
     )
     assert lease.owner_instance_id == "dead-pod"
-    run = await repository.start_agent_run(
-        workspace_id=lease.workspace_id,
-        agent_id=lease.agent_id,
-        user_id=lease.user_id,
-        external_thread_id=lease.thread_id,
-        internal_thread_id="crashed-thread",
-        run_id=lease.run_id,
-        config_generation=kit.runtime_config.config_generation,
-        owner_instance_id=lease.owner_instance_id,
-        fencing_token=lease.fencing_token,
-    )
-    assert run is not None
     recovered = await repository.acquire_thread_lease(
         workspace_id=kit.runtime_config.workspace.id,
         agent_id="endpoint_agent",
@@ -245,3 +349,114 @@ async def test_runtime_yields_result_only_after_terminal_write(
             with pytest.raises(RunLeaseLostError):
                 await consume()
     assert received_result is lease_held
+
+
+@pytest.mark.asyncio
+async def test_old_producer_cannot_write_to_session_after_handoff(tmp_path):
+    contexts = []
+
+    def capture(*args):
+        contexts.append(copy_context())
+        return "ok"
+
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    await configure_strands_workspace(
+        kit, ScriptedStrandsModel(capture), include_orchestrations=False
+    )
+    async with kit._runtime_lifespan():
+        await start_inference(kit, "writer")
+        storage = SQLStorage(kit.storage.system.database, namespace="test")
+        await storage.write("session", b"new")
+        with pytest.raises(RunLeaseLostError):
+            await contexts[0].run(asyncio.create_task, storage.write("session", b"stale"))
+        assert await storage.read("session") == b"new"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_code", [1213, 2006])
+async def test_retry_only_a_rolled_back_admission(tmp_path, monkeypatch, error_code):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    model = ScriptedStrandsModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    async with kit._runtime_lifespan():
+        repository = kit.storage.system
+        claim = repository._claim
+        attempts = 0
+
+        async def fail_once(*args, **kwargs):
+            nonlocal attempts
+            lease = await claim(*args, **kwargs)
+            attempts += 1
+            if attempts == 1:
+                raise OperationalError("insert", {}, Exception(error_code, "server error"))
+            return lease
+
+        monkeypatch.setattr(repository, "_claim", fail_once)
+        if error_code == 1213:
+            await start_inference(kit, "retry")
+            assert attempts == 2
+        else:
+            with pytest.raises(ControlDatabaseUnavailableError):
+                await start_inference(kit, "retry")
+            assert attempts == 1
+            assert not model.calls
+            await start_inference(kit, "retry")
+        assert len(model.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_consumer_disconnect_releases_run_and_lease(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    model = BlockingModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    async with kit._runtime_lifespan(), asyncio.timeout(5):
+        pending = start_inference(kit, "disconnect")
+        await model.started.wait()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not kit.agent_runtime.active_run_count
+        model.release.set()
+        await start_inference(kit, "disconnect")
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_thread_checks_other_workers_before_signalling(tmp_path):
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
+    model = BlockingModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    async with kit._runtime_lifespan(), asyncio.timeout(6):
+        task = start_inference(kit, "local")
+        await model.started.wait()
+        entry = kit.agent_runtime.coordinator.active["endpoint_agent", "user", "local"]
+        repository = kit.storage.system
+        try:
+            lease, other = await repository.admit_run(
+                workspace_id=kit.runtime_config.workspace.id,
+                agent_id="endpoint_agent",
+                user_id="user",
+                external_thread_id="remote",
+                owner_instance_id="another-worker",
+                run_id=entry.run_id,
+                config_generation=entry.revision,
+                ttl_seconds=45,
+                session_database_ref=None,
+                memory_database_ref=None,
+                resume_record_id=None,
+            )
+            with pytest.raises(RunConflictError, match="ambiguous"):
+                await kit.agent_runtime.cancel_run(
+                    entry.run_id, endpoint_id="endpoint_agent", user_id="user"
+                )
+            assert not entry.cancel_requested
+            assert not await repository.cancellation_requests("another-worker")
+            assert not await repository.finish_agent_run(other.id, status="cancelled")
+            assert await repository.finish_agent_run(other.id, status="completed", lease=lease)
+            await kit.agent_runtime.cancel_run(
+                entry.run_id, endpoint_id="endpoint_agent", user_id="user", thread_id="local"
+            )
+            with pytest.raises(RunCancelledError):
+                await task
+        finally:
+            model.release.set()
+            await asyncio.gather(task, return_exceptions=True)

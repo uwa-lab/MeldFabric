@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.schema import ControlSecretVersion
-from meldfabric.errors import RunAlreadyActiveError, ThreadBusyError
+from meldfabric.errors import RunAlreadyActiveError, RunIdAlreadyUsedError, ThreadBusyError
 from meldfabric.migrations.control import upgrade_control_schema
 from meldfabric.security import SecretCipher
 from meldfabric.storage import (
@@ -309,31 +309,29 @@ async def test_system_repository_coordinates_runs_across_workers(tmp_path: Path)
     database = await create_database(tmp_path)
     repository = SystemRepository(database)
 
-    run = await repository.start_agent_run(
-        workspace_id="ws_test",
-        agent_id="agent_main",
-        user_id="user-1",
-        external_thread_id="thread-1",
-        internal_thread_id="internal-thread-1",
-        run_id="run-1",
-        config_generation=7,
-    )
-    assert run is not None
-    duplicate = await repository.start_agent_run(
-        workspace_id="ws_test",
-        agent_id="agent_main",
-        user_id="user-1",
-        external_thread_id="thread-1",
-        internal_thread_id="internal-thread-1",
-        run_id="run-1",
-        config_generation=7,
-    )
-    assert duplicate is None
+    async def admit(run_id, resume=None):
+        return await repository.admit_run(
+            workspace_id="ws_test",
+            agent_id="agent_main",
+            user_id="user-1",
+            external_thread_id="thread-1",
+            run_id=run_id,
+            owner_instance_id="worker-a",
+            ttl_seconds=45,
+            config_generation=7,
+            session_database_ref=None,
+            memory_database_ref=None,
+            resume_record_id=resume,
+        )
 
+    lease, run = await admit("run-1")
+    with pytest.raises(RunAlreadyActiveError):
+        await admit("run-1")
     await repository.finish_agent_run(
         run.id,
         status="interrupted",
         interrupt_ids=["interrupt-1"],
+        lease=lease,
     )
     paused = await repository.get_paused_agent_run(
         workspace_id="ws_test",
@@ -345,17 +343,8 @@ async def test_system_repository_coordinates_runs_across_workers(tmp_path: Path)
     assert paused.config_generation == 7
     assert paused.interrupt_ids == ("interrupt-1",)
 
-    second = await repository.start_agent_run(
-        workspace_id="ws_test",
-        agent_id="agent_main",
-        user_id="user-1",
-        external_thread_id="thread-1",
-        internal_thread_id="internal-thread-1",
-        run_id="run-2",
-        config_generation=7,
-        parent_run_id="run-1",
-    )
-    assert second is not None
+    second_lease, second = await admit("run-2", paused.id)
+    assert second.parent_run_id == run.run_id
     assert (
         await repository.request_run_cancellation(
             workspace_id="ws_test",
@@ -365,7 +354,14 @@ async def test_system_repository_coordinates_runs_across_workers(tmp_path: Path)
         )
         == 1
     )
-    assert await repository.is_run_cancellation_requested(second.id) is True
+    assert await repository.cancellation_requests("worker-a") == {second.id}
+    assert not await repository.cancellation_requests("worker-b")
+    assert await repository.finish_agent_run(
+        second.id, status="completed", lease=second_lease, superseded_record_id=paused.id
+    )
+    with pytest.raises(RunIdAlreadyUsedError):
+        await admit("run-2")
+    assert not (await repository.runtime_coordination_status())["active_leases"]
     await database.close()
 
 
@@ -422,7 +418,7 @@ async def test_expired_thread_lease_fences_old_owner_and_abandons_run(
     first = SystemRepository(first_database)
     second = SystemRepository(second_database)
 
-    old_lease = await first.acquire_thread_lease(
+    old_lease, old_run = await first.admit_run(
         workspace_id="ws_test",
         agent_id="agent_main",
         user_id="user-1",
@@ -430,19 +426,11 @@ async def test_expired_thread_lease_fences_old_owner_and_abandons_run(
         owner_instance_id="instance-a",
         run_id="run-a",
         ttl_seconds=0,
-    )
-    old_run = await first.start_agent_run(
-        workspace_id="ws_test",
-        agent_id="agent_main",
-        user_id="user-1",
-        external_thread_id="thread-1",
-        internal_thread_id="internal-thread-1",
-        run_id="run-a",
         config_generation=7,
-        owner_instance_id="instance-a",
-        fencing_token=old_lease.fencing_token,
+        session_database_ref=None,
+        memory_database_ref=None,
+        resume_record_id=None,
     )
-    assert old_run is not None
 
     new_lease = await second.acquire_thread_lease(
         workspace_id="ws_test",

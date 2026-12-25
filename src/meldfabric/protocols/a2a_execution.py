@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+NEW_CONTEXT = "meldfabric.new_context"
 WAITING_STATES = {TaskState.input_required, TaskState.auth_required}
 
 
@@ -74,12 +75,16 @@ class RuntimeA2AExecutor(AgentExecutor):
         if existing is None and entries is not None:
             raise ServerError(InvalidParamsError(message="Interrupt responses require a taskId"))
         identity = {"endpoint_id": access.endpoint.id, "user_id": thread_id, "thread_id": thread_id}
-        try:
-            revision = await runtime.revision_for_stream(
-                **identity, resume=entries is not None, admitted_revision=access.snapshot.revision
-            )
-        except RunConflictError as exc:
-            raise ServerError(InvalidParamsError(message=str(exc))) from exc
+        # A server-generated context cannot select a previous execution.
+        # Admission still checks the exact thread atomically with the lease.
+        revision = access.snapshot.revision
+        if not (context.call_context and context.call_context.state.get(NEW_CONTEXT)):
+            try:
+                revision = await runtime.revision_for_stream(
+                    **identity, resume=entries is not None, admitted_revision=revision
+                )
+            except RunConflictError as exc:
+                raise ServerError(InvalidParamsError(message=str(exc))) from exc
 
         run_id = f"run_{uuid.uuid4().hex}"
         metadata = {"meldfabric": {"runId": run_id, "configGeneration": revision}}

@@ -34,7 +34,7 @@ from strands.hooks import AgentInitializedEvent, HookProvider, HookRegistry
 from strands.session import SnapshotSessionManager
 
 from meldfabric.agents.logging_hooks import AgentLogHooks, NodeLogHooks
-from meldfabric.agents.types import NativeExecutionResult
+from meldfabric.agents.types import ActiveRun, NativeExecutionResult
 from meldfabric.config.models import (
     AgentAsToolOrchestration,
     AgentDefinition,
@@ -418,6 +418,7 @@ class StrandsCompiledExecutable:
         endpoint_id: str | None = None,
         run_id: str | None = None,
         origin_run_id: str | None = None,
+        control: ActiveRun | None = None,
     ):
         instance = await self.blueprint.create(
             user_id=user_id,
@@ -438,6 +439,10 @@ class StrandsCompiledExecutable:
         }
         result = None
         try:
+            if control is not None and isinstance(instance.root, Agent):
+                control.cancel_native = instance.root.cancel
+                if control.cancel_requested:
+                    return
             async for event in instance.root.stream_async(
                 prompt,
                 invocation_state=invocation_state,
@@ -471,6 +476,8 @@ class StrandsCompiledExecutable:
                 metrics=getattr(result, "metrics", None),
             )
         finally:
+            if control is not None:
+                control.cancel_native = None
             await instance.close()
 
     async def abandon_interrupt(self, *, user_id: str, thread_id: str) -> None:
@@ -1071,7 +1078,9 @@ class NativeStrandsCompiler:
         )
         if provider is None or not provider.enabled:
             raise ModelNotConfiguredError(f"model provider {model.provider_ref!r} is unavailable")
-        return await self.model_adapters.build_strands(provider, model, secrets=self.secrets), model
+        return await self.model_adapters.build_strands(
+            provider, model, secrets=self.secrets, revision=config.config_generation
+        ), model
 
     async def _compile_tools(
         self,

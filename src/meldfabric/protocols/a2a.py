@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -39,6 +40,7 @@ from meldfabric._version import __version__
 from meldfabric.domain.identity import identity_digest
 from meldfabric.errors import RunConflictError
 from meldfabric.protocols.a2a_execution import (
+    NEW_CONTEXT,
     WAITING_STATES,
     RuntimeA2AExecutor,
     a2a_conversation,
@@ -53,6 +55,8 @@ if TYPE_CHECKING:
 A2A_VERSION = "0.3.0"
 A2A_PROTOCOL = "a2a/0.3"
 _ACTIVE_STATES = {TaskState.submitted, TaskState.working}
+_PROGRESS_INTERVAL = 0.5
+_ARTIFACT_CHECKPOINT = "meldfabric.artifact_checkpoint"
 
 
 class MeldFabricTaskStore(TaskStore):
@@ -61,11 +65,20 @@ class MeldFabricTaskStore(TaskStore):
     def __init__(self, agent_kit: AgentKit) -> None:
         self.agent_kit = agent_kit
 
-    async def save(self, task: Task, context: Any | None = None) -> None:
-        del context
+    async def save(self, task: Task, context: ServerCallContext | None = None) -> None:
         access = a2a_access.get()
         runtime = self.agent_kit.agent_runtime
         metadata = run_metadata(task)
+        run_id = str(metadata.get("runId") or task.id)
+        # The SDK retains the complete task and streams every delta to the caller.
+        # Persist intermediate text at the cadence used by remote subscribers.
+        # Status transitions, including interrupts and termination, always commit.
+        progress = task.status.state == TaskState.working and bool(task.artifacts)
+        if progress and context is not None:
+            last = context.state.get(_ARTIFACT_CHECKPOINT)
+            if last and last[:2] == (task.id, run_id) and time.monotonic() < last[2]:
+                return
+
         thread_id = a2a_conversation(access.key.id, task.context_id)
         stored = await self._repository().put_a2a_task(
             task_id=task.id,
@@ -75,7 +88,7 @@ class MeldFabricTaskStore(TaskStore):
             user_id=thread_id,
             context_id=task.context_id,
             thread_id=thread_id,
-            run_id=str(metadata.get("runId") or task.id),
+            run_id=run_id,
             config_generation=int(metadata.get("configGeneration") or access.snapshot.revision),
             state=task.status.state.value,
             task=task.model_dump(mode="json", by_alias=True, exclude_none=True),
@@ -89,6 +102,12 @@ class MeldFabricTaskStore(TaskStore):
             task.artifacts = current.artifacts
             task.history = current.history
             task.metadata = current.metadata
+        elif progress and context is not None:
+            context.state[_ARTIFACT_CHECKPOINT] = (
+                task.id,
+                run_id,
+                time.monotonic() + _PROGRESS_INTERVAL,
+            )
 
     async def get(self, task_id: str, context: Any | None = None) -> Task | None:
         del context
@@ -186,6 +205,9 @@ class MeldFabricRequestHandler(DefaultRequestHandler):
         return await super().on_cancel_task(params, context)
 
     async def _validate_message(self, message: Message, context: ServerCallContext | None) -> None:
+        if context is not None:
+            # The SDK fills in missing identifiers before invoking the executor.
+            context.state[NEW_CONTEXT] = not message.task_id and not message.context_id
         if message.task_id is None:
             if message.context_id and not await self.workspace_task_store.has_context(
                 message.context_id
@@ -213,7 +235,7 @@ class MeldFabricRequestHandler(DefaultRequestHandler):
             raise ServerError(InvalidParamsError(message="This A2A task is not running"))
         yield task
         while task.status.state in _ACTIVE_STATES:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(_PROGRESS_INTERVAL)
             current = await self.task_store.get(params.id, context)
             if current is None:
                 raise ServerError(TaskNotFoundError())

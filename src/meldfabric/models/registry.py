@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 import httpx
 
+from meldfabric.agents.concurrency import KeyedAsyncLock
 from meldfabric.config.models import ModelCapabilities, ModelProvider, ModelResource
 from meldfabric.config.structured import GENERIC_JSON_OBJECT_SCHEMA, validate_json_schema
 from meldfabric.errors import (
@@ -112,12 +113,27 @@ class OpenAICompatibleAdapter:
         },
     }
 
+    @staticmethod
+    def client_args(
+        provider: ModelProvider, model: ModelResource, api_key: str | None
+    ) -> dict[str, Any]:
+        client_args: dict[str, Any] = {
+            "api_key": api_key,
+            "base_url": provider.base_url,
+            "default_headers": dict(provider.headers),
+            "timeout": model.timeout_seconds or provider.timeout_seconds,
+        }
+        if model.max_retries is not None:
+            client_args["max_retries"] = model.max_retries
+        return client_args
+
     def build_strands(
         self,
         provider: ModelProvider,
         model: ModelResource,
         *,
         api_key: str | None,
+        client: Any = None,
     ) -> Any:
         """Construct the native Strands OpenAI-compatible provider."""
 
@@ -161,14 +177,6 @@ class OpenAICompatibleAdapter:
             if value is not None:
                 params[key] = value
 
-        client_args: dict[str, Any] = {
-            "api_key": api_key,
-            "base_url": provider.base_url,
-            "default_headers": dict(provider.headers),
-            "timeout": model.timeout_seconds or provider.timeout_seconds,
-        }
-        if model.max_retries is not None:
-            client_args["max_retries"] = model.max_retries
         model_class: type[Any] = MeldFabricOpenAIModel
         if model.protocol == "responses":
             try:
@@ -179,7 +187,11 @@ class OpenAICompatibleAdapter:
                 ) from exc
             model_class = OpenAIResponsesModel
         return model_class(
-            client_args=client_args,
+            **(
+                {"client": client}
+                if client is not None
+                else {"client_args": self.client_args(provider, model, api_key)}
+            ),
             model_id=model.model_name,
             params=params,
         )
@@ -283,6 +295,8 @@ class ModelAdapterRegistry:
     def __init__(self) -> None:
         self._adapters: dict[str, ModelAdapter] = {}
         self._parameter_schemas: dict[str, dict[str, Any]] = {}
+        self._clients: dict[tuple[int, str, str], Any] = {}
+        self._client_locks: KeyedAsyncLock[tuple[int, str, str]] = KeyedAsyncLock()
         self.register(OpenAICompatibleAdapter())
 
     def register(self, adapter: ModelAdapter) -> None:
@@ -336,14 +350,43 @@ class ModelAdapterRegistry:
             )
         return value
 
+    async def prune_clients(self, active: set[int]) -> None:
+        """Close retired connection pools only after their last snapshot is released."""
+        retired = [key for key in self._clients if key[0] not in active]
+        clients = [self._clients.pop(key) for key in retired]
+        for client in clients:
+            await client.close()
+
     async def build_strands(
         self,
         provider: ModelProvider,
         model: ModelResource,
         *,
         secrets: SecretReader | None,
+        revision: int | None = None,
     ) -> Any:
         adapter = self.get(provider.adapter)
+        # The native Chat Completions provider accepts a caller-owned client.
+        # Responses and third-party adapters retain their own lifecycle.
+        if (
+            revision is not None
+            and type(adapter) is OpenAICompatibleAdapter
+            and model.protocol == "chat_completions"
+        ):
+            key = (revision, provider.id, model.id)
+            async with self._client_locks.hold(key):
+                client = self._clients.get(key)
+                if client is None:
+                    from openai import AsyncOpenAI
+
+                    api_key = await self.resolve_api_key(provider, secrets=secrets)
+                    client = await asyncio.to_thread(
+                        AsyncOpenAI, **adapter.client_args(provider, model, api_key)
+                    )
+                    self._clients[key] = client
+            return await asyncio.to_thread(
+                adapter.build_strands, provider, model, api_key=None, client=client
+            )
         api_key = await self.resolve_api_key(provider, secrets=secrets)
         builder = getattr(adapter, "build_strands", None)
         if builder is None:

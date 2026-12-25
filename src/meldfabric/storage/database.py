@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import time
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from sqlalchemy import event
@@ -21,6 +24,11 @@ from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.models import DatabaseConnection
 from meldfabric.domain import DatabaseEngine
 from meldfabric.errors import ConfigurationError
+
+# Strands propagates context into the threads used for synchronous session callbacks.
+# A storage object can serve unrelated runs concurrently, so never attach the current
+# writer to the shared database or storage instance.
+run_write_guard: ContextVar[Callable[[], None] | None] = ContextVar("run_write_guard", default=None)
 
 
 async def _configure_sqlite(connection) -> None:
@@ -124,6 +132,18 @@ class AsyncDatabase:
 
     def session(self) -> AsyncSession:
         return self.sessions()
+
+    @asynccontextmanager
+    async def agent_write(self) -> AsyncIterator[AsyncSession]:
+        """Fence late Strands writes, including a deadline crossed during database I/O."""
+        guard = run_write_guard.get()
+        if guard is not None:
+            guard()
+        async with self.session() as session, session.begin():
+            yield session
+            if guard is not None:
+                await session.flush()
+                guard()
 
     async def close(self) -> None:
         await self.engine.dispose()
