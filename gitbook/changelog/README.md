@@ -2,6 +2,51 @@
 
 {% updates format="full" %}
 
+{% update date="2026-12-25" tags="beta" %}
+
+## v0.1.1-beta.2
+
+### 新增功能
+
+- Preview configuration transfers and endpoint changes
+- Select configuration dependencies and review import decisions
+- Show model providers first and clarify update and database export actions
+- Unify configuration backups and move database checks to diagnostics
+- Replace database backups with encrypted configuration transfers
+- Snapshot and restore the active workspace and its access settings
+- Support selective exports and version-based imports
+- Record workspace activity and trace agent execution
+- Show named workspace events and enable console logs by default
+- Configure workspace encryption keys and remove stored admin key prefixes
+
+### 问题修复
+
+- Explain registration conflicts across services sharing a database
+- Keep the deployment database available in storage selectors
+- Refine HTTP startup settings and stabilize configuration previews
+- Match MySQL's reflected default for revoked_by_publication
+
+### 功能改进
+
+- Share configuration details across import and export previews
+
+### 文档更新
+
+- Restore missing beta.2 entries
+- Update setup steps and database export terminology
+
+[查看完整发布说明](https://github.com/uwa-lab/MeldFabric/releases/tag/v0.1.1-beta.2)
+
+{% endupdate %}
+
+{% update date="2026-12-23" tags="beta" %}
+
+## v0.1.1-beta.1
+
+[查看完整发布说明](https://github.com/uwa-lab/MeldFabric/releases/tag/v0.1.1-beta.1)
+
+{% endupdate %}
+
 {% update date="2026-12-14" tags="stable" %}
 
 ## v0.1.0

@@ -2,6 +2,80 @@
 
 <!-- version list -->
 
+## v0.1.1-beta.2 (2026-12-25)
+
+### Bug Fixes
+
+- **admin**: Explain registration conflicts across services sharing a database
+  ([`f557ba1`](https://github.com/uwa-lab/MeldFabric/commit/f557ba13336354a5d83e3688d2fe68edc3faa31e))
+
+- **admin**: Keep the deployment database available in storage selectors
+  ([`3cc224c`](https://github.com/uwa-lab/MeldFabric/commit/3cc224c0ba4e1e4e9bccd0995ea20dc78e710190))
+
+- **admin**: Refine HTTP startup settings and stabilize configuration previews
+  ([`7bb5206`](https://github.com/uwa-lab/MeldFabric/commit/7bb52069c3a95f0baf71742cc8afa82edff05299))
+
+- **storage**: Match MySQL's reflected default for revoked_by_publication
+  ([`750b417`](https://github.com/uwa-lab/MeldFabric/commit/750b417ece3a4313fb5b056eb838d77ac54ad1a0))
+
+### Continuous Integration
+
+- **release**: Generate a GitBook timeline alongside the GitHub changelog
+  ([`8d74147`](https://github.com/uwa-lab/MeldFabric/commit/8d741475cd665d897335c7f9f7e0d6c686d784fe))
+
+### Documentation
+
+- **changelog**: Restore missing beta.2 entries
+  ([`4a3ccdc`](https://github.com/uwa-lab/MeldFabric/commit/4a3ccdc6f4ed3cf0816119c0a7d6dbd9daead116))
+
+- **readme**: Update setup steps and database export terminology
+  ([`d9d4bc1`](https://github.com/uwa-lab/MeldFabric/commit/d9d4bc13c902299b29ee00994d0ea8afbdb2c0de))
+
+### Features
+
+- **admin**: Preview configuration transfers and endpoint changes
+  ([`d31c157`](https://github.com/uwa-lab/MeldFabric/commit/d31c1579b703da5556d95201db8fb6a37ff56739))
+
+- **admin**: Select configuration dependencies and review import decisions
+  ([`35931ae`](https://github.com/uwa-lab/MeldFabric/commit/35931ae1b8dcfa06bb79f49fb1fb7627f7b94bc8))
+
+- **admin**: Show model providers first and clarify update and database export actions
+  ([`f873fa2`](https://github.com/uwa-lab/MeldFabric/commit/f873fa2633c9fcd7efc730044f25da0f4d7baa2f))
+
+- **admin**: Unify configuration backups and move database checks to diagnostics
+  ([`10106d7`](https://github.com/uwa-lab/MeldFabric/commit/10106d7f878ecae04d60eaaafad8109d4218fc45))
+
+- **config**: Replace database backups with encrypted configuration transfers
+  ([`6b23bc3`](https://github.com/uwa-lab/MeldFabric/commit/6b23bc36eb57fcc234ca8bb3b908230525f699e9))
+
+- **config**: Snapshot and restore the active workspace and its access settings
+  ([`725ed62`](https://github.com/uwa-lab/MeldFabric/commit/725ed62dd88bc8c90da0d8d3fd578e85df0dc2a8))
+
+- **config**: Support selective exports and version-based imports
+  ([`a8f4274`](https://github.com/uwa-lab/MeldFabric/commit/a8f427416941ad151d854f6358f800dd2539adb4))
+
+- **logging**: Record workspace activity and trace agent execution
+  ([`471e4c3`](https://github.com/uwa-lab/MeldFabric/commit/471e4c3599a8705ee0ddea577ac8e9be48405da0))
+
+- **logging**: Show named workspace events and enable console logs by default
+  ([`0fec104`](https://github.com/uwa-lab/MeldFabric/commit/0fec104d472f7991b56c3d5b52f29c93d14d5fd5))
+
+- **security**: Configure workspace encryption keys and remove stored admin key prefixes
+  ([`8af8e92`](https://github.com/uwa-lab/MeldFabric/commit/8af8e92b440258cd226f8825e943195e0eaaf7fc))
+
+### Refactoring
+
+- **admin**: Share configuration details across import and export previews
+  ([`ad7d324`](https://github.com/uwa-lab/MeldFabric/commit/ad7d32413ec3ec85066450499eea0ad34bcb9a93))
+
+### Testing
+
+- Isolate code registrations in CLI and browser tests
+  ([`d5b8884`](https://github.com/uwa-lab/MeldFabric/commit/d5b888400c305e0e99c1a58c4b1aad56501b10dc))
+
+- Streamline integration tests and run quality checks in parallel
+  ([`067075b`](https://github.com/uwa-lab/MeldFabric/commit/067075b3983cadb1d37a1acf2aa3aa1345f9023a))
+
 ## v0.1.1-beta.1 (2026-12-23)
 
 ## v0.1.0 (2026-12-14)
