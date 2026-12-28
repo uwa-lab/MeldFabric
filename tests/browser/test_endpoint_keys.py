@@ -8,7 +8,12 @@ from tests.support.workspace import prepare_test_kit
 
 def test_a2a_key_dialog_aligns_urls_and_keeps_toasts_interactive(tmp_path, admin_page) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="endpoint-key-admin")
-    with admin_page(kit, ScriptedStrandsModel(), viewport={"width": 1280, "height": 800}) as (
+    with admin_page(
+        kit,
+        ScriptedStrandsModel(),
+        reduced_motion="no-preference",
+        viewport={"width": 1280, "height": 800},
+    ) as (
         page,
         origin,
     ):

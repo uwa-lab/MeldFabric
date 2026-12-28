@@ -72,7 +72,7 @@ def assert_import_footer_layout(dialog) -> None:
 
 def test_export_switches_versions_without_replacing_the_picker(tmp_path, admin_page) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="layout-admin")
-    with admin_page(kit, ScriptedStrandsModel(), reduced_motion="reduce") as (page, origin):
+    with admin_page(kit, ScriptedStrandsModel()) as (page, origin):
         page.goto(origin + "/admin/ui/system")
         page.get_by_label("管理员 Key").fill("layout-admin")
         page.get_by_role("button", name="进入工作台").click()

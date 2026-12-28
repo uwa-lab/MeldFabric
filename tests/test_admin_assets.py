@@ -11,9 +11,10 @@ from tests.support.workspace import prepare_test_kit
 @pytest.mark.parametrize("prefix", ["/admin", "/control"])
 def test_admin_spa_routes_and_assets_preserve_api_boundaries(tmp_path, prefix):
     kit = prepare_test_kit(state_dir=tmp_path)
-    kit.repository.save_http_startup_settings(
-        kit.config.workspace.id, {"management_path": prefix}, expected_revision=1
-    )
+    if prefix != "/admin":
+        kit.repository.save_http_startup_settings(
+            kit.config.workspace.id, {"management_path": prefix}, expected_revision=1
+        )
     with TestClient(kit.create_app()) as client:
         for suffix in ("", "/ui/", "/ui/agents/missing/prompt", "/ui/resources/databases"):
             page = client.get(prefix + suffix)
@@ -35,13 +36,6 @@ def test_admin_spa_routes_and_assets_preserve_api_boundaries(tmp_path, prefix):
         assert client.get(prefix + "/unknown-api").status_code == 404
         if prefix != "/admin":
             assert client.get("/admin/ui/").status_code == 404
-
-
-def test_management_assets_are_always_part_of_the_service(tmp_path):
-    kit = prepare_test_kit(state_dir=tmp_path)
-    with TestClient(kit.create_app()) as client:
-        assert client.get("/admin/ui/").status_code == 200
-        assert client.get("/admin/static/assets/missing.js").status_code == 404
 
 
 def test_spa_uses_proxy_root_path(tmp_path):

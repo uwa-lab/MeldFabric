@@ -4,16 +4,17 @@ import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from meldfabric import AgentKit
 from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.identity import ClaimedIdentityResolver
+from meldfabric.storage.schema import AgentRunRecord
 from tests.support.strands_model import ScriptedStrandsModel
 from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("multiple_messages", [False, True])
 @pytest.mark.parametrize(
     "endpoint_id",
     [
@@ -25,7 +26,7 @@ from tests.support.workspace import configure_strands_workspace, prepare_test_ki
     ],
 )
 async def test_all_native_executable_kinds_compile_and_invoke(
-    tmp_path, endpoint_id: str, multiple_messages: bool, caplog
+    tmp_path, endpoint_id: str, caplog
 ) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     await configure_strands_workspace(kit, ScriptedStrandsModel())
@@ -36,27 +37,27 @@ async def test_all_native_executable_kinds_compile_and_invoke(
             kit.runtime_config.config_generation,
             endpoint_id,
         )
-        messages = [{"role": "user", "content": "hello"}]
-        if multiple_messages:
-            messages.insert(0, {"role": "user", "content": "earlier contents"})
-        events = [
-            event
-            async for event in compiled.stream(
-                {"messages": messages},
-                user_id="user-one",
-                thread_id=f"thread-{endpoint_id}",
-            )
-        ]
+        is_multiagent = endpoint_id in {"endpoint_swarm", "endpoint_graph", "endpoint_workflow"}
+        for contents in (["hello"], ["earlier contents", "hello"]):
+            caplog.clear()
+            messages = [{"role": "user", "content": text} for text in contents]
+            events = [
+                event
+                async for event in compiled.stream(
+                    {"messages": messages},
+                    user_id="user-one",
+                    thread_id=f"thread-{endpoint_id}-{len(contents)}",
+                )
+            ]
+            result = next(event for event in events if isinstance(event, NativeExecutionResult))
+            assert result.output
+            assert result.executable_id
+            warnings = [record for record in caplog.records if "discarded" in record.getMessage()]
+            assert len(warnings) == int(len(contents) > 1 and is_multiagent)
+            assert "earlier contents" not in caplog.text
     finally:
         await kit.persistence.close()
         await kit.storage.close()
-    result = next(event for event in events if isinstance(event, NativeExecutionResult))
-    assert result.output
-    assert result.executable_id
-    warnings = [record for record in caplog.records if "discarded" in record.getMessage()]
-    is_multiagent = endpoint_id in {"endpoint_swarm", "endpoint_graph", "endpoint_workflow"}
-    assert len(warnings) == int(multiple_messages and is_multiagent)
-    assert "earlier contents" not in caplog.text
 
 
 def test_http_request_uses_the_snapshot_on_which_it_was_authorized(tmp_path) -> None:
@@ -107,7 +108,6 @@ async def test_endpoints_share_compiled_targets_and_keep_separate_sessions(tmp_p
         compiled = await runtime.compiled_endpoint(revision, first["id"])
         assert await runtime.compiled_endpoint(revision, alias["id"]) is compiled
         repository = await kit.storage.control_repository(kit.runtime_config)
-        internal_threads = set()
         for endpoint in (first, alias):
             await runtime.invoke(
                 endpoint["id"],
@@ -115,14 +115,8 @@ async def test_endpoints_share_compiled_targets_and_keep_separate_sessions(tmp_p
                 user_id="user-one",
                 thread_id="thread-one",
             )
-            internal_thread = await repository.find_agent_session(
-                workspace_id=kit.runtime_config.workspace.id,
-                agent_id=endpoint["id"],
-                user_id="user-one",
-                external_thread_id="thread-one",
-            )
-            assert internal_thread is not None
-            internal_threads.add(internal_thread)
+        async with repository.database.session() as session:
+            internal_threads = set(await session.scalars(select(AgentRunRecord.internal_thread_id)))
         assert len(internal_threads) == 2
 
 

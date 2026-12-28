@@ -5,7 +5,7 @@ from playwright.sync_api import expect
 from tests.support.strands_model import ScriptedStrandsModel
 from tests.support.workspace import prepare_test_kit
 
-VIEWPORTS = [(1440, 900), (1100, 800), (390, 844)]
+VIEWPORTS = [(390, 844), (1100, 800), (1440, 900)]
 
 
 def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewport(
@@ -20,7 +20,7 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
         ("/orchestrations/orch_graph", ".orchestration-editor"),
         ("/orchestrations/orch_workflow", ".orchestration-editor"),
         ("/endpoints/new", ".entity-editor-page"),
-        ("/resources/models", ".directory-page"),
+        ("/resources", ".directory-page"),
         ("/resources/models/new", ".entity-editor-page"),
         ("/extensions/plugins/new", ".entity-editor-page"),
         ("/system", ".configuration-management"),
@@ -28,13 +28,17 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
         ("/playground", ".playground-layout"),
     ]
 
-    with admin_page(kit, ScriptedStrandsModel(), reduced_motion="reduce") as (page, origin):
+    with admin_page(kit, ScriptedStrandsModel()) as (page, origin):
         page.goto(origin + "/admin/ui")
         page.get_by_label("管理员 Key").fill("layout-admin")
         page.get_by_role("button", name="进入工作台").click()
         expect(page.locator(".main-scroll")).to_be_visible()
         for route, selector in routes:
-            page.goto(origin + "/admin/ui" + route)
+            link = page.locator(f'.primary-nav a[href="/admin/ui{route}"]')
+            if link.count():
+                link.click()
+            else:
+                page.goto(origin + "/admin/ui" + route)
             expect(page.locator(selector).first).to_be_visible()
             for width, height in VIEWPORTS:
                 page.set_viewport_size({"width": width, "height": height})
@@ -64,11 +68,13 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
                     assert abs(measurements[side] - measurements["inline"]) < 1, case
                 assert measurements["overflow"] <= 1, case
 
+        page.locator('.primary-nav a[href$="/developer"]').click()
+        docs = page.locator(".docs-content")
+        expect(docs).to_be_visible()
         for width, height in VIEWPORTS:
             page.set_viewport_size({"width": width, "height": height})
-            page.goto(origin + "/admin/ui/developer/tools")
-            docs = page.locator(".docs-content")
-            expect(docs).to_be_visible()
+            page.locator('.docs-index a[href$="/tools"]').click()
+            expect(docs.get_by_role("heading", name="注册工具", exact=True)).to_be_visible()
             measurements = docs.evaluate(
                 """scroll => {
                     scroll.scrollTop = scroll.scrollHeight;
@@ -85,6 +91,7 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
             assert abs(measurements["viewportGap"]) < 1
             assert abs(measurements["contentGap"] - measurements["expected"]) < 1
             assert measurements["outerScroll"] == 0
+
             page.locator('.docs-index a[href$="/plugins"]').click()
             expect(docs.get_by_role("heading", name="注册插件", exact=True)).to_be_visible()
             assert docs.evaluate("element => element.scrollTop") == 0

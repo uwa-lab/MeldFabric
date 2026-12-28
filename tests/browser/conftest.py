@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-import socket
-import time
 from contextlib import contextmanager
-from functools import partial
 
 import pytest
-import uvicorn
-from anyio.from_thread import start_blocking_portal
 from playwright.sync_api import sync_playwright
 
-from tests.support.workspace import configure_strands_workspace
+from tests.support.server import live_service
 
 
 @pytest.fixture(scope="package")
@@ -23,34 +18,13 @@ def browser():
 @pytest.fixture
 def admin_page(browser, isolated_registration_catalog):
     @contextmanager
-    def open_page(kit, model=None, *, include_orchestrations=True, **page_options):
-        # Keep setup and Uvicorn on one loop, separate from Playwright's sync API.
-        with start_blocking_portal() as portal, socket.socket() as sock:
-            if model is not None:
-                portal.call(
-                    partial(
-                        configure_strands_workspace,
-                        kit,
-                        model,
-                        include_orchestrations=include_orchestrations,
-                    )
-                )
-            sock.bind(("127.0.0.1", 0))
-            origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
-            server = uvicorn.Server(uvicorn.Config(kit.create_app(), log_level="error"))
-            task = portal.start_task_soon(server.serve, [sock])
-            try:
-                deadline = time.monotonic() + 10
-                while not server.started:
-                    if task.done():
-                        task.result()
-                        pytest.fail("Admin server exited before startup")
-                    assert time.monotonic() < deadline
-                    time.sleep(0.01)
-                with browser.new_page(**page_options) as page:
-                    yield page, origin
-            finally:
-                server.should_exit = True
-                task.result(timeout=10)
+    def open_page(
+        kit, model=None, *, include_orchestrations=True, reduced_motion="reduce", **page_options
+    ):
+        with (
+            live_service(kit, model, include_orchestrations=include_orchestrations) as origin,
+            browser.new_page(reduced_motion=reduced_motion, **page_options) as page,
+        ):
+            yield page, origin
 
     return open_page

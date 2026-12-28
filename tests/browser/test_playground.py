@@ -36,7 +36,11 @@ def test_playground_creates_streams_reopens_and_deletes_history(
     kit = prepare_test_kit(state_dir=tmp_path)
     model = ScriptedStrandsModel(lambda _messages, _tools, index: f"browser response {index}")
     with admin_page(
-        kit, model, include_orchestrations=False, viewport={"width": 1440, "height": 900}
+        kit,
+        model,
+        include_orchestrations=False,
+        reduced_motion="no-preference",
+        viewport={"width": 1440, "height": 900},
     ) as (page, origin):
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -169,7 +173,9 @@ def test_playground_streams_multiagent_node_output_before_run_finishes(
     monkeypatch.setenv("MELDFABRIC_ADMIN_KEY", "browser-admin")
     kit = prepare_test_kit(state_dir=tmp_path)
     model = ScriptedStrandsModel(lambda *_args: "multiagent streaming response")
-    with admin_page(kit, model, viewport={"width": 1440, "height": 900}) as (page, origin):
+    with admin_page(
+        kit, model, reduced_motion="no-preference", viewport={"width": 1440, "height": 900}
+    ) as (page, origin):
         page.goto(origin + "/admin/ui/playground")
         page.get_by_label("管理员 Key").fill("browser-admin")
         page.get_by_role("button", name="进入工作台").click()

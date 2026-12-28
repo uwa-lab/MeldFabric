@@ -111,7 +111,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
             ]
 
     kit.model_adapters.register(Adapter())
-    with admin_page(kit, reduced_motion="reduce") as (page, origin):
+    with admin_page(kit) as (page, origin):
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(origin + "/admin/ui/resources/models")
@@ -183,6 +183,7 @@ def test_provider_is_saved_then_discovers_and_registers_models(
         discovery.get_by_role("combobox", name="chat-beta 的模型类别").click()
         page.get_by_role("option", name="EMBEDDING").click()
         search_models.fill("vision")
+        dismiss_notifications(page)
         discovery.get_by_role("button", name="注册 2 个模型").click()
         expect(discovery).to_be_hidden()
         expect(model_list.get_by_role("article").filter(has_text="chat-beta")).to_contain_text(
@@ -439,7 +440,7 @@ def test_upload_imports_only_checked_skills_for_agent_mounting(tmp_path, monkeyp
     }
     zip_file = {"name": "team.zip", "mimeType": "application/zip", "buffer": archive.getvalue()}
 
-    with admin_page(kit, model, include_orchestrations=False, reduced_motion="reduce") as (
+    with admin_page(kit, model, include_orchestrations=False) as (
         page,
         origin,
     ):
