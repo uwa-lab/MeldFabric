@@ -56,6 +56,7 @@ from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentNotReadyError,
     AgentRunError,
+    AgentStorageUnavailableError,
     ModelInputUnsupportedError,
     ModelNotConfiguredError,
     ResourceNotFoundError,
@@ -1242,13 +1243,15 @@ class NativeStrandsCompiler:
         try:
             return self.strands_storages[reference]
         except KeyError as exc:
-            raise AgentNotReadyError(f"Strands storage {reference!r} is unavailable") from exc
+            raise AgentStorageUnavailableError(
+                f"Strands storage {reference!r} is unavailable"
+            ) from exc
 
     def _database(self, reference: str) -> AsyncDatabase:
         try:
             return self.strands_databases[reference]
         except KeyError as exc:
-            raise AgentNotReadyError(
+            raise AgentStorageUnavailableError(
                 f"Strands memory database {reference!r} is unavailable"
             ) from exc
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -104,6 +105,7 @@ def test_system_and_agent_storage_use_separate_databases(
         agent_db=agent_database.url.render_as_string(hide_password=False)
         if separate_service
         else None,
+        database_options={"pool_size": 1, "max_overflow": 0},
         state_dir=tmp_path,
         admin_key="test-admin-key",
     )
@@ -144,8 +146,20 @@ def test_system_and_agent_storage_use_separate_databases(
         )
         assert applied.status_code == 200, applied.text
         storage = kit.persistence.current.strands_storages[kit.runtime_config.default_database_ref]
-        client.portal.call(storage.write, "server-session", b"persisted")
-        assert client.portal.call(storage.read, "server-session") == b"persisted"
+        connections = set()
+
+        @event.listens_for(storage.database.engine.sync_engine, "checkout")
+        def observe(connection, record, proxy):
+            connections.add(connection)
+
+        def round_trip(index):
+            key = f"server-session-{index}"
+            asyncio.run(storage.write(key, key.encode()))
+            assert asyncio.run(storage.read(key)) == key.encode()
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(round_trip, range(8)))
+        assert len(connections) == 1
         system_tables = set(inspect(server_database).get_table_names())
         agent_tables = set(inspect(agent_database).get_table_names())
         strands_tables = {"meldfabric_strands_storage", "meldfabric_strands_memory"}

@@ -19,6 +19,7 @@ from meldfabric.config.schema import (
     ControlSecretVersion,
 )
 from meldfabric.errors import (
+    AgentStorageUnavailableError,
     ConfigurationConflictError,
     ConfigurationError,
     ControlDatabaseCorruptError,
@@ -163,6 +164,7 @@ async def test_publication_survives_local_installation_failure(tmp_path, monkeyp
         await kit.aapply_latest_config(expected_generation=revision)
         assert kit.repository.generation_state().active_generation == revision
         assert kit.runtime_config.config_generation < revision
+        assert revision not in kit.persistence.status()["active_revisions"]
         assert not kit.accepts_new_runs
 
     await kit.apatch_config({"workspace": {"name": "New draft"}})
@@ -569,9 +571,8 @@ def test_default_and_override_use_expected_database_and_keep_pinned_generations(
             )
 
         with kit.snapshots.pin_current() as pinned:
-            old_storage = kit.persistence.for_revision(pinned.revision).strands_storages[
-                default_ref
-            ]
+            original = kit.persistence.for_revision(pinned.revision)
+            old_storage = original.strands_storages[default_ref]
             client.portal.call(old_storage.write, "old-session", b"from original database")
             saved = update_session(database_url="sqlite:///new-sessions.db")
             assert saved.status_code == 200, saved.text
@@ -581,9 +582,15 @@ def test_default_and_override_use_expected_database_and_keep_pinned_generations(
             assert agent.memory_manager.database_ref == memory_key
             current = kit.persistence.current
             new_storage = current.strands_storages[agent.session_manager.database_ref]
+            assert current.strands_databases[memory_key] is original.strands_databases[memory_key]
+            assert new_storage.database is not old_storage.database
             assert client.portal.call(new_storage.read, "old-session") is None
             assert client.portal.call(old_storage.read, "old-session") == b"from original database"
             client.portal.call(new_storage.write, "new-session", b"from new database")
+        client.portal.call(kit.agent_runtime.aprune)
+        with pytest.raises(AgentStorageUnavailableError):
+            client.portal.call(old_storage.read, "old-session")
+        assert client.portal.call(new_storage.read, "new-session") == b"from new database"
         snapshot = kit.repository.create_snapshot(label="Custom Agent storage")
 
         assert update_session(database_ref=default_ref).status_code == 200

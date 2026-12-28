@@ -98,7 +98,10 @@ def _parser() -> argparse.ArgumentParser:
         "--database-options",
         type=_json_object,
         metavar="JSON",
-        help="database connection options, e.g. '{\"pool_size\": 5}'",
+        help=(
+            "system database options, e.g. '{\"pool_size\": 5}'. Pool settings also apply "
+            "to the default Agent database, independently per worker and database"
+        ),
     )
     workspace.add_argument(
         "--capability-registry",

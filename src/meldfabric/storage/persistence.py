@@ -1,4 +1,4 @@
-"""Revision-owned Strands session and memory database adapters."""
+"""Revision bindings to worker-owned Strands storage pools."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from filelock import AsyncFileLock
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -25,7 +24,8 @@ from meldfabric.config.models import (
 from meldfabric.domain import DatabaseEngine
 from meldfabric.errors import AgentNotReadyError, ConfigurationError
 from meldfabric.runtime.logging import log_event, resource_name
-from meldfabric.storage.database import AsyncDatabase
+from meldfabric.storage.database import AsyncDatabase, async_database_url
+from meldfabric.storage.runtime import DatabaseRuntime
 from meldfabric.storage.secrets import SecretReader
 from meldfabric.storage.strands import SQLStorage
 
@@ -68,6 +68,12 @@ class PersistenceRevision:
     issues: list[dict[str, Any]] = field(default_factory=list)
 
 
+@dataclass(slots=True)
+class _Pool:
+    storage: SQLStorage
+    references: int = 0
+
+
 class PersistenceManager:
     """Build adapters per configuration generation and retire them after use."""
 
@@ -84,6 +90,9 @@ class PersistenceManager:
         self._revisions: dict[int, PersistenceRevision] = {}
         self._current_revision: int | None = None
         self._lock = asyncio.Lock()
+        self._runtime = DatabaseRuntime()
+        self._pool_lock = asyncio.Lock()
+        self._pools: dict[str, _Pool] = {}
 
     @property
     def current(self) -> PersistenceRevision | None:
@@ -271,76 +280,40 @@ class PersistenceManager:
         self, bundle: PersistenceRevision, config: WorkspaceConfig, reference: str
     ) -> None:
         database = await self.resolve(config, reference)
-        runtime_database = await asyncio.to_thread(
-            AsyncDatabase, database, config_dir=self.config_dir, bridge_safe=True
+        # Resolve credentials for this revision before matching against other
+        # revisions. Resource ids and the public database fingerprint omit secrets.
+        url = await asyncio.to_thread(async_database_url, database, self.config_dir)
+        identity = json.dumps(
+            [url.render_as_string(hide_password=False), database.options], sort_keys=True
         )
-        storage = SQLStorage(runtime_database, namespace="meldfabric")
-        try:
-            await self._setup_schema(storage, database, runtime_database)
-        except BaseException:
-            await runtime_database.close()
-            raise
-        bundle.strands_storages[reference] = storage
-        bundle.strands_databases[reference] = runtime_database
-        bundle.stack.push_async_callback(runtime_database.close)
+        key = hashlib.sha256(identity.encode()).hexdigest()
 
-    async def _setup_schema(
-        self,
-        storage: SQLStorage,
-        database: DatabaseConnection | ControlDatabaseSpec,
-        runtime_database: AsyncDatabase,
-    ) -> None:
-        """Serialize first-use DDL across processes and Pods."""
+        async with self._pool_lock:
+            pool = self._pools.get(key)
+            if pool is None:
+                await self._runtime.start()
+                db = await asyncio.to_thread(
+                    AsyncDatabase, database, config_dir=self.config_dir, runtime=self._runtime
+                )
+                storage = SQLStorage(db, namespace="meldfabric")
+                try:
+                    await storage.initialize()
+                except BaseException:
+                    await db.close()
+                    raise
+                pool = self._pools[key] = _Pool(storage)
+            pool.references += 1
+            bundle.stack.push_async_callback(self._release_pool, key)
+            bundle.strands_storages[reference] = pool.storage
+            bundle.strands_databases[reference] = pool.storage.database
 
-        database_name = runtime_database.engine.url.database
-        if database.engine == DatabaseEngine.SQLITE:
-            if database_name is None or database_name == ":memory:":
-                await storage.initialize()
-                return
-            async with AsyncFileLock(database_name + ".strands-setup.lock", timeout=30):
-                await storage.initialize()
-            return
-
-        from sqlalchemy import text
-
-        identity = f"meldfabric:strands:{database_name}"
-        lock_database = await asyncio.to_thread(
-            AsyncDatabase,
-            database,
-            config_dir=self.config_dir,
-        )
-        try:
-            async with lock_database.engine.connect() as connection:
-                if database.engine == DatabaseEngine.POSTGRESQL:
-                    lock_id = int(hashlib.sha256(identity.encode()).hexdigest()[:15], 16)
-                    await connection.execute(
-                        text("SELECT pg_advisory_lock(:lock_id)"), {"lock_id": lock_id}
-                    )
-                    try:
-                        await storage.initialize()
-                    finally:
-                        await connection.execute(
-                            text("SELECT pg_advisory_unlock(:lock_id)"),
-                            {"lock_id": lock_id},
-                        )
-                    return
-                if database.engine == DatabaseEngine.MYSQL:
-                    lock_name = "meldfabric:" + hashlib.sha256(identity.encode()).hexdigest()[:48]
-                    acquired = await connection.scalar(
-                        text("SELECT GET_LOCK(:name, 30)"), {"name": lock_name}
-                    )
-                    if acquired != 1:
-                        raise TimeoutError("timed out acquiring the Strands schema lock")
-                    try:
-                        await storage.initialize()
-                    finally:
-                        await connection.execute(
-                            text("SELECT RELEASE_LOCK(:name)"), {"name": lock_name}
-                        )
-                    return
-                await storage.initialize()
-        finally:
-            await lock_database.close()
+    async def _release_pool(self, key: str) -> None:
+        async with self._pool_lock:
+            pool = self._pools[key]
+            pool.references -= 1
+            if not pool.references:
+                del self._pools[key]
+                await pool.storage.database.close()
 
     async def prune(self, active_revisions: set[int]) -> None:
         async with self._lock:
@@ -358,8 +331,10 @@ class PersistenceManager:
             bundles = list(self._revisions.values())
             self._revisions.clear()
             self._current_revision = None
-            for bundle in bundles:
-                await bundle.stack.aclose()
+            async with AsyncExitStack() as cleanup:
+                cleanup.push_async_callback(self._runtime.close)
+                for bundle in bundles:
+                    cleanup.push_async_callback(bundle.stack.aclose)
 
     def status(self) -> dict[str, Any]:
         current = self.current

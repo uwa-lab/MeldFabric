@@ -426,11 +426,12 @@ class AgentKit:
                         database=self.repository.database,
                     )
                     active, active_report = self._reconcile_loaded(active_raw)
-                    await self._prepare_runtime(active.config)
-                    confirmed = await asyncio.to_thread(self.repository.generation_state)
-                    if confirmed.active_generation != state.active_generation:
-                        continue
-                    await self._activate_runtime(active)
+                    async with self._runtime_transition():
+                        await self._prepare_runtime(active.config)
+                        confirmed = await asyncio.to_thread(self.repository.generation_state)
+                        if confirmed.active_generation != state.active_generation:
+                            continue
+                        await self._activate_runtime(active)
                 except Exception as exc:
                     self._last_reload_error = exc
                     raise
@@ -543,7 +544,7 @@ class AgentKit:
     ) -> LoadedWorkspace:
         """Explicitly publish and atomically activate the latest saved generation."""
 
-        async with self._async_patch_lock:
+        async with self._async_patch_lock, self._runtime_transition():
             self._assert_catalog_digest(expected_catalog_digest)
             await self._assert_cluster_catalog_consistency()
             state = await asyncio.to_thread(self.repository.generation_state)
@@ -655,7 +656,7 @@ class AgentKit:
         confirmation: str,
         options: RestoreOptions,
     ) -> LoadedWorkspace:
-        async with self._async_patch_lock:
+        async with self._async_patch_lock, self._runtime_transition():
             self._assert_catalog_digest(expected_catalog_digest)
             await self._assert_cluster_catalog_consistency()
             source = await asyncio.to_thread(self.repository.snapshot_source, version)
@@ -809,6 +810,17 @@ class AgentKit:
                 },
             )
 
+    @asynccontextmanager
+    async def _runtime_transition(self):
+        """Keep only published or pinned resources, including on a failed or superseded apply."""
+        try:
+            yield
+        finally:
+            try:
+                await self.agent_runtime.aprune()
+            except Exception:
+                logger.exception("Could not release resources from retired configurations")
+
     async def _prepare_runtime(
         self, config: WorkspaceConfig, *, required_storage: set[str] | None = None
     ) -> None:
@@ -832,10 +844,6 @@ class AgentKit:
             self.snapshots.publish(next_snapshot)
             log_event("Config", f"Runtime configuration activated v{previous} → v{revision}")
         self._last_reload_error = None
-        try:
-            await self.agent_runtime.aprune()
-        except Exception:
-            logger.exception("Could not release resources from retired configurations")
 
     def create_app(
         self,

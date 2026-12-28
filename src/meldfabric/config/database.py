@@ -154,10 +154,17 @@ def resolve_database_service(
         agent_target = system.url.set(database=agent_name)
     else:
         agent_target = _parse_url(agent_url)
+    # Explicit Agent databases may use a different driver and credentials.
+    # Share only the deployment pool limits, never system connection arguments.
+    agent_options = system.options
+    if agent_url is not None:
+        agent_options = {
+            name: value
+            for name, value in system.options.items()
+            if name.startswith("pool_") or name == "max_overflow"
+        }
     agent_storage = ControlDatabaseSpec.resolve(
-        agent_target,
-        state_dir=system.state_dir,
-        options=system.options if agent_url is None else None,
+        agent_target, state_dir=system.state_dir, options=agent_options
     )
     _validate_target(agent_storage, derived=agent_url is None)
 

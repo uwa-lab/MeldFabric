@@ -10,13 +10,14 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects import mysql, postgresql, sqlite
+from sqlalchemy.ext.asyncio import AsyncSession
 from strands.memory import ExtractionConfig, MemoryEntry, MemoryStore
 from strands.memory.types import SearchOptions
 from strands.types.tools import AgentTool
 
 from meldfabric.storage.database import AsyncDatabase
 from meldfabric.storage.sql import affected_rows
-from meldfabric.storage.strands import StrandsMemoryRecord, StrandsStorageBase
+from meldfabric.storage.strands import StrandsMemoryRecord, initialize_schema
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,7 @@ class SQLMemoryStore(MemoryStore):
     """A scope-bound implementation of the Strands ``MemoryStore`` protocol.
 
     Instances are intentionally cheap and are created per Agent conversation. The
-    database handle and schema are revision-owned, while ``scope_key`` prevents a
+    database pool is shared across revisions, while ``scope_key`` prevents a
     caller from searching or writing another user's memories.
 
     Search is portable keyword ranking rather than pretending that every supported
@@ -74,8 +75,7 @@ class SQLMemoryStore(MemoryStore):
     async def initialize(self) -> None:
         if self._initialized:
             return
-        async with self.database.engine.begin() as connection:
-            await connection.run_sync(StrandsStorageBase.metadata.create_all)
+        await initialize_schema(self.database)
         self._initialized = True
 
     async def search(
@@ -86,7 +86,8 @@ class SQLMemoryStore(MemoryStore):
         limit = int((options or {}).get("max_search_results") or self.max_search_results)
         limit = max(1, min(limit, 100))
         await self.initialize()
-        async with self.database.session() as session:
+
+        async def load(session: AsyncSession) -> list[MemoryEntry]:
             records = (
                 await session.scalars(
                     select(StrandsMemoryRecord)
@@ -99,20 +100,20 @@ class SQLMemoryStore(MemoryStore):
                 )
             ).all()
 
-        for record in records:
-            self._verify_scope(record)
-        ranked = self._rank(query, records)
-        logger.debug("Memory search completed matches=%d", min(len(ranked), limit))
-        return [
-            MemoryEntry(
-                content=record.content,
-                metadata={
-                    **(record.entry_metadata or {}),
-                    "memory_id": record.entry_hash,
-                },
-            )
-            for record in ranked[:limit]
-        ]
+            for record in records:
+                self._verify_scope(record)
+            return [
+                MemoryEntry(
+                    content=record.content,
+                    metadata={**(record.entry_metadata or {}), "memory_id": record.entry_hash},
+                )
+                for record in records
+            ]
+
+        entries = await self.database.read(load)
+        ranked = self._rank(query, entries)[:limit]
+        logger.debug("Memory search completed matches=%d", len(ranked))
+        return ranked
 
     async def add(self, content: str, metadata: dict[str, Any] | None = None) -> str:
         value = content.strip()
@@ -131,7 +132,8 @@ class SQLMemoryStore(MemoryStore):
             "entry_metadata": dict(metadata or {}),
         }
         changes = {"entry_metadata": values["entry_metadata"], "updated_at": func.now()}
-        async with self.database.agent_write() as session:
+
+        async def upsert(session: AsyncSession) -> None:
             dialect = session.get_bind().dialect.name
             if dialect == "mysql":
                 await session.execute(
@@ -148,6 +150,8 @@ class SQLMemoryStore(MemoryStore):
                         index_elements=["namespace", "scope_hash", "entry_hash"], set_=changes
                     )
                 )
+
+        await self.database.write(upsert)
         logger.debug("Memory saved")
         return entry_hash
 
@@ -155,7 +159,8 @@ class SQLMemoryStore(MemoryStore):
         """Delete only this Agent/user scope."""
 
         await self.initialize()
-        async with self.database.agent_write() as session:
+
+        async def remove(session: AsyncSession) -> None:
             await session.execute(
                 delete(StrandsMemoryRecord).where(
                     StrandsMemoryRecord.namespace == self.namespace,
@@ -164,17 +169,20 @@ class SQLMemoryStore(MemoryStore):
                 )
             )
 
+        await self.database.write(remove)
         logger.info("Memory scope cleared")
 
     @classmethod
     async def clear_namespace(cls, database: AsyncDatabase, namespace: str) -> int:
         """Delete all user scopes belonging to one Agent memory namespace."""
 
-        async with database.session() as session, session.begin():
+        async def remove(session: AsyncSession) -> int:
             result = await session.execute(
                 delete(StrandsMemoryRecord).where(StrandsMemoryRecord.namespace == namespace)
             )
-        return affected_rows(result)
+            return affected_rows(result)
+
+        return await database.write(remove)
 
     def get_tools(self) -> list[AgentTool]:
         return []
@@ -188,13 +196,13 @@ class SQLMemoryStore(MemoryStore):
             raise RuntimeError("SHA-256 collision detected in Strands memory scope")
 
     @staticmethod
-    def _rank(query: str, records: Sequence[StrandsMemoryRecord]) -> list[StrandsMemoryRecord]:
+    def _rank(query: str, records: Sequence[MemoryEntry]) -> list[MemoryEntry]:
         phrase = query.strip().casefold()
         if not phrase:
             return list(records)
         tokens = list(dict.fromkeys(re.findall(r"\w+", phrase, flags=re.UNICODE)))
 
-        def score(record: StrandsMemoryRecord) -> tuple[int, int]:
+        def score(record: MemoryEntry) -> tuple[int, int]:
             content = record.content.casefold()
             phrase_score = 10 if phrase in content else 0
             token_score = sum(content.count(token) for token in tokens)

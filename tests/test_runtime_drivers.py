@@ -115,6 +115,7 @@ def test_bootstrap_reconstructs_workspace_and_decorated_registrations(
     assert reconstructed.agent_database.url == original.agent_database.url
     assert reconstructed.config.workspace.id == original.config.workspace.id
     assert reconstructed.repository.database.options["pool_size"] == 2
+    assert reconstructed.agent_database.options == {"pool_size": 2}
     assert any(
         item["name"] == "always"
         for item in reconstructed.registrations.catalog()["graph_condition"]

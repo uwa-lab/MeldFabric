@@ -5,25 +5,29 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
+from typing import TypeVar
 
 from sqlalchemy import event
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.pool import NullPool
 
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.models import DatabaseConnection
 from meldfabric.domain import DatabaseEngine
-from meldfabric.errors import ConfigurationError
+from meldfabric.errors import AgentStorageUnavailableError, ConfigurationError
+from meldfabric.storage.runtime import DatabaseRuntime
+
+_T = TypeVar("_T")
 
 # Strands propagates context into the threads used for synchronous session callbacks.
 # A storage object can serve unrelated runs concurrently, so never attach the current
@@ -76,50 +80,39 @@ def resolve_database_url(connection: DatabaseConnection, *, config_dir: Path) ->
     return f"sqlite+aiosqlite:///{path}"
 
 
+def async_database_url(
+    connection: DatabaseConnection | ControlDatabaseSpec, config_dir: Path | None
+) -> URL:
+    if isinstance(connection, ControlDatabaseSpec):
+        driver = {
+            "sqlite": "sqlite+aiosqlite",
+            "postgresql": "postgresql+asyncpg",
+            "mysql": "mysql+asyncmy",
+        }[connection.engine]
+        return connection.url.set(drivername=driver)
+    if config_dir is None:
+        raise ValueError("config_dir is required for database resources")
+    return make_url(resolve_database_url(connection, config_dir=config_dir))
+
+
 class AsyncDatabase:
-    """Lifecycle wrapper for a configured SQL database resource."""
+    """A local system engine or a worker-owned pool for Agent persistence."""
 
     def __init__(
         self,
         connection: DatabaseConnection | ControlDatabaseSpec,
         *,
         config_dir: Path | None = None,
-        bridge_safe: bool = False,
+        runtime: DatabaseRuntime | None = None,
     ) -> None:
         self.connection = connection
-        url: str | URL
-        if isinstance(connection, ControlDatabaseSpec):
-            if connection.engine == "sqlite":
-                driver = "sqlite+aiosqlite"
-            elif connection.engine == "postgresql":
-                driver = "postgresql+asyncpg"
-            else:
-                driver = "mysql+asyncmy"
-            url = connection.url.set(drivername=driver)
-        else:
-            if config_dir is None:
-                raise ValueError("config_dir is required for database resources")
-            url = resolve_database_url(connection, config_dir=config_dir)
-        engine_options = dict(connection.options)
-        if bridge_safe:
-            # Strands' synchronous session callbacks bridge async Storage calls
-            # through short-lived event loops in worker threads. A pooled async
-            # connection is bound to the loop that created it, so it must never be
-            # reused by a later bridge loop. NullPool keeps the engine reusable
-            # while giving every operation a fresh, loop-local connection.
-            for option in (
-                "pool_size",
-                "max_overflow",
-                "pool_timeout",
-                "pool_recycle",
-                "pool_use_lifo",
-            ):
-                engine_options.pop(option, None)
-            engine_options["poolclass"] = NullPool
+        self._runtime = runtime
+        self._closed = False
+        self._active: set[asyncio.Task[object]] = set()
         self.engine: AsyncEngine = create_async_engine(
-            url,
+            async_database_url(connection, config_dir),
             pool_pre_ping=True,
-            **engine_options,
+            **connection.options,
         )
         if connection.engine == DatabaseEngine.SQLITE:
             # Runtime polling reads, run bookkeeping and checkpoints can share one
@@ -133,17 +126,78 @@ class AsyncDatabase:
     def session(self) -> AsyncSession:
         return self.sessions()
 
-    @asynccontextmanager
-    async def agent_write(self) -> AsyncIterator[AsyncSession]:
-        """Fence late Strands writes, including a deadline crossed during database I/O."""
-        guard = run_write_guard.get()
-        if guard is not None:
-            guard()
-        async with self.session() as session, session.begin():
-            yield session
+    async def run(self, operation: Callable[[], Awaitable[_T]]) -> _T:
+        """Keep connection checkout, transaction and release on the same loop."""
+
+        async def execute() -> _T:
+            if self._closed:
+                raise AgentStorageUnavailableError("This Agent storage pool has retired.")
+            task = asyncio.current_task()
+            assert task is not None
+            self._active.add(task)
+            try:
+                return await operation()
+            except PoolTimeout as exc:
+                raise AgentStorageUnavailableError(
+                    "Timed out waiting for an Agent database connection."
+                ) from exc
+            except Exception as exc:
+                # PostgreSQL may reject the initial connection before SQLAlchemy
+                # wraps the driver exception. Use the standard SQLSTATE in that case.
+                state = getattr(exc, "sqlstate", None) or ""
+                if (
+                    isinstance(exc, (OperationalError, InterfaceError, OSError))
+                    or state.startswith("08")
+                    or state in {"53300", "57P03"}
+                ):
+                    raise AgentStorageUnavailableError(
+                        "The Agent database is unavailable."
+                    ) from exc
+                raise
+            finally:
+                self._active.discard(task)
+
+        if self._runtime is None:
+            return await execute()
+        return await self._runtime.run(execute)
+
+    async def read(self, operation: Callable[[AsyncSession], Awaitable[_T]]) -> _T:
+        async def query() -> _T:
+            async with self.session() as session:
+                return await operation(session)
+
+        return await self.run(query)
+
+    async def write(self, operation: Callable[[AsyncSession], Awaitable[_T]]) -> _T:
+        """Fence late writes, including a deadline crossed during database I/O."""
+
+        async def transaction() -> _T:
+            guard = run_write_guard.get()
             if guard is not None:
-                await session.flush()
                 guard()
+            async with self.session() as session, session.begin():
+                result = await operation(session)
+                if guard is not None:
+                    await session.flush()
+                    guard()
+                return result
+
+        return await self.run(transaction)
 
     async def close(self) -> None:
-        await self.engine.dispose()
+        if self._runtime is None:
+            await self.engine.dispose()
+            return
+
+        async def retire() -> None:
+            self._closed = True
+            if self._active:
+                _, pending = await asyncio.wait(self._active, timeout=5)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+            await self.engine.dispose()
+
+        # Retiring the final reference must finish even if the caller disconnects.
+        await self._runtime.run(retire, cancellable=False)

@@ -37,6 +37,7 @@ from meldfabric.config.structured import (
 from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentKitError,
+    AgentStorageUnavailableError,
     ConfigurationConflictError,
     ConfigurationError,
     ControlDatabaseUnavailableError,
@@ -260,6 +261,7 @@ def create_management_app(
             "MODEL_SERVICE_ERROR": 502,
             "MODEL_TIMEOUT": 504,
             ControlDatabaseUnavailableError.code: 503,
+            AgentStorageUnavailableError.code: 503,
         }.get(exc.code, 422)
         return JSONResponse(
             status_code=status,

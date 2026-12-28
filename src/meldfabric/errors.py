@@ -70,6 +70,10 @@ class ControlDatabaseUnavailableError(ControlDatabaseError):
     code = "SYSTEM_DATABASE_UNAVAILABLE"
 
 
+class AgentStorageUnavailableError(AgentKitError):
+    code = "AGENT_STORAGE_UNAVAILABLE"
+
+
 class ControlDatabaseCorruptError(ControlDatabaseError):
     code = "SYSTEM_DATABASE_CORRUPT"
 
