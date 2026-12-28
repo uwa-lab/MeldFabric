@@ -227,5 +227,9 @@ class InterruptResumeError(AgentKitError):
     code = "INTERRUPT_RESUME_INVALID"
 
 
+class InterruptStateError(RunConflictError):
+    code = "INTERRUPT_STATE_MISMATCH"
+
+
 class RunCancelledError(AgentKitError):
     code = "RUN_CANCELLED"

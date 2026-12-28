@@ -30,7 +30,12 @@ from a2a.utils.errors import ServerError
 from meldfabric.agents.types import NativeExecutionResult
 from meldfabric.domain.identity import identity_digest
 from meldfabric.domain.serialization import jsonable
-from meldfabric.errors import RunCancelledError, RunConflictError, RunNotFoundError
+from meldfabric.errors import (
+    InterruptResumeError,
+    RunCancelledError,
+    RunConflictError,
+    RunNotFoundError,
+)
 from meldfabric.protocols.access import a2a_access
 
 if TYPE_CHECKING:
@@ -78,12 +83,13 @@ class RuntimeA2AExecutor(AgentExecutor):
         # A server-generated context cannot select a previous execution.
         # Admission still checks the exact thread atomically with the lease.
         revision = access.snapshot.revision
+        resume = None
         if not (context.call_context and context.call_context.state.get(NEW_CONTEXT)):
             try:
-                revision = await runtime.revision_for_stream(
-                    **identity, resume=entries is not None, admitted_revision=revision
-                )
-            except RunConflictError as exc:
+                resume = await runtime.prepare_stream(**identity, entries=entries)
+                if resume:
+                    revision = resume.paused.config_generation
+            except (RunConflictError, InterruptResumeError) as exc:
                 raise ServerError(InvalidParamsError(message=str(exc))) from exc
 
         run_id = f"run_{uuid.uuid4().hex}"
@@ -104,8 +110,8 @@ class RuntimeA2AExecutor(AgentExecutor):
                 user_id=thread_id,
                 thread_id=thread_id,
                 run_id=run_id,
-                revision=revision,
-                resume_entries=entries,
+                revision=access.snapshot.revision,
+                resume=resume,
             ):
                 if isinstance(event, NativeExecutionResult):
                     final = event
@@ -125,24 +131,6 @@ class RuntimeA2AExecutor(AgentExecutor):
             if final is None:
                 raise RuntimeError("Strands A2A execution completed without a result")
             if final.interrupts:
-                config = self.agent_kit.snapshots.snapshot(revision).config
-                target = next(
-                    item for item in config.agents if item.id == access.endpoint.target_ref
-                )
-                if target.session_manager is None:
-                    await runtime.abandon_interrupted_run(run_id, **identity)
-                    await updater.failed(
-                        message=updater.new_agent_message(
-                            [
-                                Part(
-                                    root=TextPart(
-                                        text="Enable a session manager to resume this Agent."
-                                    )
-                                )
-                            ]
-                        )
-                    )
-                    return
                 await updater.requires_input(
                     message=updater.new_agent_message(
                         [
@@ -181,11 +169,11 @@ class RuntimeA2AExecutor(AgentExecutor):
             await updater.complete()
             logger.info("A2A task completed task_id=%s", task.id)
         except (Exception, asyncio.CancelledError) as exc:
-            if entries is not None:
+            if resume is not None:
                 try:
-                    paused_run = await runtime.interrupted_run_id(**identity)
-                    if paused_run is not None:
-                        await runtime.abandon_interrupted_run(paused_run, **identity)
+                    await runtime.abandon_interrupted_run(resume.paused.run_id, **identity)
+                except RunNotFoundError:
+                    pass
                 except Exception:
                     logger.exception("Failed to discard the stopped A2A continuation %s", task.id)
             with suppress(RuntimeError):

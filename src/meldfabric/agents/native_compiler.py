@@ -33,6 +33,7 @@ from strands.event_loop._retry import ModelRetryStrategy
 from strands.hooks import AgentInitializedEvent, HookProvider, HookRegistry
 from strands.session import SnapshotSessionManager
 
+from meldfabric.agents.interrupts import check_resumable, discard_interrupt, guard_interrupts
 from meldfabric.agents.logging_hooks import AgentLogHooks, NodeLogHooks
 from meldfabric.agents.types import ActiveRun, NativeExecutionResult
 from meldfabric.config.models import (
@@ -55,7 +56,6 @@ from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentNotReadyError,
     AgentRunError,
-    InterruptResumeError,
     ModelInputUnsupportedError,
     ModelNotConfiguredError,
     ResourceNotFoundError,
@@ -428,17 +428,19 @@ class StrandsCompiledExecutable:
             endpoint_id=endpoint_id,
             run_id=run_id,
         )
-        prompt = self._prompt(instance.primary, runtime_input)
-        if not isinstance(instance.root, Agent):
-            prompt = self._multiagent_input(prompt, run_id=run_id)
-        invocation_state = {
-            "meldfabric_internal_thread_id": thread_id,
-            "meldfabric_user_id": user_id,
-            "meldfabric_origin_run_id": origin_run_id or run_id or uuid.uuid4().hex,
-            "metadata": dict(metadata or {}),
-        }
         result = None
         try:
+            if control is not None:
+                await guard_interrupts(instance.root, control.resuming)
+            prompt = self._prompt(instance.primary, runtime_input)
+            if not isinstance(instance.root, Agent):
+                prompt = self._multiagent_input(prompt, run_id=run_id)
+            invocation_state = {
+                "meldfabric_internal_thread_id": thread_id,
+                "meldfabric_user_id": user_id,
+                "meldfabric_origin_run_id": origin_run_id or run_id or uuid.uuid4().hex,
+                "metadata": dict(metadata or {}),
+            }
             if control is not None and isinstance(instance.root, Agent):
                 control.cancel_native = instance.root.cancel
                 if control.cancel_requested:
@@ -459,6 +461,8 @@ class StrandsCompiledExecutable:
                 item.to_dict() if hasattr(item, "to_dict") else jsonable(item)
                 for item in (getattr(result, "interrupts", ()) or ())
             ]
+            if control is not None and interrupts:
+                check_resumable(instance.root, interrupts)
             serialized_messages = [jsonable(message) for message in instance.primary.messages]
             if not all(isinstance(message, dict) for message in serialized_messages):
                 raise AgentRunError("Strands returned a message that cannot be serialized")
@@ -476,89 +480,23 @@ class StrandsCompiledExecutable:
                 metrics=getattr(result, "metrics", None),
             )
         finally:
-            if control is not None:
-                control.cancel_native = None
-            await instance.close()
+            try:
+                if control is not None:
+                    control.cancel_native = None
+                    if control.resuming and control.cancel_requested and not control.abort_error:
+                        # The SDK's final session write can itself be cancelled. Settle
+                        # the approval before the producer releases the thread lease.
+                        await discard_interrupt(instance.root, cancelled_resume=True)
+            finally:
+                await instance.close()
 
     async def abandon_interrupt(self, *, user_id: str, thread_id: str) -> None:
         """Finish a suspended Agent turn without running any of its pending tools."""
-        if self.blueprint.kind != "agent":
-            return
         instance = await self.blueprint.create(user_id=user_id, thread_id=thread_id)
-        agent = instance.primary
         try:
-            manager = agent._session_manager
-            if not isinstance(manager, SnapshotSessionManager):
-                return
-            snapshot = agent.take_snapshot(preset="session")
-            interrupted = snapshot.data["interrupt_state"]
-            if not interrupted["activated"]:
-                return
-            messages = snapshot.data["messages"]
-            pending = interrupted.get("pending_tool_execution") or {}
-            assistant = pending.get("assistant_message")
-            if messages and messages[-1]["role"] == "assistant":
-                # Keep the transcript valid for model providers requiring a tool result.
-                completed = {
-                    result["toolUseId"]: result
-                    for result in pending.get("completed_tool_results", [])
-                }
-                last = messages[-1]
-                if assistant is not None and last != assistant:
-                    completed = {}
-                results = []
-                for block in last["content"]:
-                    if "toolUse" in block:
-                        tool_id = block["toolUse"]["toolUseId"]
-                        results.append(
-                            {
-                                "toolResult": completed.get(tool_id)
-                                or {
-                                    "toolUseId": tool_id,
-                                    "status": "error",
-                                    "content": [{"text": "The pending tool call was canceled."}],
-                                }
-                            }
-                        )
-                if results:
-                    messages.append({"role": "user", "content": results})
-            snapshot.data["interrupt_state"] = {"interrupts": {}, "context": {}, "activated": False}
-            agent.load_snapshot(snapshot)
-            await manager.save_snapshot(agent, is_latest=True)
+            await discard_interrupt(instance.root)
         finally:
             await instance.close()
-
-    async def resume_input(
-        self,
-        entries: list[dict[str, Any]],
-        *,
-        user_id: str,
-        thread_id: str,
-    ) -> list[dict[str, Any]]:
-        del user_id, thread_id
-        responses = []
-        seen: set[str] = set()
-        for entry in entries:
-            interrupt_id = str(entry.get("interrupt_id") or "")
-            if not interrupt_id or interrupt_id in seen:
-                raise InterruptResumeError("interrupt responses require unique interrupt ids")
-            seen.add(interrupt_id)
-            payload = entry.get("payload")
-            if entry.get("status") == "cancelled":
-                payload = False
-            if payload is None:
-                raise InterruptResumeError("interrupt response payload cannot be null")
-            responses.append(
-                {
-                    "interruptResponse": {
-                        "interruptId": interrupt_id,
-                        "response": payload,
-                    }
-                }
-            )
-        if not responses:
-            raise InterruptResumeError("at least one interrupt response is required")
-        return responses
 
     def _prompt(self, agent: Agent, runtime_input: Any) -> list[dict[str, Any]]:
         if isinstance(runtime_input, list) and all(

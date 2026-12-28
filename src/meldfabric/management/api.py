@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from meldfabric._version import __version__
+from meldfabric.agents.types import ResumeInput
 from meldfabric.config.database import ControlDatabaseSpec
 from meldfabric.config.documents import MODEL_SECRET_KIND, SERVICE_CREDENTIAL_FIELDS
 from meldfabric.config.http_startup import ResolvedHTTPStartupSettings
@@ -41,6 +42,7 @@ from meldfabric.errors import (
     ControlDatabaseUnavailableError,
     HTTPStartupFieldsLockedError,
     OptionalDependencyError,
+    RunNotFoundError,
 )
 from meldfabric.identity import UserIdentity
 from meldfabric.management.entities import (
@@ -249,6 +251,8 @@ def create_management_app(
             "STARTUP_FIELDS_LOCKED": 409,
             "CODE_CATALOG_CONFLICT": 409,
             "RUN_CONFLICT": 409,
+            "THREAD_AWAITING_RESUME": 409,
+            "INTERRUPT_STATE_MISMATCH": 409,
             "THREAD_BUSY": 409,
             "RUN_ALREADY_ACTIVE": 409,
             "RUN_ID_ALREADY_USED": 409,
@@ -657,8 +661,7 @@ def create_management_app(
         runtime_input: dict[str, Any],
         revision: int,
         run_id: str,
-        parent_run_id: str | None = None,
-        resume_entries: list[dict[str, Any]] | None = None,
+        resume: ResumeInput | None = None,
     ):
         repository = playground_repository()
         workspace_id = agent_kit.config.workspace.id
@@ -673,7 +676,7 @@ def create_management_app(
                 attributes={"source": "management_playground"},
             ),
             revision=revision,
-            resume_entries=resume_entries,
+            resume=resume,
         )
         collector = PlaygroundTranscriptCollector(run_id)
 
@@ -683,8 +686,8 @@ def create_management_app(
                     stream,
                     thread_id=conversation.thread_id,
                     run_id=run_id,
-                    parent_run_id=parent_run_id,
-                    config_generation=revision,
+                    parent_run_id=resume.paused.run_id if resume else None,
+                    config_generation=resume.paused.config_generation if resume else revision,
                 ):
                     collector.accept(event)
                     yield encode_sse(event)
@@ -801,7 +804,7 @@ def create_management_app(
     )
     async def delete_playground_conversation(conversation_id: str):
         conversation = await require_playground_conversation(conversation_id)
-        interrupted_run = await agent_kit.agent_runtime.interrupted_run_id(
+        interrupted_run = await agent_kit.agent_runtime.pending_run(
             endpoint_id=conversation.endpoint_id,
             user_id=conversation.user_id,
             thread_id=conversation.thread_id,
@@ -841,11 +844,12 @@ def create_management_app(
         workspace_id = agent_kit.config.workspace.id
         conversation = await require_playground_conversation(conversation_id)
         endpoint = require_playground_runtime_endpoint(conversation)
-        revision = await agent_kit.agent_runtime.revision_for_stream(
+        revision = agent_kit.snapshots.current.revision
+        await agent_kit.agent_runtime.prepare_stream(
             endpoint_id=endpoint.id,
             user_id=conversation.user_id,
             thread_id=conversation.thread_id,
-            resume=False,
+            entries=None,
         )
         run_id = f"playground_run_{uuid.uuid4().hex}"
         message_id = payload.message_id or f"message_{uuid.uuid4().hex}"
@@ -889,19 +893,21 @@ def create_management_app(
         workspace_id = agent_kit.config.workspace.id
         conversation = await require_playground_conversation(conversation_id)
         endpoint = require_playground_runtime_endpoint(conversation)
-        parent_run_id = await agent_kit.agent_runtime.interrupted_run_id(
+        revision = agent_kit.snapshots.current.revision
+        response_value = False if payload.status == "cancelled" else payload.payload
+        resume = await agent_kit.agent_runtime.prepare_stream(
             endpoint_id=endpoint.id,
             user_id=conversation.user_id,
             thread_id=conversation.thread_id,
-        )
-        revision = await agent_kit.agent_runtime.revision_for_stream(
-            endpoint_id=endpoint.id,
-            user_id=conversation.user_id,
-            thread_id=conversation.thread_id,
-            resume=True,
+            entries=[
+                {
+                    "interrupt_id": payload.interrupt_id,
+                    "status": payload.status,
+                    "payload": response_value,
+                }
+            ],
         )
         run_id = f"playground_run_{uuid.uuid4().hex}"
-        response_value = False if payload.status == "cancelled" else payload.payload
         label = "已拒绝" if payload.status == "cancelled" else str(response_value)
         appended = await repository.append_messages(
             workspace_id=workspace_id,
@@ -929,14 +935,7 @@ def create_management_app(
             runtime_input={"messages": []},
             revision=revision,
             run_id=run_id,
-            parent_run_id=parent_run_id,
-            resume_entries=[
-                {
-                    "interrupt_id": payload.interrupt_id,
-                    "status": payload.status,
-                    "payload": response_value,
-                }
-            ],
+            resume=resume,
         )
 
     @app.post(
@@ -946,19 +945,14 @@ def create_management_app(
     )
     async def abandon_playground_interrupt(conversation_id: str):
         conversation = await require_playground_conversation(conversation_id)
-        run_id = await agent_kit.agent_runtime.interrupted_run_id(
-            endpoint_id=conversation.endpoint_id,
-            user_id=conversation.user_id,
-            thread_id=conversation.thread_id,
-        )
-        if run_id is None:
-            raise HTTPException(status_code=409, detail={"code": "INTERRUPT_NOT_FOUND"})
-        await agent_kit.agent_runtime.abandon_interrupted_run(
-            run_id,
-            endpoint_id=conversation.endpoint_id,
-            user_id=conversation.user_id,
-            thread_id=conversation.thread_id,
-        )
+        try:
+            run_id = await agent_kit.agent_runtime.abandon_interrupted_run(
+                endpoint_id=conversation.endpoint_id,
+                user_id=conversation.user_id,
+                thread_id=conversation.thread_id,
+            )
+        except RunNotFoundError as exc:
+            raise HTTPException(status_code=409, detail={"code": "INTERRUPT_NOT_FOUND"}) from exc
         await playground_repository().append_messages(
             workspace_id=agent_kit.config.workspace.id,
             conversation_id=conversation.id,
@@ -2022,14 +2016,16 @@ def create_management_app(
         identity = await agent_kit.identity_resolver.resolve(
             request, claimed_user_id=payload.user_id(x_user_id)
         )
-        resume = payload.resume_entries()
-        revision = await agent_kit.agent_runtime.revision_for_stream(
-            endpoint_id=endpoint.id,
-            user_id=identity.user_id,
-            thread_id=payload.thread_id,
-            resume=resume is not None,
-            admitted_revision=access.snapshot.revision,
-        )
+        resume = None
+        entries = payload.resume_entries()
+        if entries is not None:
+            resume = await agent_kit.agent_runtime.prepare_stream(
+                endpoint_id=endpoint.id,
+                user_id=identity.user_id,
+                thread_id=payload.thread_id,
+                entries=entries,
+            )
+        revision = access.snapshot.revision
         stream = agent_kit.agent_runtime.stream(
             endpoint.id,
             payload.runtime_input(),
@@ -2038,7 +2034,7 @@ def create_management_app(
             run_id=payload.run_id,
             identity=identity,
             revision=revision,
-            resume_entries=resume,
+            resume=resume,
         )
         return StreamingResponse(
             transcode_runtime_stream(
@@ -2046,7 +2042,7 @@ def create_management_app(
                 thread_id=payload.thread_id,
                 run_id=payload.run_id,
                 parent_run_id=payload.parent_run_id,
-                config_generation=revision,
+                config_generation=resume.paused.config_generation if resume else revision,
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},

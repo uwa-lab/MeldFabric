@@ -20,9 +20,18 @@ from meldfabric.migrations.control import (
 from tests.support.workspace import prepare_test_kit
 from tests.test_management_api import auth, catalog_digest, generation
 
+SERVER_DATABASES = ["MELDFABRIC_TEST_POSTGRES", "MELDFABRIC_TEST_MYSQL"]
 
-@pytest.fixture(params=["MELDFABRIC_TEST_POSTGRES", "MELDFABRIC_TEST_MYSQL"])
-def server_database(request):
+
+@pytest.fixture(params=SERVER_DATABASES)
+def server_database(request, tmp_path):
+    if request.param is None:
+        database = create_engine(f"sqlite:///{tmp_path / 'control.db'}")
+        try:
+            yield database
+        finally:
+            database.dispose()
+        return
     raw = os.getenv(request.param)
     if not raw:
         pytest.skip(f"{request.param} is not configured")
@@ -230,7 +239,8 @@ async def test_concurrent_run_transactions_on_default_isolation(server_database,
 
     async def complete(pair):
         lease, record = pair
-        assert await repository.finish_agent_run(record.id, status="completed", lease=lease)
+        outcome = await repository.finish_agent_run(record.id, status="completed", lease=lease)
+        assert outcome == ("cancelled" if record.run_id == "3" else "completed")
 
     try:
         async with asyncio.timeout(20):
@@ -250,5 +260,71 @@ async def test_concurrent_run_transactions_on_default_isolation(server_database,
             assert await repository.cancellation_requests("worker") == {active[3][1].id}
             await asyncio.gather(*(complete(pair) for pair in active))
             assert not (await repository.runtime_coordination_status())["active_leases"]
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("server_database", [None, *SERVER_DATABASES], indirect=True)
+async def test_exact_thread_identity_and_concurrent_memory(server_database, tmp_path):
+    import asyncio
+
+    from meldfabric.config.database import ControlDatabaseSpec
+    from meldfabric.storage import AsyncDatabase, SystemRepository
+    from meldfabric.storage.memory import SQLMemoryStore
+    from meldfabric.storage.schema import AgentRunRecord
+
+    with server_database.connect() as conn:
+        upgrade_control_schema(conn)
+    database = AsyncDatabase(ControlDatabaseSpec.resolve(server_database.url, state_dir=tmp_path))
+    repository = SystemRepository(database)
+    scope = dict(workspace_id="workspace", agent_id="endpoint", external_thread_id="chat")
+
+    async def admit(user, ttl=45):
+        return await repository.admit_run(
+            **scope,
+            user_id=user,
+            owner_instance_id="worker",
+            run_id="Run",
+            ttl_seconds=ttl,
+            config_generation=1,
+            session_database_ref="sessions",
+            memory_database_ref=None,
+            resume_record_id=None,
+        )
+
+    try:
+        lease, first = await admit("Alice")
+        assert (
+            await repository.finish_agent_run(
+                first.id, status="interrupted", lease=lease, interrupt_ids=["approval"]
+            )
+            == "interrupted"
+        )
+        assert await repository.get_paused_agent_run(**scope, user_id="alice") is None
+        lease, second = await admit("alice")
+        assert first.internal_thread_id != second.internal_thread_id
+        assert not await repository.request_run_cancellation(**scope, run_id="run")
+        assert not await repository.request_run_cancellation(
+            workspace_id="workspace", agent_id="endpoint", user_id="álice", run_id="Run"
+        )
+        _, expired = await admit("álice", ttl=0)
+        assert await repository.request_run_cancellation(**scope, user_id="álice", run_id="Run")
+        assert (await repository.cleanup_expired_runtime_state())["runs"] == 1
+        async with database.session() as session:
+            assert (await session.get(AgentRunRecord, expired.id)).status == "cancelled"
+        assert (
+            await repository.finish_agent_run(second.id, status="completed", lease=lease)
+            == "completed"
+        )
+        assert (await repository.get_paused_agent_run(**scope, user_id="Alice")).id == first.id
+
+        memory = SQLMemoryStore(database, namespace="test", scope_key="Alice")
+        await memory.initialize()
+        keys = await asyncio.gather(*(memory.add("same fact", {"index": n}) for n in range(12)))
+        assert len(set(keys)) == 1
+        await memory.add("same fact", {"index": 42})
+        entries = await memory.search("fact")
+        assert len(entries) == 1 and entries[0].metadata["index"] == 42
     finally:
         await database.close()

@@ -11,7 +11,8 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 from typing import ParamSpec, TypeVar
 
-from sqlalchemy import delete, func, insert, select, tuple_, update
+from sqlalchemy import case, delete, func, insert, literal, select, tuple_, update
+from sqlalchemy.dialects.mysql import BINARY
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meldfabric.domain.identity import identity_digest
 from meldfabric.errors import (
     ControlDatabaseUnavailableError,
+    InterruptStateError,
     RunAlreadyActiveError,
     RunConflictError,
     RunIdAlreadyUsedError,
@@ -76,6 +78,11 @@ def _duplicate(exc: IntegrityError) -> bool:
     )
 
 
+def _thread_id(lease_id: str) -> str:
+    # Use the same exact identity for leases, sessions and runs on every SQL collation.
+    return "meldfabric_" + lease_id
+
+
 def _ownership(lease: RuntimeLease):
     return (
         ThreadLeaseRecord.id == lease.id,
@@ -125,6 +132,25 @@ class RunRepository:
         if value.tzinfo is None:
             value = value.replace(tzinfo=UTC)
         return value.astimezone(UTC).replace(microsecond=0)
+
+    @staticmethod
+    async def _expire_runs(session: AsyncSession, lease_id: str, now: datetime) -> int:
+        """Called under the lease row lock, before admitting any replacement run."""
+        result = await session.execute(
+            update(AgentRunRecord)
+            .where(
+                AgentRunRecord.internal_thread_id == _thread_id(lease_id),
+                AgentRunRecord.status == "running",
+            )
+            .values(
+                status=case(
+                    (AgentRunRecord.cancel_requested.is_(True), "cancelled"), else_="abandoned"
+                ),
+                terminal_reason="THREAD_LEASE_EXPIRED",
+                updated_at=now,
+            )
+        )
+        return affected_rows(result)
 
     async def _claim(
         self,
@@ -196,19 +222,7 @@ class RunRepository:
                 await session.rollback()
                 continue
             if affected_rows(taken):
-                await session.execute(
-                    update(AgentRunRecord)
-                    .where(
-                        AgentRunRecord.workspace_id == workspace_id,
-                        AgentRunRecord.agent_id == agent_id,
-                        AgentRunRecord.user_id == user_id,
-                        AgentRunRecord.external_thread_id == external_thread_id,
-                        AgentRunRecord.status == "running",
-                    )
-                    .values(
-                        status="abandoned", terminal_reason="THREAD_LEASE_EXPIRED", updated_at=now
-                    )
-                )
+                await self._expire_runs(session, key, now)
                 return self._runtime_lease(current)
             if current.run_id == run_id:
                 raise RunAlreadyActiveError(
@@ -305,51 +319,11 @@ class RunRepository:
             )
 
     @staticmethod
-    def _session_query(workspace_id: str, agent_id: str, user_id: str, thread_id: str):
-        return (
-            select(AgentSessionRecord.internal_thread_id)
-            .where(
-                AgentSessionRecord.workspace_id == workspace_id,
-                AgentSessionRecord.agent_id == agent_id,
-                AgentSessionRecord.user_id == user_id,
-                AgentSessionRecord.external_thread_id == thread_id,
-                ~AgentSessionRecord.internal_thread_id.startswith(
-                    "meldfabric_namespace_", autoescape=True
-                ),
-            )
-            .limit(1)
-        )
-
-    async def find_agent_session(
-        self, *, workspace_id: str, agent_id: str, user_id: str, external_thread_id: str
-    ) -> str | None:
-        async with self.database.session() as session:
-            stored = await session.scalar(
-                self._session_query(workspace_id, agent_id, user_id, external_thread_id)
-            )
-            if stored is not None:
-                return stored
-            # Stateless runs already carry the mapping. They need no separate session row.
-            return await session.scalar(
-                select(AgentRunRecord.internal_thread_id)
-                .where(
-                    AgentRunRecord.workspace_id == workspace_id,
-                    AgentRunRecord.agent_id == agent_id,
-                    AgentRunRecord.user_id == user_id,
-                    AgentRunRecord.external_thread_id == external_thread_id,
-                )
-                .limit(1)
-            )
-
-    @staticmethod
-    def _paused_query(workspace_id: str, agent_id: str, user_id: str, thread_id: str):
+    def _paused_query(internal: str):
         return (
             select(AgentRunRecord)
             .where(
-                AgentRunRecord.workspace_id == workspace_id,
-                AgentRunRecord.agent_id == agent_id,
-                AgentRunRecord.user_id == user_id,
-                AgentRunRecord.external_thread_id == thread_id,
+                AgentRunRecord.internal_thread_id == internal,
                 AgentRunRecord.status == "interrupted",
             )
             .order_by(AgentRunRecord.updated_at.desc(), AgentRunRecord.created_at.desc())
@@ -385,7 +359,8 @@ class RunRepository:
                 ttl_seconds=ttl_seconds,
             )
             key = workspace_id, agent_id, user_id, external_thread_id
-            paused = await session.scalar(self._paused_query(*key))
+            internal = _thread_id(lease.id)
+            paused = await session.scalar(self._paused_query(internal))
             if resume_record_id is not None:
                 if (
                     paused is None
@@ -403,15 +378,12 @@ class RunRepository:
                     },
                 )
 
-            internal = paused.internal_thread_id if paused else "meldfabric_" + lease.id
             if session_database_ref is not None or memory_database_ref is not None:
-                existing = await session.scalar(self._session_query(*key))
-                if existing is not None:
-                    internal = existing
-                else:
+                session_id = hashlib.sha256(internal.encode()).hexdigest()
+                if await session.get(AgentSessionRecord, session_id) is None:
                     session.add(
                         AgentSessionRecord(
-                            id=hashlib.sha256(internal.encode()).hexdigest(),
+                            id=session_id,
                             workspace_id=workspace_id,
                             agent_id=agent_id,
                             user_id=user_id,
@@ -461,8 +433,8 @@ class RunRepository:
         terminal_reason: str | None = None,
         lease: RuntimeLease | None = None,
         superseded_record_id: str | None = None,
-    ) -> bool:
-        """Commit the outcome and release the exact lease in the same transaction."""
+    ) -> str | None:
+        """Return the committed outcome, or None if this run no longer owns the lease."""
         async with self._write_transaction() as session:
             conditions = [AgentRunRecord.id == record_id]
             if lease is None:
@@ -479,7 +451,7 @@ class RunRepository:
                     delete(ThreadLeaseRecord).where(*_ownership(lease), valid)
                 )
                 if not affected_rows(released):
-                    return False
+                    return None
                 conditions.extend(
                     [
                         AgentRunRecord.status == "running",
@@ -488,37 +460,49 @@ class RunRepository:
                         AgentRunRecord.fencing_token == lease.fencing_token,
                     ]
                 )
+            # Cancellation and finalization compete on the same row. A request
+            # accepted before this UPDATE wins even between two worker polls.
+            target = update(AgentRunRecord).where(*conditions)
             result = await session.execute(
-                update(AgentRunRecord)
-                .where(*conditions)
-                .values(
+                target.where(AgentRunRecord.cancel_requested.is_(False)).values(
                     status=status,
                     interrupt_ids=interrupt_ids or [],
                     terminal_reason=terminal_reason,
                 )
             )
             if not affected_rows(result):
+                status = "cancelled"
+                result = await session.execute(
+                    target.where(AgentRunRecord.cancel_requested.is_(True)).values(
+                        status=status, interrupt_ids=[], terminal_reason=None
+                    )
+                )
+            if not affected_rows(result):
                 await session.rollback()
-                return False
-            if superseded_record_id is not None:
+                return None
+            if superseded_record_id is not None and (
+                status != "failed" or terminal_reason == InterruptStateError.code
+            ):
                 await session.execute(
                     update(AgentRunRecord)
                     .where(
                         AgentRunRecord.id == superseded_record_id,
                         AgentRunRecord.status == "interrupted",
                     )
-                    .values(status="resumed", interrupt_ids=[])
+                    .values(
+                        status="resumed" if status in {"interrupted", "completed"} else "cancelled",
+                        interrupt_ids=[],
+                    )
                 )
-            return True
+            return status
 
     @coordination_transaction
     async def get_paused_agent_run(
         self, *, workspace_id: str, agent_id: str, user_id: str, external_thread_id: str
     ) -> StoredAgentRun | None:
         async with self.database.session() as session:
-            record = await session.scalar(
-                self._paused_query(workspace_id, agent_id, user_id, external_thread_id)
-            )
+            key = self.thread_lease_id(workspace_id, agent_id, user_id, external_thread_id)
+            record = await session.scalar(self._paused_query(_thread_id(key)))
             return self._stored_run(record) if record is not None else None
 
     @coordination_transaction
@@ -537,18 +521,21 @@ class RunRepository:
                     workspace_id, agent_id, user_id, external_thread_id, run_id
                 )
             else:
-                statement = select(AgentRunRecord.id).where(
-                    AgentRunRecord.workspace_id == workspace_id,
-                    AgentRunRecord.agent_id == agent_id,
-                    AgentRunRecord.run_id == run_id,
-                    AgentRunRecord.status == "running",
-                )
-                if external_thread_id is not None:
-                    statement = statement.where(
-                        AgentRunRecord.external_thread_id == external_thread_id
-                    )
-                if user_id is not None:
-                    statement = statement.where(AgentRunRecord.user_id == user_id)
+                # A partial address has no digest. Use the run index for lookup
+                # and require byte equality on MySQL's case-insensitive collations.
+                statement = select(AgentRunRecord.id).where(AgentRunRecord.status == "running")
+                mysql = session.get_bind().dialect.name == "mysql"
+                for column, value in (
+                    (AgentRunRecord.workspace_id, workspace_id),
+                    (AgentRunRecord.agent_id, agent_id),
+                    (AgentRunRecord.user_id, user_id),
+                    (AgentRunRecord.external_thread_id, external_thread_id),
+                    (AgentRunRecord.run_id, run_id),
+                ):
+                    if value is not None:
+                        statement = statement.where(
+                            column == (literal(value).cast(BINARY) if mysql else value)
+                        )
                 matches = (await session.scalars(statement.limit(2))).all()
                 if not matches:
                     return 0

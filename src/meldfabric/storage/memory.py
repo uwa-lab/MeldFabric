@@ -8,7 +8,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects import mysql, postgresql, sqlite
 from strands.memory import ExtractionConfig, MemoryEntry, MemoryStore
 from strands.memory.types import SearchOptions
 from strands.types.tools import AgentTool
@@ -121,26 +122,32 @@ class SQLMemoryStore(MemoryStore):
         # Extraction retries are at-least-once. Content identity makes the default
         # SQL store idempotent without collapsing the same sentence across users.
         entry_hash = self._digest(value)
+        values = {
+            "namespace": self.namespace,
+            "scope_hash": self._scope_hash,
+            "entry_hash": entry_hash,
+            "scope_key": self.scope_key,
+            "content": value,
+            "entry_metadata": dict(metadata or {}),
+        }
+        changes = {"entry_metadata": values["entry_metadata"], "updated_at": func.now()}
         async with self.database.agent_write() as session:
-            record = await session.get(
-                StrandsMemoryRecord,
-                (self.namespace, self._scope_hash, entry_hash),
-            )
-            if record is None:
-                session.add(
-                    StrandsMemoryRecord(
-                        namespace=self.namespace,
-                        scope_hash=self._scope_hash,
-                        entry_hash=entry_hash,
-                        scope_key=self.scope_key,
-                        content=value,
-                        entry_metadata=dict(metadata or {}),
-                    )
+            dialect = session.get_bind().dialect.name
+            if dialect == "mysql":
+                await session.execute(
+                    mysql.insert(StrandsMemoryRecord)
+                    .values(values)
+                    .on_duplicate_key_update(**changes)
                 )
             else:
-                self._verify_scope(record)
-                record.content = value
-                record.entry_metadata = dict(metadata or {})
+                insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
+                await session.execute(
+                    insert(StrandsMemoryRecord)
+                    .values(values)
+                    .on_conflict_do_update(
+                        index_elements=["namespace", "scope_hash", "entry_hash"], set_=changes
+                    )
+                )
         logger.debug("Memory saved")
         return entry_hash
 

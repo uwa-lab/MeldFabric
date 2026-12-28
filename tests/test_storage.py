@@ -356,9 +356,15 @@ async def test_system_repository_coordinates_runs_across_workers(tmp_path: Path)
     )
     assert await repository.cancellation_requests("worker-a") == {second.id}
     assert not await repository.cancellation_requests("worker-b")
-    assert await repository.finish_agent_run(
-        second.id, status="completed", lease=second_lease, superseded_record_id=paused.id
+    assert (
+        await repository.finish_agent_run(
+            second.id, status="completed", lease=second_lease, superseded_record_id=paused.id
+        )
+        == "cancelled"
     )
+    async with database.session() as session:
+        assert (await session.get(AgentRunRecord, second.id)).status == "cancelled"
+        assert (await session.get(AgentRunRecord, paused.id)).status == "cancelled"
     with pytest.raises(RunIdAlreadyUsedError):
         await admit("run-2")
     assert not (await repository.runtime_coordination_status())["active_leases"]
@@ -441,7 +447,21 @@ async def test_expired_thread_lease_fences_old_owner_and_abandons_run(
         run_id="run-b",
         ttl_seconds=60,
     )
-    assert new_lease.fencing_token > old_lease.fencing_token
+    assert old_lease.owner_instance_id == "instance-a"
+    assert new_lease.owner_instance_id == "instance-b"
+    assert new_lease.fencing_token == old_lease.fencing_token + 1
+    assert not await first.finish_agent_run(
+        old_run.id, status="interrupted", interrupt_ids=["stale"], lease=old_lease
+    )
+    assert (
+        await first.get_paused_agent_run(
+            workspace_id=old_lease.workspace_id,
+            agent_id=old_lease.agent_id,
+            user_id=old_lease.user_id,
+            external_thread_id=old_lease.thread_id,
+        )
+        is None
+    )
     assert await first.release_thread_lease(old_lease) is False
 
     async with second_database.session() as session:

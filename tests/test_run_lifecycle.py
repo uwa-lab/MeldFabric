@@ -186,35 +186,33 @@ async def test_runtime_state_lookup_for_one_thread_does_not_block_another(
             return None
 
     repository = PausedRunRepository()
-    monkeypatch.setattr(
-        kit.storage,
-        "all_system_repositories",
-        lambda: (repository,),
-    )
+
+    async def control_repository(_config):
+        return repository
+
+    monkeypatch.setattr(kit.storage, "control_repository", control_repository)
 
     first = asyncio.create_task(
-        kit.agent_runtime.revision_for_stream(
+        kit.agent_runtime.pending_run(
             endpoint_id="endpoint-agent",
             user_id="user-one",
             thread_id="thread-a",
-            resume=False,
         )
     )
     await asyncio.wait_for(first_lookup_started.wait(), timeout=1)
 
-    second_revision = await asyncio.wait_for(
-        kit.agent_runtime.revision_for_stream(
+    second_pending = await asyncio.wait_for(
+        kit.agent_runtime.pending_run(
             endpoint_id="endpoint-agent",
             user_id="user-one",
             thread_id="thread-b",
-            resume=False,
         ),
         timeout=1,
     )
-    assert second_revision == kit.snapshots.current.revision
+    assert second_pending is None
 
     release_first_lookup.set()
-    assert await first == kit.snapshots.current.revision
+    assert await first is None
 
 
 @pytest.mark.asyncio
@@ -259,53 +257,6 @@ async def test_two_pods_reject_the_later_run_for_the_same_thread(tmp_path) -> No
         await first.storage.close()
         await second.persistence.close()
         await second.storage.close()
-
-
-@pytest.mark.asyncio
-async def test_expired_thread_lease_can_be_recovered_after_a_crashed_pod(tmp_path) -> None:
-    kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
-    await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
-    await kit.storage.initialize(kit.runtime_config)
-    repository = await kit.storage.control_repository(kit.runtime_config)
-    lease, run = await repository.admit_run(
-        workspace_id=kit.runtime_config.workspace.id,
-        agent_id="endpoint_agent",
-        user_id="user-one",
-        external_thread_id="crashed-thread",
-        owner_instance_id="dead-pod",
-        run_id="dead-run",
-        ttl_seconds=0,  # Expired at the database clock boundary.
-        config_generation=kit.runtime_config.config_generation,
-        session_database_ref=None,
-        memory_database_ref=None,
-        resume_record_id=None,
-    )
-    assert lease.owner_instance_id == "dead-pod"
-    recovered = await repository.acquire_thread_lease(
-        workspace_id=kit.runtime_config.workspace.id,
-        agent_id="endpoint_agent",
-        user_id="user-one",
-        external_thread_id="crashed-thread",
-        owner_instance_id="new-pod",
-        run_id="new-run",
-        ttl_seconds=5,
-    )
-    assert recovered.owner_instance_id == "new-pod"
-    assert recovered.fencing_token == lease.fencing_token + 1
-    assert not await repository.finish_agent_run(
-        run.id, status="interrupted", interrupt_ids=["stale"], lease=lease
-    )
-    assert (
-        await repository.get_paused_agent_run(
-            workspace_id=lease.workspace_id,
-            agent_id=lease.agent_id,
-            user_id=lease.user_id,
-            external_thread_id=lease.thread_id,
-        )
-        is None
-    )
-    await repository.release_thread_lease(recovered)
-    await kit.storage.close()
 
 
 @pytest.mark.asyncio
@@ -438,7 +389,7 @@ async def test_cancel_without_thread_checks_other_workers_before_signalling(tmp_
                 external_thread_id="remote",
                 owner_instance_id="another-worker",
                 run_id=entry.run_id,
-                config_generation=entry.revision,
+                config_generation=entry.record.config_generation,
                 ttl_seconds=45,
                 session_database_ref=None,
                 memory_database_ref=None,
@@ -460,3 +411,62 @@ async def test_cancel_without_thread_checks_other_workers_before_signalling(tmp_
         finally:
             model.release.set()
             await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_remote_cancel_wins_between_last_poll_and_completion(tmp_path, monkeypatch):
+    kit = prepare_test_kit(state_dir=tmp_path)
+    await configure_strands_workspace(kit, ScriptedStrandsModel(), include_orchestrations=False)
+    other = prepare_test_kit(state_dir=tmp_path)
+    async with kit._runtime_lifespan(), other._runtime_lifespan():
+        repository = kit.storage.system
+        finish = repository.finish_agent_run
+
+        async def cancel_first(record_id, **kwargs):
+            assert kwargs["status"] == "completed"
+            lease = kwargs["lease"]
+            await other.agent_runtime.cancel_run(
+                lease.run_id,
+                endpoint_id=lease.agent_id,
+                user_id=lease.user_id,
+                thread_id=lease.thread_id,
+            )
+            outcome = await finish(record_id, **kwargs)
+            assert outcome == "cancelled"
+            return outcome
+
+        monkeypatch.setattr(repository, "finish_agent_run", cancel_first)
+        with pytest.raises(RunCancelledError):
+            await start_inference(kit, "late-cancel")
+        assert not (await repository.runtime_coordination_status())["active_leases"]
+
+
+@pytest.mark.asyncio
+async def test_failed_lease_batch_does_not_skip_other_batches(tmp_path, monkeypatch):
+    kit = prepare_test_kit(state_dir=tmp_path)
+    model = BlockingModel()
+    await configure_strands_workspace(kit, model, include_orchestrations=False)
+    coordinator = kit.agent_runtime.coordinator
+    coordinator.batch_size = 1
+    async with kit._runtime_lifespan(), asyncio.timeout(5):
+        tasks = [start_inference(kit, str(n)) for n in range(2)]
+        try:
+            while len(coordinator.active) != 2:
+                await asyncio.sleep(0.01)
+            repository = kit.storage.system
+            renew = repository.renew_thread_leases
+            first, second = coordinator.active.values()
+            deadlines = first.deadline, second.deadline
+
+            async def fail_first(owner, leases, **kwargs):
+                if leases[0] == first.lease:
+                    raise ControlDatabaseUnavailableError("one failed batch")
+                return await renew(owner, leases, **kwargs)
+
+            monkeypatch.setattr(repository, "renew_thread_leases", fail_first)
+            await coordinator._renew(repository)
+            assert first.deadline is deadlines[0]
+            assert second.deadline is not deadlines[1]
+        finally:
+            model.release.set()
+            await asyncio.gather(*tasks)

@@ -60,7 +60,7 @@ class SnapshotRegistry:
             self._current = snapshot
             self._collect_retired()
 
-    def restore(self, snapshot: RuntimeSnapshot, *, retain: bool = False) -> None:
+    def restore(self, snapshot: RuntimeSnapshot) -> None:
         """Install a historical snapshot without making it the active configuration."""
 
         with self._lock:
@@ -75,8 +75,6 @@ class SnapshotRegistry:
                 )
             self._snapshots[snapshot.revision] = snapshot
             self._references.setdefault(snapshot.revision, 0)
-            if retain:
-                self._references[snapshot.revision] += 1
 
     @contextmanager
     def pin_current(self) -> Iterator[RuntimeSnapshot]:
@@ -94,21 +92,6 @@ class SnapshotRegistry:
             with self._lock:
                 self._references[snapshot.revision] -= 1
                 self._collect_retired()
-
-    def retain(self, revision: int) -> None:
-        """Retain a snapshot beyond one request, for example while a run is interrupted."""
-
-        with self._lock:
-            self.snapshot(revision)
-            self._references[revision] += 1
-
-    def release(self, revision: int) -> None:
-        with self._lock:
-            count = self._references.get(revision, 0)
-            if count <= 0:
-                raise RuntimeError(f"runtime snapshot revision {revision} is not retained")
-            self._references[revision] = count - 1
-            self._collect_retired()
 
     def _collect_retired(self) -> None:
         if self._current is None:

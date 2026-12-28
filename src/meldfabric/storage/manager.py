@@ -158,21 +158,8 @@ class StorageManager:
             generation=revision,
         )
 
-    def system_for(self, revision: int) -> SystemRepository | None:
-        return self.for_revision(revision).system
-
-    def ready_system_for(self, revision: int) -> SystemRepository | None:
-        bundle = self._revisions.get(revision)
-        return bundle.system if bundle is not None else None
-
-    def all_system_repositories(self) -> tuple[SystemRepository, ...]:
-        return (self._control_system,) if self._control_system is not None else ()
-
     async def control_repository(self, config: WorkspaceConfig) -> SystemRepository:
-        await self.initialize_revision(config, make_current=False)
-        if self._control_system is None:
-            raise ConfigurationError("control system repository is not initialized")
-        return self._control_system
+        return (await self.initialize_revision(config, make_current=False)).system
 
     async def prune(self, active_revisions: set[int]) -> None:
         async with self._lock:

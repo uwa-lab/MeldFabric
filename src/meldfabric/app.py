@@ -445,8 +445,6 @@ class AgentKit:
     async def restore_runtime_snapshot(
         self,
         revision: int,
-        *,
-        retain: bool = False,
     ) -> RuntimeSnapshot:
         """Restore a protected historical revision for a resumable interrupted run."""
 
@@ -469,10 +467,7 @@ class AgentKit:
             config = loaded.config
             self.tool_registry.capture(revision)
             existing = RuntimeSnapshot.compile(config)
-            self.snapshots.restore(existing, retain=retain)
-        else:
-            if retain:
-                self.snapshots.retain(revision)
+            self.snapshots.restore(existing)
         return existing
 
     async def apatch_config(

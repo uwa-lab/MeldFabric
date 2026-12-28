@@ -172,7 +172,7 @@ class AgentRunRecord(Base):
     __tablename__ = "meldfabric_agent_runs"
     __table_args__ = (
         Index("ix_run_owner_cancel", "owner_instance_id", "cancel_requested", "status"),
-        Index("ix_run_thread_status", "external_thread_id", "user_id", "status"),
+        Index("ix_run_internal_status", "internal_thread_id", "status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -180,7 +180,7 @@ class AgentRunRecord(Base):
     agent_id: Mapped[str] = mapped_column(String(128), index=True)
     user_id: Mapped[str] = mapped_column(String(256), index=True)
     external_thread_id: Mapped[str] = mapped_column(String(256), index=True)
-    internal_thread_id: Mapped[str] = mapped_column(String(256), index=True)
+    internal_thread_id: Mapped[str] = mapped_column(String(256))
     run_id: Mapped[str] = mapped_column(String(256), index=True)
     config_generation: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(String(32), index=True)

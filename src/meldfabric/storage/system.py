@@ -154,7 +154,7 @@ class SystemRepository(RunRepository):
                     )
                 ).all()
             )
-            abandoned_runs = released = 0
+            expired_runs = released = 0
             for lease in expired:
                 removed = await session.execute(
                     delete(ThreadLeaseRecord)
@@ -170,25 +170,7 @@ class SystemRepository(RunRepository):
                 if not affected_rows(removed):
                     continue
                 released += 1
-                result = await session.execute(
-                    update(AgentRunRecord)
-                    .where(
-                        AgentRunRecord.workspace_id == lease.workspace_id,
-                        AgentRunRecord.agent_id == lease.agent_id,
-                        AgentRunRecord.user_id == lease.user_id,
-                        AgentRunRecord.external_thread_id == lease.external_thread_id,
-                        AgentRunRecord.owner_instance_id == lease.owner_instance_id,
-                        AgentRunRecord.fencing_token == lease.fencing_token,
-                        AgentRunRecord.run_id == lease.run_id,
-                        AgentRunRecord.status == "running",
-                    )
-                    .values(
-                        status="abandoned",
-                        terminal_reason="THREAD_LEASE_EXPIRED",
-                        updated_at=now,
-                    )
-                )
-                abandoned_runs += affected_rows(result)
+                expired_runs += await self._expire_runs(session, lease.id, now)
 
             cutoff = now - timedelta(seconds=instance_timeout_seconds)
             stale_instances = list(
@@ -223,7 +205,7 @@ class SystemRepository(RunRepository):
 
             return {
                 "leases": released,
-                "runs": abandoned_runs,
+                "runs": expired_runs,
                 "instances": len(stale_ids),
                 "a2a_tasks": abandoned_tasks,
             }

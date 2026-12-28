@@ -44,7 +44,7 @@ async def stream_events(iterator: Any, control: ActiveRun, activity: RunLog):
     # Only the producer and its descendants inherit the guard.
     token = run_write_guard.set(control.check_writer)
     try:
-        with activity.observe(control.revision):
+        with activity.observe(control.record.config_generation):
             producer = asyncio.create_task(
                 produce(), name=f"meldfabric-strands-stream-{control.run_id}"
             )

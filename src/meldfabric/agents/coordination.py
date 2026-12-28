@@ -64,13 +64,21 @@ class RunCoordinator:
         repository: SystemRepository,
     ) -> None:
         # The stop flag is authoritative even when a driver consumes cancellation.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + interval
         while not self._stopping:
-            await asyncio.sleep(interval)
+            await asyncio.sleep(deadline - loop.time())
             if self.active and not self._stopping:
                 try:
                     await operation(repository)
                 except Exception:
                     logger.exception("Worker coordination failed operation=%s", operation.__name__)
+
+            # Keep the original cadence, skipping missed ticks without overlapping work.
+            deadline += interval
+            now = loop.time()
+            if deadline <= now:
+                deadline += (1 + (now - deadline) // interval) * interval
 
     def add(self, control: ActiveRun, started_at: float) -> None:
         self.active[control.key] = control
@@ -101,8 +109,8 @@ class RunCoordinator:
                     "the execution lease for this Agent thread was lost",
                     details={
                         "run_id": control.run_id,
-                        "endpoint_id": control.endpoint_id,
-                        "thread_id": control.thread_id,
+                        "endpoint_id": control.lease.agent_id,
+                        "thread_id": control.lease.thread_id,
                     },
                 )
             )
@@ -111,17 +119,24 @@ class RunCoordinator:
         cancelled = await repository.cancellation_requests(self.owner)
         if cancelled:
             for control in self.active.values():
-                if control.record_id in cancelled:
+                if control.record.id in cancelled:
                     control.request_cancel()
 
     async def _renew(self, repository: SystemRepository) -> None:
         controls = [c for c in self.active.values() if not c.cancel_requested]
         for offset in range(0, len(controls), self.batch_size):
+            if self._stopping:
+                break
             batch = controls[offset : offset + self.batch_size]
             started = time.monotonic()
-            renewed = await repository.renew_thread_leases(
-                self.owner, [c.lease for c in batch], ttl_seconds=self.ttl_seconds
-            )
+            try:
+                renewed = await repository.renew_thread_leases(
+                    self.owner, [c.lease for c in batch], ttl_seconds=self.ttl_seconds
+                )
+            except Exception:
+                # The existing deadlines still fence this batch if retries fail.
+                logger.exception("Lease renewal failed for %d runs", len(batch))
+                continue
             for control in batch:
                 if self.active.get(control.key) is not control or control.cancel_requested:
                     continue
