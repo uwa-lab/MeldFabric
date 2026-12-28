@@ -2,16 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
-import threading
 from contextlib import AsyncExitStack
 
 import httpx
 import pytest
-import uvicorn
 from a2a.types import DataPart, Part, TaskState
 from strands import Agent
 from strands.multiagent.a2a import A2AServer
+from strands.session import SnapshotSessionManager
 
 from meldfabric import register
 from meldfabric.config.models import (
@@ -29,6 +27,7 @@ from meldfabric.config.models import (
 from meldfabric.domain import InteractionPolicy, SessionPolicy
 from meldfabric.errors import RemoteAgentUnreachableError, RemoteTaskFailedError
 from meldfabric.remote import A2ARemoteClient
+from tests.support.server import live_service
 from tests.support.strands_model import ScriptedModelAdapter, ScriptedStrandsModel
 from tests.support.workspace import configure_strands_workspace, prepare_test_kit
 
@@ -98,7 +97,7 @@ async def test_native_a2a_card_and_invocation_are_end_to_end(tmp_path) -> None:
 @pytest.mark.parametrize(
     "action", ["resume", "cancel", "parallel_resume", "cancel_running", "cancel_running_local"]
 )
-async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
+async def test_native_a2a_interrupt_lifecycle(tmp_path, action, monkeypatch) -> None:
     calls = []
     started, release = asyncio.Event(), asyncio.Event()
     cancel_running = action.startswith("cancel_running")
@@ -111,6 +110,12 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
 
     def respond(messages, _tools, _index):
         if {"text": "new message"} in messages[-1]["content"]:
+            if cancel_running:
+                assert any(
+                    part.get("toolResult", {}).get("status") == "success"
+                    for message in messages
+                    for part in message["content"]
+                )
             return "continued on the original context"
         if any("toolResult" in part for part in messages[-1]["content"]):
             return "completed after approval"
@@ -118,7 +123,7 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
 
     class ApprovalModel(ScriptedStrandsModel):
         async def stream(self, messages, *args, **kwargs):
-            if (action == "parallel_resume" or cancel_running) and any(
+            if action in {"parallel_resume", "cancel_running_local"} and any(
                 "toolResult" in part for part in messages[-1]["content"]
             ):
                 started.set()
@@ -167,6 +172,18 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
         assert pending.input_required and pending.task_id and pending.context_id
         assert len(pending.interrupts) == 1
         assert calls == []
+
+        if action == "cancel_running":
+            # Cancel after the tool ran but before Strands replaced its approval snapshot.
+            save = SnapshotSessionManager.save_snapshot
+
+            async def pause_save(manager, agent, *, is_latest):
+                if not started.is_set():
+                    started.set()
+                    await release.wait()
+                return await save(manager, agent, is_latest=is_latest)
+
+            monkeypatch.setattr(SnapshotSessionManager, "save_snapshot", pause_save)
 
         async def resume(selected):
             return await selected.send(
@@ -235,11 +252,11 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
                             await received.wait()
                         else:
                             await client.cancel(task_id=pending.task_id)
+                            with pytest.raises(RemoteTaskFailedError, match="canceled"):
+                                await attempt
                 finally:
                     release.set()
             if cancel_running:
-                with pytest.raises(RemoteTaskFailedError, match="canceled"):
-                    await attempt
                 assert (await client.get_task(pending.task_id)).status.state == TaskState.canceled
             else:
                 resumed = await attempt
@@ -261,6 +278,7 @@ async def test_native_a2a_interrupt_lifecycle(tmp_path, action) -> None:
 
         continued = await client.invoke("new message", context_id=pending.context_id)
         assert continued.text == "continued on the original context"
+        assert calls == ([] if action == "cancel" else ["approved"])
 
 
 @pytest.mark.asyncio
@@ -383,29 +401,9 @@ async def test_delegated_a2a_context_lifecycle(tmp_path, scenario) -> None:
 async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
     remote_model = ScriptedStrandsModel(lambda *_args: "remote graph response")
     remote = prepare_test_kit(state_dir=tmp_path / "remote", admin_key="remote-admin-key")
-    await configure_strands_workspace(remote, remote_model, include_orchestrations=False)
-    remote_app = remote.create_app()
-
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    base_url = f"http://127.0.0.1:{port}"
-    server = uvicorn.Server(
-        uvicorn.Config(remote_app, host="127.0.0.1", port=port, log_level="error")
-    )
-    server_thread = threading.Thread(target=server.run, daemon=True)
-    server_thread.start()
-    try:
+    with live_service(remote, remote_model, include_orchestrations=False) as base_url:
         async with httpx.AsyncClient(base_url=base_url, timeout=10) as remote_http:
-            for _ in range(100):
-                try:
-                    if (await remote_http.get("/health/live")).status_code == 200:
-                        break
-                except httpx.TransportError:
-                    pass
-                await asyncio.sleep(0.05)
-            else:
-                raise AssertionError("remote A2A test service did not start")
+            assert (await remote_http.get("/health/live")).status_code == 200
             key_response = await remote_http.post(
                 "/admin/endpoints/endpoint_agent/keys",
                 headers={"Authorization": "Bearer remote-admin-key"},
@@ -541,10 +539,6 @@ async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
                         == states[1]["meldfabric_internal_thread_id"]
                     )
                 assert remote_model.calls
-    finally:
-        server.should_exit = True
-        await asyncio.to_thread(server_thread.join, 15)
-        assert not server_thread.is_alive()
 
 
 @pytest.mark.asyncio
@@ -624,3 +618,44 @@ async def test_a2a_stream_persists_checkpoints_and_final_output_not_each_delta(
             )
             parts = task.json()["result"]["artifacts"][0]["parts"]
             assert "".join(part["text"] for part in parts) == text
+
+
+@pytest.mark.asyncio
+async def test_a2a_subscribers_share_only_one_scoped_progress_read(monkeypatch):
+    from types import SimpleNamespace
+
+    from meldfabric.protocols.a2a import MeldFabricRequestHandler
+    from meldfabric.protocols.access import a2a_access
+
+    handler = MeldFabricRequestHandler(SimpleNamespace())
+    started, release = asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def read(task_id):
+        reads.append((a2a_access.get().key.id, task_id))
+        started.set()
+        await release.wait()
+        return None
+
+    monkeypatch.setattr(handler.task_store, "get", read)
+    monkeypatch.setattr("meldfabric.protocols.a2a._PROGRESS_INTERVAL", 0)
+
+    async def subscribe(key):
+        token = a2a_access.set(
+            SimpleNamespace(endpoint=SimpleNamespace(id="endpoint"), key=SimpleNamespace(id=key))
+        )
+        try:
+            return await handler._next_progress("task")
+        finally:
+            a2a_access.reset(token)
+
+    async with asyncio.timeout(3):
+        first, second, other = [asyncio.create_task(subscribe(k)) for k in ("a", "a", "b")]
+        await started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        await asyncio.gather(second, other)
+        assert sorted(reads) == [("a", "task"), ("b", "task")]
+        assert not handler._polls

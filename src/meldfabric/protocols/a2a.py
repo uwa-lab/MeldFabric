@@ -143,6 +143,7 @@ class MeldFabricRequestHandler(DefaultRequestHandler):
     def __init__(self, agent_kit: AgentKit) -> None:
         self.agent_kit = agent_kit
         self.workspace_task_store = MeldFabricTaskStore(agent_kit)
+        self._polls: dict[tuple[str, str, str], asyncio.Task[Task | None]] = {}
         super().__init__(
             agent_executor=RuntimeA2AExecutor(agent_kit),
             task_store=self.workspace_task_store,
@@ -223,6 +224,27 @@ class MeldFabricRequestHandler(DefaultRequestHandler):
             if task.status.state in WAITING_STATES:
                 RuntimeA2AExecutor.validate_resume(task, message)
 
+    async def _next_progress(self, task_id: str) -> Task | None:
+        """Share just the next read for subscribers to the same authorized task."""
+        access = a2a_access.get()
+        key = (access.endpoint.id, access.key.id, task_id)
+
+        poll = self._polls.get(key)
+        if poll is None:
+
+            async def read() -> Task | None:
+                await asyncio.sleep(_PROGRESS_INTERVAL)
+                return await self.task_store.get(task_id)
+
+            def finished(done: asyncio.Task[Task | None]) -> None:
+                self._polls.pop(key, None)
+                if not done.cancelled():
+                    done.exception()  # All subscribers may have disconnected.
+
+            poll = self._polls[key] = asyncio.create_task(read())
+            poll.add_done_callback(finished)
+        return await asyncio.shield(poll)
+
     async def on_resubscribe_to_task(
         self, params: TaskIdParams, context: ServerCallContext | None = None
     ) -> AsyncGenerator[Event]:
@@ -235,8 +257,7 @@ class MeldFabricRequestHandler(DefaultRequestHandler):
             raise ServerError(InvalidParamsError(message="This A2A task is not running"))
         yield task
         while task.status.state in _ACTIVE_STATES:
-            await asyncio.sleep(_PROGRESS_INTERVAL)
-            current = await self.task_store.get(params.id, context)
+            current = await self._next_progress(params.id)
             if current is None:
                 raise ServerError(TaskNotFoundError())
             before = {artifact.artifact_id: artifact for artifact in task.artifacts or []}
