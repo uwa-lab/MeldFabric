@@ -11,15 +11,23 @@ concurrency:
   group: quality-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Include fixture setup and teardown in the per-test deadline.
+  PYTEST_ADDOPTS: >-
+    --exclude-warning-annotations
+    -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true
+
 jobs:
   quality:
     name: Check, test, and package
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v7
+        id: python
         with:
           python-version: "3.11"
       - uses: actions/setup-node@v7
@@ -36,22 +44,27 @@ jobs:
         run: |
           uv sync --frozen
           npm --prefix web ci
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
       - name: Run code quality checks
-        run: uv run pre-commit run --all-files --show-diff-on-failure
+        run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
       - name: Build frontend
         run: npm --prefix web run build
       - name: Install Chromium
-        run: uv run playwright install --with-deps chromium
+        run: uv run --frozen playwright install --with-deps --only-shell chromium
       - name: Run tests
-        timeout-minutes: 15
+        timeout-minutes: 6
         run: >-
-          uv run pytest -n 3 --dist=loadfile --durations=10 --exclude-warning-annotations
-          -o faulthandler_timeout=60
+          uv run --frozen pytest -n 3 --dist=loadfile --max-worker-restart=0
+          --ignore=tests/integration/test_control_database.py --durations=10
       - name: Build and inspect distributions
         uses: hynek/build-and-inspect-python-package@v3.0.2
 
   database-migrations:
     name: Test PostgreSQL and MySQL migrations
+    timeout-minutes: 6
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -81,7 +94,9 @@ jobs:
           version: "0.11.21"
           enable-cache: true
       - run: uv sync --frozen
-      - run: uv run pytest tests/integration/test_control_database.py --exclude-warning-annotations
+      - name: Test migrations and concurrent database access
+        timeout-minutes: 4
+        run: uv run --frozen pytest -vv tests/integration/test_control_database.py --durations=5
         env:
           MELDFABRIC_TEST_POSTGRES: postgresql+psycopg://postgres:meldfabric-test@127.0.0.1:5432/postgres
           MELDFABRIC_TEST_MYSQL: mysql+pymysql://root:meldfabric-test@127.0.0.1:3306/mysql

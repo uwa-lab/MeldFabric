@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   version:
+    timeout-minutes: 3
     name: Create version
     if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -34,6 +35,7 @@ jobs:
           github_token: ${{ github.token }}
 
   build:
+    timeout-minutes: 3
     name: Build distributions
     needs: version
     if: needs.version.outputs.released == 'true'
@@ -69,6 +71,7 @@ jobs:
           if-no-files-found: error
 
   pypi:
+    timeout-minutes: 2
     name: Publish to PyPI
     needs: [version, build]
     if: needs.version.outputs.released == 'true'
@@ -85,6 +88,7 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
+    timeout-minutes: 2
     name: Attach GitHub Release assets
     needs: [version, build, pypi]
     if: needs.version.outputs.released == 'true'
