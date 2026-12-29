@@ -2,7 +2,11 @@ name: Quality
 
 on:
   push:
+    paths-ignore:
+      - "gitbook/**"
   pull_request:
+    paths-ignore:
+      - "gitbook/**"
 
 permissions:
   contents: read
