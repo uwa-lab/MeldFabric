@@ -2,6 +2,63 @@
 
 <!-- version list -->
 
+## v0.1.1 (2026-12-29)
+
+### Bug Fixes
+
+- **a2a**: Share scoped progress reads and verify cancellation across workers
+  ([`a68f287`](https://github.com/uwa-lab/MeldFabric/commit/a68f287e44163408a352ce56210fbb39bfac6f23))
+
+- **registrations**: Expose decorator options and preserve callable types
+  ([`732f82e`](https://github.com/uwa-lab/MeldFabric/commit/732f82eaf6520d7b86e91e07ad7a4a85b889605a))
+
+- **runtime**: Reconcile interrupted runs and honor concurrent cancellation
+  ([`a09c948`](https://github.com/uwa-lab/MeldFabric/commit/a09c94856cf9033b2798a1df2cbcdfbeacf3b90d))
+
+- **storage**: Reuse bounded agent database pools across event loops
+  ([`8b85b9f`](https://github.com/uwa-lab/MeldFabric/commit/8b85b9f9f086bce98bb943bf195f3afeb1fc8fc6))
+
+- **tools**: Reject invalid tool names and preserve bindings on rename
+  ([`042e756`](https://github.com/uwa-lab/MeldFabric/commit/042e7568a899e8617a426735e96343f287156b99))
+
+### Continuous Integration
+
+- Bound workflow runtimes and fail fast on stalled tests
+  ([`c4642ed`](https://github.com/uwa-lab/MeldFabric/commit/c4642ed6b3b203c635cd22f4b4118ebaa6d2f693))
+
+- **quality**: Bound test runs and report stalled workers
+  ([`129bd8b`](https://github.com/uwa-lab/MeldFabric/commit/129bd8b91d88463432be2bea377af2941b425b4e))
+
+- **quality**: Exclude GitBook files from quality checks
+  ([`f535658`](https://github.com/uwa-lab/MeldFabric/commit/f535658965feb77096a8ed5c2b53bc7083239f86))
+
+### Documentation
+
+- **gitbook**: Configure site synchronization
+  ([`c72a613`](https://github.com/uwa-lab/MeldFabric/commit/c72a61397c18cec0ecb02cb9cb885efaa33f2ac9))
+
+- **gitbook**: Document tool name validation and remove unused assets
+  ([`992d6be`](https://github.com/uwa-lab/MeldFabric/commit/992d6be7695f30efe2fd33f78c6d750f34381dec))
+
+- **gitbook**: Export documentation
+  ([`a780a08`](https://github.com/uwa-lab/MeldFabric/commit/a780a080a859e85a5e7cfbe3689d7bd5ea6a3db9))
+
+- **gitbook**: Remove obsolete changelog sync configuration
+  ([`86001e1`](https://github.com/uwa-lab/MeldFabric/commit/86001e198da9957bde99f91497af0af5a15d0a5f))
+
+- **gitbook**: Sync the release changelog and remove the duplicate README
+  ([`e3661fb`](https://github.com/uwa-lab/MeldFabric/commit/e3661fb4b16fecd9fa0689d0b967f8216e94bf3b))
+
+### Refactoring
+
+- **runtime**: Coordinate inference leases and cancellation per worker
+  ([`dcb37d1`](https://github.com/uwa-lab/MeldFabric/commit/dcb37d15f51c2d661c66e76219cc3a46671a4a5e))
+
+### Testing
+
+- Streamline browser and multi-process regression coverage
+  ([`6909e35`](https://github.com/uwa-lab/MeldFabric/commit/6909e356695937cc3ed6902577e0ccfe7d710423))
+
 ## v0.1.1-beta.2 (2026-12-25)
 
 ### Bug Fixes
