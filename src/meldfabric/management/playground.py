@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -170,6 +171,8 @@ class PlaygroundTranscriptCollector:
             self.terminal = True
             result = dict(event.get("result") or {})
             output = str(result.get("output") or "").strip()
+            if not output and result.get("structuredOutput") is not None:
+                output = json.dumps(result["structuredOutput"], ensure_ascii=False)
             assistant = next(
                 (
                     item

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, post, streamSSE } from "../api.js";
+import OutputResult from "../components/structured-output/OutputResult.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import Icon from "../components/Icon.vue";
 import { confirmAction } from "../dialogs.js";
@@ -217,6 +218,27 @@ async function createConversation() {
 async function acceptEvent(event) {
   if (event.type === "RUN_STARTED") {
     activeRunId.value = event.runId;
+    return;
+  }
+  if (event.type === "RUN_FINISHED" && event.result?.structuredOutput != null) {
+    awaitingOutput.value = false;
+    let assistant = messages.value.findLast(
+      (item) => item.run_id === event.runId && item.role === "assistant" && item.kind === "message",
+    );
+    if (!assistant) {
+      assistant = {
+        id: randomUUID(),
+        run_id: event.runId,
+        kind: "message",
+        role: "assistant",
+        content: "",
+        payload: {},
+        created_at: new Date().toISOString(),
+      };
+      messages.value.push(assistant);
+    }
+    assistant.payload.structured_output = event.result.structuredOutput;
+    await scrollToEnd();
     return;
   }
   if (event.type === "TEXT_MESSAGE_START") {
@@ -564,7 +586,12 @@ onUnmounted(() => controller?.abort());
                     }}</strong>
                     <time>{{ formatTime(message.created_at) }}</time>
                   </header>
+                  <OutputResult
+                    v-if="message.payload?.structured_output != null"
+                    :message="message"
+                  />
                   <p
+                    v-else
                     :class="{
                       streaming: message.role === 'assistant' && streamingMessageId === message.id,
                     }"

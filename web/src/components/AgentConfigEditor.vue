@@ -9,6 +9,7 @@ import BindingPicker from "./BindingPicker.vue";
 import { initialToolName } from "../formValidation.js";
 import AgentToolName from "./AgentToolName.vue";
 import PromptEditor from "./PromptEditor.vue";
+import OutputEditor from "./structured-output/OutputEditor.vue";
 import StructuredSettings from "./StructuredSettings.vue";
 
 const draft = defineModel("draft", { type: Object, required: true });
@@ -602,24 +603,7 @@ async function probeDatabase(field) {
         /></SettingRow>
       </div>
       <div class="section-divider" />
-      <div class="subsection-heading">
-        <div>
-          <h3>结构化输出</h3>
-          <UiDescription>让 Agent 结果按 JSON Schema 解析为结构化对象。</UiDescription>
-        </div>
-        <ToggleSwitch v-model="draft.structured_output.enabled" />
-      </div>
-      <div v-if="draft.structured_output.enabled" class="stacked-fields">
-        <label
-          ><span>输出类型名称</span
-          ><input v-model="draft.structured_output.name" class="field" required
-        /></label>
-        <StructuredSettings
-          v-model="draft.structured_output.json_schema"
-          title="JSON Schema"
-          :schema="jsonObjectSchema"
-        />
-      </div>
+      <OutputEditor v-model="draft.structured_output" />
       <div class="section-divider" />
       <StructuredSettings
         v-model="draft.initial_state"
