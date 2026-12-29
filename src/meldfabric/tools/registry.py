@@ -15,12 +15,11 @@ from typing import Annotated, Any, Literal, TypeVar, Union, get_args, get_origin
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
 
 from meldfabric.config.structured import validate_json_schema
-from meldfabric.domain.names import model_name
 from meldfabric.errors import CodeRegistrationError, ToolRegistrationError, ToolResultError
 from meldfabric.registrations.catalog import (
     RegistrationDefinition,
     stable_registration_id,
-    validate_registration_name,
+    validate_tool_name,
 )
 from meldfabric.registrations.catalog import (
     catalog as code_catalog,
@@ -105,6 +104,8 @@ def build_tool_definition(
     description: str | None,
     skip_first_parameter: bool = False,
 ) -> ToolDefinition:
+    python_path = f"{function.__module__}:{function.__qualname__}"
+    resolved_name = validate_tool_name(function.__name__ if name is None else name, python_path)
     signature = inspect.signature(function)
     try:
         hints = get_type_hints(function, include_extras=True)
@@ -152,14 +153,12 @@ def build_tool_definition(
     input_model = create_model(f"{function.__name__.title()}ToolInput", **fields)
     return_schema = TypeAdapter(return_annotation).json_schema()
     return_adapter = TypeAdapter(return_annotation)
-    resolved_name = model_name(name or function.__name__)
     resolved_id = tool_id or _stable_tool_id(function)
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", resolved_id):
         raise ToolRegistrationError(
             "tool id must start with an ASCII letter and contain only letters, digits, "
             "'.', '_' or '-'; omit id to generate a stable identifier automatically"
         )
-    python_path = f"{function.__module__}:{function.__qualname__}"
     input_schema = input_model.model_json_schema()
     try:
         validate_json_schema(input_schema, source=f"tool {resolved_name!r} input")
@@ -171,9 +170,7 @@ def build_tool_definition(
     return ToolDefinition(
         id=resolved_id,
         name=resolved_name,
-        display_name=(name or function.__name__)
-        if resolved_name != (name or function.__name__)
-        else None,
+        display_name=None,
         description=description or inspect.getdoc(function) or resolved_name,
         python_path=python_path,
         input_schema=input_schema,
@@ -205,7 +202,7 @@ def tool(
                 RegistrationDefinition(
                     id=definition.id,
                     kind="tool",
-                    name=validate_registration_name(definition.name),
+                    name=definition.name,
                     description=definition.description,
                     python_path=definition.python_path,
                     module=target.__module__,

@@ -30,6 +30,7 @@ from meldfabric.domain.enums import (
     SessionPolicy,
 )
 from meldfabric.domain.names import (
+    TOOL_NAME_PATTERN,
     http_header_name,
     http_headers,
     model_name,
@@ -49,6 +50,7 @@ ResourceName = Annotated[
     StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
     BeforeValidator(model_name),
 ]
+ToolName = Annotated[str, StringConstraints(strict=True, pattern=rf"^{TOOL_NAME_PATTERN}$")]
 PromptVersionName = Annotated[str, BeforeValidator(version_name)]
 JsonObject = Annotated[dict[str, Any], AfterValidator(validate_json_object)]
 ModelCategory = Literal["llm", "embedding", "rerank"]
@@ -216,7 +218,7 @@ class PromptConfig(StrictModel):
 
 
 class ToolResource(BaseResource):
-    name: ResourceName
+    name: ToolName
     registration_digest: str | None = None
     description: str = ""
     managed_by: ManagedBy = ManagedBy.CODE
@@ -514,7 +516,7 @@ class OrchestrationSessionConfig(StrictModel):
 class AgentToolMember(StrictModel):
     id: Identifier = Field(default_factory=lambda: f"member_{uuid4().hex}")
     agent_ref: Identifier
-    name: ResourceName | None = None
+    name: ToolName | None = None
     description: str | None = None
     preserve_context: bool = True
 

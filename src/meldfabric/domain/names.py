@@ -6,6 +6,8 @@ import hashlib
 import re
 import unicodedata
 
+TOOL_NAME_PATTERN = r"[a-zA-Z0-9_-]{1,64}"
+
 
 def model_name(value: str) -> str:
     """Return an idempotent, provider-compatible function/Agent name (max 64 chars).

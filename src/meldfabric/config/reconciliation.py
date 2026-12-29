@@ -404,16 +404,25 @@ def reconcile_workspace(
                 )
             )
             continue
-        if existing.registration_digest and existing.registration_digest != definition.digest:
+        renamed = existing.name != payload.name
+        if renamed or (
+            existing.registration_digest and existing.registration_digest != definition.digest
+        ):
             add_issue(
                 code="REGISTRATION_CHANGED",
                 kind="tool",
                 registration_id=registration_id,
                 resource=existing,
-                message=f"Tool {existing.name!r} public contract changed",
+                message=(
+                    f"Tool {existing.name!r} was renamed to {payload.name!r}"
+                    if renamed
+                    else f"Tool {existing.name!r} public contract changed"
+                ),
                 details={
                     "previous_digest": existing.registration_digest,
                     "current_digest": definition.digest,
+                    "previous_name": existing.name,
+                    "current_name": payload.name,
                 },
             )
         valid_parameters = set((payload.input_schema.get("properties") or {}).keys())
@@ -438,6 +447,7 @@ def reconcile_workspace(
         effective_tools.append(
             existing.model_copy(
                 update={
+                    "name": payload.name,
                     "managed_by": ManagedBy.CODE,
                     "python_path": payload.python_path,
                     "registration_digest": definition.digest,

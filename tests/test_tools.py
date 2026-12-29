@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from meldfabric import register
-from meldfabric.config.models import ToolBinding
+from meldfabric import plugin_tool, register
+from meldfabric.config.models import AgentToolMember, ToolBinding, ToolResource
 from meldfabric.errors import ToolRegistrationError, ToolResultError
 from meldfabric.tools import build_strands_tool, get_registered_tools
 from tests.support.strands_model import ScriptedStrandsModel
@@ -38,6 +38,61 @@ def test_tool_decorator_registers_typed_function() -> None:
     assert definition.name == "add"
     assert definition.description == "Add two values"
     assert set(definition.input_schema["properties"]) == {"left", "right"}
+
+
+def test_invalid_tool_names_fail_during_registration(isolated_registration_catalog) -> None:
+    def lookup() -> str:
+        return "ok"
+
+    def member(self) -> str:
+        return "ok"
+
+    for name in ("", "订单", "\uff21", "a b", " x", "x ", "a.b", "x\n", "a" * 65, 0):
+        for decorator, target in ((register.tool, lookup), (plugin_tool, member)):
+            with pytest.raises(ToolRegistrationError, match="Invalid tool name") as error:
+                decorator(name=name)(target)
+            assert repr(name) in error.value.message
+            assert target.__qualname__ in error.value.message
+            assert "[a-zA-Z0-9_-]{1,64}" in error.value.message
+    assert not get_registered_tools()
+    assert not hasattr(member, "__meldfabric_plugin_tool__")
+
+
+def test_default_tool_names_are_checked_unless_explicitly_overridden(
+    isolated_registration_catalog,
+) -> None:
+    def 查订单() -> str:
+        return "ok"
+
+    def 查库存(self) -> str:
+        return "ok"
+
+    with pytest.raises(ToolRegistrationError, match="查订单"):
+        register.tool(查订单)
+    with pytest.raises(ToolRegistrationError, match="查库存"):
+        plugin_tool(查库存)
+
+    register.tool(name="search_orders")(查订单)
+    assert get_registered_tools()[0].name == "search_orders"
+
+
+def test_tool_name_contract_matches_registration_and_persisted_config(
+    isolated_registration_catalog,
+) -> None:
+    def lookup() -> str:
+        return "ok"
+
+    for name in ("_", "-", "0", "_Read-2", "X" * 64):
+        register.tool(id="orders.read", name=name)(lookup)
+        definition = get_registered_tools()[0]
+        assert definition.name == name
+        assert definition.display_name is None
+        assert ToolResource(name=name).name == name
+        assert AgentToolMember(agent_ref="agent", name=name).name == name
+    with pytest.raises(ValidationError):
+        ToolResource(name="invalid name")
+    with pytest.raises(ValidationError):
+        AgentToolMember(agent_ref="agent", name="invalid name")
 
 
 def test_tool_rejects_untyped_parameter() -> None:
@@ -155,13 +210,16 @@ def test_executed_decorators_are_visible_without_config_changes(tmp_path) -> Non
 
 @pytest.mark.asyncio
 async def test_decorated_tool_gets_one_config_resource_and_can_be_executed(tmp_path) -> None:
-    @register.tool(id="tool_auto_echo", description="Echo a value")
+    calls = []
+
+    @register.tool(id="tool_auto_echo", name="2-Echo", description="Echo a value")
     def auto_echo(value: str) -> str:
+        calls.append(value)
         return f"echo:{value}"
 
     model = ScriptedStrandsModel(
         lambda _messages, _tools, index: (
-            {"tool": {"name": "auto_echo", "input": {"value": "hello"}}}
+            {"tool": {"name": "2-Echo", "input": {"value": "hello"}}}
             if index == 1
             else "tool completed"
         )
@@ -190,4 +248,5 @@ async def test_decorated_tool_gets_one_config_resource_and_can_be_executed(tmp_p
         await kit.storage.close()
 
     assert result["output"].strip() == "tool completed"
-    assert any(spec["name"] == "auto_echo" for spec in model.calls[0]["tools"])
+    assert any(spec["name"] == "2-Echo" for spec in model.calls[0]["tools"])
+    assert calls == ["hello"]

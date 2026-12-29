@@ -33,7 +33,12 @@ watch(active, async () => {
 
 const toolParameters = [
   ["id", "否", "稳定注册 ID；省略后由类型、模块与 qualname 生成", "不可覆盖"],
-  ["name", "否", "模型看到的工具名，默认使用规范化的函数名", "不可覆盖"],
+  [
+    "name",
+    "否",
+    "模型调用的工具名，省略时使用函数名。仅限 1–64 个英文字母、数字、下划线或连字符。",
+    "不可覆盖",
+  ],
   ["description", "否", "说明何时使用；默认读取 docstring", "可覆盖"],
 ];
 const registrationParameters = [
@@ -230,6 +235,10 @@ const interventionActions = [
             <ul>
               <li><strong>模块没有被导入</strong><span>请在服务启动时导入工具模块。</span></li>
               <li>
+                <strong>工具名不合法</strong>
+                <span>导入模块时校验工具名。中文函数名可显式指定 name="search_orders"。</span>
+              </li>
+              <li>
                 <strong>缺少类型标注</strong><span>任一参数或返回值没有明确类型都会拒绝注册。</span>
               </li>
               <li>
@@ -307,7 +316,7 @@ const interventionActions = [
                   </div>
                   <div>
                     <dt><code>@plugin_tool(id, name, description)</code></dt>
-                    <dd>沿用普通工具的签名规则。</dd>
+                    <dd>沿用普通工具的名称和签名规则。省略 name 时校验方法名。</dd>
                   </div>
                 </dl>
               </article>

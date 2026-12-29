@@ -284,6 +284,23 @@ def test_cli_reports_import_exception(tmp_path, monkeypatch, capsys) -> None:
     assert not (tmp_path / ".meldfabric").exists()
 
 
+def test_cli_rejects_invalid_tool_name_before_startup(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cli_example.py").write_text(
+        "from meldfabric import register\n"
+        "@register.tool(name='order lookup')\n"
+        "def lookup() -> str: return 'ok'\n"
+    )
+    monkeypatch.setattr(AgentKit, "run", lambda *_args, **_kwargs: pytest.fail("server started"))
+    with pytest.raises(SystemExit) as error:
+        main(["serve", "--load", "cli_example"])
+    assert error.value.code == 1
+    message = capsys.readouterr().err
+    assert "TOOL_REGISTRATION_FAILED" in message
+    assert "order lookup" in message and "cli_example:lookup" in message
+    assert not (tmp_path / ".meldfabric").exists()
+
+
 def test_cli_reports_invalid_startup_setting(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as error:

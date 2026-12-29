@@ -49,6 +49,8 @@ function issueDetails(issue) {
     return "该资源及其挂载已从有效配置中移除。";
   }
   if (issue.code === "REGISTRATION_CHANGED") {
+    if (details.current_name && details.previous_name !== details.current_name)
+      return `代码中的工具名已从「${details.previous_name}」改为「${details.current_name}」。原有挂载继续生效。`;
     return "继续使用已有挂载，并按代码中的新签名、Schema 或元数据运行。";
   }
   if (issue.code === "CONFIG_INCOMPATIBLE") {

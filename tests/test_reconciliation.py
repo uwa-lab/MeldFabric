@@ -39,6 +39,38 @@ def test_registered_tool_gets_one_virtual_configuration_resource() -> None:
     assert resource.registration_digest == registration.digest
 
 
+def test_code_tool_rename_keeps_bindings_and_description_overrides(
+    isolated_registration_catalog,
+) -> None:
+    @register.tool(id="orders.read", name="search_orders")
+    def lookup(order_id: str) -> str:
+        return order_id
+
+    raw = create_default_config()
+    raw.resources.tools = [
+        ToolResource(
+            id="orders.read",
+            name="lookup",
+            description="查询订单",
+            parameter_descriptions={"order_id": "订单号"},
+        )
+    ]
+    raw.agents = [
+        AgentDefinition(name="orders", tool_bindings=[ToolBinding(tool_ref="orders.read")])
+    ]
+    result = reconcile_workspace(raw, RegistrationRuntime().definitions())
+    tool = result.config.resources.tools[0]
+    assert tool.name == "search_orders"
+    assert tool.description == "查询订单"
+    assert tool.parameter_descriptions == {"order_id": "订单号"}
+    assert result.config.agents[0].tool_bindings == raw.agents[0].tool_bindings
+    assert raw.resources.tools[0].name == "lookup"
+    issue = result.report.issues[0]
+    assert issue.code == "REGISTRATION_CHANGED"
+    assert issue.details["previous_name"] == "lookup"
+    assert issue.details["current_name"] == "search_orders"
+
+
 def test_missing_tool_is_removed_and_impact_propagates_to_endpoint() -> None:
     raw = create_default_config()
     raw.resources.tools = [

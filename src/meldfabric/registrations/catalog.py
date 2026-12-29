@@ -13,7 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from meldfabric.errors import CodeRegistrationError, ConfigurationError
+from meldfabric.domain.names import TOOL_NAME_PATTERN
+from meldfabric.errors import CodeRegistrationError, ConfigurationError, ToolRegistrationError
 
 RegistrationKind = Literal[
     "tool",
@@ -156,6 +157,17 @@ def validate_registration_name(name: str) -> str:
     return value
 
 
+def validate_tool_name(name: str, python_path: str) -> str:
+    """Tool names are exact model-facing identifiers, independent of registration IDs."""
+    if not isinstance(name, str) or not re.fullmatch(TOOL_NAME_PATTERN, name):
+        raise ToolRegistrationError(
+            f"Invalid tool name {name!r} for {python_path}. "
+            f"The tool name must match {TOOL_NAME_PATTERN}.",
+            details={"name": name, "python_path": python_path},
+        )
+    return name
+
+
 class CodeRegistrationCatalog:
     """Thread-safe singleton catalog shared by all AgentKit instances in one process."""
 
@@ -183,6 +195,8 @@ class CodeRegistrationCatalog:
                 )
             try:
                 importlib.import_module(name)
+            except (ToolRegistrationError, CodeRegistrationError):
+                raise
             except Exception as exc:
                 raise ConfigurationError(
                     f"failed to import capability module {name!r}: {exc}",
@@ -198,8 +212,9 @@ class CodeRegistrationCatalog:
             return self._generation
 
     def register(self, definition: RegistrationDefinition) -> None:
-        name = validate_registration_name(definition.name)
-        if definition.name != name:
+        if definition.kind == "tool":
+            validate_tool_name(definition.name, definition.python_path)
+        elif definition.name != validate_registration_name(definition.name):
             raise AssertionError("registration definitions must contain normalized names")
         with self._lock:
             existing_id = self._ids.get(definition.id)
