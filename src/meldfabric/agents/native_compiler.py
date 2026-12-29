@@ -52,6 +52,7 @@ from meldfabric.config.models import (
     WorkflowOrchestration,
     WorkspaceConfig,
 )
+from meldfabric.domain.names import resolve_agent_tool_name
 from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentNotReadyError,
@@ -750,7 +751,9 @@ class NativeStrandsCompiler:
                 owned.append(member_agent)
                 tools.append(
                     member_agent.as_tool(
-                        name=member.name or member_agent.name,
+                        name=resolve_agent_tool_name(
+                            member.name, blueprint.definition.name, orchestration.name
+                        ),
                         description=member.description or member_agent.description,
                         preserve_context=member.preserve_context,
                     )
@@ -1059,11 +1062,12 @@ class NativeStrandsCompiler:
                 )
             )
         if agent.mcp_bindings:
-            providers, mcp_names = await self.mcp_manager.strands_tools_for_agent(config, agent)
+            mcp_tools = await self.mcp_manager.strands_tools_for_agent(config, agent)
+            mcp_names = {item.tool_name for item in mcp_tools}
             if duplicates := names.intersection(mcp_names):
                 raise AgentNotReadyError(f"duplicate MCP tool names: {sorted(duplicates)}")
             names.update(mcp_names)
-            compiled.extend(providers)
+            compiled.extend(mcp_tools)
         if agent.remote_tool_bindings:
             remote_tools = await self.remote_agent_manager.strands_tools_for_agent(config, agent)
             remote_names = {item.tool_name for item in remote_tools}

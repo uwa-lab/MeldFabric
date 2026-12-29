@@ -447,7 +447,9 @@ def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_pag
         assert_import_footer_layout(dialog)
         dialog.get_by_role("button", name="下一步").click()
         dialog.get_by_role("button", name="两者保留").click()
-        expect(dialog.get_by_label("新名称")).to_have_value("coordinator_imported")
+        expect(dialog.get_by_label("新名称")).to_have_value("")
+        dialog.get_by_role("button", name="检查结果").click()
+        expect(page.get_by_text("请为「coordinator」填写新名称")).to_be_visible()
         dialog.get_by_label("新名称").fill("team assistant")
         expect(dialog.locator(".conflict-compare")).to_contain_text("Scripted/scripted-model")
         page.set_viewport_size({"width": 390, "height": 844})
@@ -463,5 +465,5 @@ def test_transfer_select_dependencies_and_resolve_agent_name(tmp_path, admin_pag
         dialog.get_by_role("button", name="仅保存").click()
         expect(page.get_by_text("配置已导入并保存", exact=True)).to_be_visible()
         result = target.repository.load_config()
-        assert [a.name for a in result.agents] == ["coordinator", "team_assistant"]
+        assert [a.name for a in result.agents] == ["coordinator", "team assistant"]
         assert result.endpoints[0].target_ref == result.agents[1].id

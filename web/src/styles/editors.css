@@ -375,13 +375,30 @@
   gap: 12px;
   padding: 10px 0;
 }
-.remote-binding-settings > article > strong {
+.remote-tool {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.remote-tool > strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .remote-binding-settings .select-control {
+  width: 100%;
+}
+.agent-tool-name {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--font-12);
+}
+.agent-tool-name .field {
+  min-width: 0;
   width: 100%;
 }
 .extension-stack {

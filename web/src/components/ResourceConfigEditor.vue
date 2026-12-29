@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from "vue";
 import { post } from "../api.js";
+import { toolNamePattern } from "../formValidation.js";
 import { modelCategories } from "../domain/metadata.js";
 import { collection, notify, state, storageOptions } from "../store.js";
 import SettingRow from "./SettingRow.vue";
@@ -136,16 +137,9 @@ watch(
   },
 );
 const mcpToolNamesText = computed({
-  get: () => draft.value.mcp_tool_names?.join(", ") || "",
+  get: () => draft.value.mcp_tool_names?.join(",") || "",
   set: (value) => {
-    draft.value.mcp_tool_names = [
-      ...new Set(
-        value
-          .split(",")
-          .map((item) => item.trim())
-          .filter(Boolean),
-      ),
-    ];
+    draft.value.mcp_tool_names = value === "" ? [] : value.split(",");
   },
 });
 const resultFacts = computed(() => {
@@ -191,10 +185,11 @@ async function testCurrent(silent = false) {
         );
       if (props.type === "mcp_servers")
         notify(
-          result.value?.reachable
-            ? `MCP 连接正常 · 发现 ${result.value.tools?.length || 0} 个工具`
-            : result.value?.error || "MCP 连接失败",
-          !result.value?.reachable,
+          result.value?.error ||
+            (result.value?.reachable
+              ? `MCP 连接正常 · 发现 ${result.value.tools?.length || 0} 个工具`
+              : "MCP 连接失败"),
+          !result.value?.reachable || Boolean(result.value?.error),
         );
       if (props.type === "models")
         notify(
@@ -790,11 +785,15 @@ onMounted(() => {
             ></label
           >
         </div>
-        <SettingRow title="MCP 工具名称" description="多个工具名用逗号分隔。"
+        <SettingRow
+          title="MCP 免审批工具"
+          description="填写 MCP 服务返回的原名，多个工具名用英文逗号分隔。"
           ><input
             v-model="mcpToolNamesText"
             class="field control-wide"
-            placeholder="create_order, delete_record"
+            :pattern="`${toolNamePattern}(,${toolNamePattern})*`"
+            title="每个工具名限 1–64 个英文字母、数字、下划线或连字符。请用英文逗号分隔，不加空格。"
+            placeholder="search_orders,read_order"
         /></SettingRow>
         <SettingRow title="允许信任选择" description="用户可以在后续调用中信任同类操作。"
           ><ToggleSwitch v-model="draft.enable_trust" /></SettingRow></template

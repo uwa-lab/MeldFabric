@@ -24,7 +24,7 @@ _RESERVED_PREFIXES = (
 class HTTPStartupSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    host: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)] = (
+    host: Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^\S+$")] = (
         "127.0.0.1"
     )
     port: int = Field(default=8000, ge=1, le=65535)

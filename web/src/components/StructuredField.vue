@@ -218,8 +218,8 @@ async function commitModal() {
     return;
   }
   if (modal.mode.startsWith("object")) {
-    const key = modal.key.trim();
-    if (!key) {
+    const key = modal.key;
+    if (!key.trim()) {
       modalError.value = "请输入字段名称";
       return;
     }

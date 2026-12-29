@@ -20,11 +20,25 @@ def mutation(client: TestClient, resource: dict) -> dict:
 
 
 @pytest.mark.parametrize(
-    "resource, reason",
-    [({}, "name: Field required"), ({"name": "   "}, "name: name must not be blank")],
+    "resource, field, reason",
+    [
+        ({}, ["name"], "name: Field required"),
+        ({"name": "   "}, ["name"], "name: name must not be blank"),
+        (
+            {
+                "name": "客服",
+                "prompt": {
+                    "selected_version": "新 版本",
+                    "versions": [{"version": "新 版本", "content": ""}],
+                },
+            },
+            ["prompt", "versions", 0, "version"],
+            "prompt.versions.0.version: Prompt version names cannot contain whitespace",
+        ),
+    ],
 )
 def test_entity_errors_include_field_and_reason_without_echoing_input(
-    tmp_path, resource, reason
+    tmp_path, resource, field, reason
 ) -> None:
     kit = prepare_test_kit(state_dir=tmp_path, admin_key="test-admin-key")
     with TestClient(kit.create_app()) as client:
@@ -33,14 +47,16 @@ def test_entity_errors_include_field_and_reason_without_echoing_input(
         error = response.json()["error"]
         assert error["code"] == "CONFIG_VALIDATION_FAILED"
         assert reason in error["message"]
-        assert error["details"]["errors"][0]["loc"] == ["name"]
-        assert set(error["details"]["errors"][0]) == {"type", "loc", "msg"}
+        errors = error["details"]["errors"]
+        assert field in [item["loc"] for item in errors]
+        assert all(set(item) == {"type", "loc", "msg"} for item in errors)
+        assert generation(client) == 1
 
 
 @pytest.mark.parametrize(
     "path, resource, reason",
     [
-        ("/admin/agents", {"name": "analysis agent"}, "Agent names already exist: analysis_agent"),
+        ("/admin/agents", {"name": "订单 审核"}, "Agent names already exist: 订单 审核"),
         (
             "/admin/resources/model_providers",
             {"name": "Example", "base_url": "https://example.invalid/v1"},

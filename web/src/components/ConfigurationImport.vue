@@ -80,6 +80,15 @@ async function inspectFile() {
 }
 async function review() {
   if (busy.value || !canReview.value) return;
+  const missing = preview.value.conflicts.find((item) => {
+    const name = resolutions.value[item.id]?.name;
+    return name !== undefined && !name.trim();
+  });
+  if (missing) {
+    step.value = "conflicts";
+    notify(`请为「${missing.incoming.name}」填写新名称`, true);
+    return;
+  }
   busy.value = "review";
   try {
     preview.value = await post("/admin/config/import/preview", request());

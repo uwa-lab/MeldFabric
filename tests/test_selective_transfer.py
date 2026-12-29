@@ -116,7 +116,8 @@ def test_name_collision_remaps_imported_edges_without_rewriting_local_ones(actio
     assert bool(cfg.resources.databases) == (action != "keep")
     assert cfg.agents[0].description == ("from package" if action == "replace" else "")
     if action == "copy":
-        assert cfg.agents[1].name == "new_support"
+        assert cfg.agents[1].name == "new support"
+        assert cfg.agents[1].display_name is None
     if action == "keep":
         assert result.outcomes["db"] == {"action": "skipped"}
         explicit = plan(source, base, ["new", "db"], {"remote_a": resolution})

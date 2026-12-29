@@ -9,7 +9,6 @@ from uuid import uuid4
 from pydantic import (
     AfterValidator,
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
@@ -30,28 +29,28 @@ from meldfabric.domain.enums import (
     SessionPolicy,
 )
 from meldfabric.domain.names import (
+    IDENTIFIER_PATTERN,
     TOOL_NAME_PATTERN,
     http_header_name,
     http_headers,
-    model_name,
+    resolve_agent_tool_name,
+    resource_name,
     version_name,
 )
 from meldfabric.errors import ConfigurationError, PromptRenderError, format_error_message
 from meldfabric.prompts import PromptRenderer
 
-Identifier = Annotated[
-    str,
-    StringConstraints(
-        strip_whitespace=True, min_length=1, max_length=128, pattern=r"^[A-Za-z][A-Za-z0-9_.-]*$"
-    ),
-]
+Identifier = Annotated[str, StringConstraints(strict=True, pattern=rf"^{IDENTIFIER_PATTERN}$")]
 ResourceName = Annotated[
     str,
-    StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
-    BeforeValidator(model_name),
+    StringConstraints(min_length=1, max_length=128),
+    AfterValidator(resource_name),
 ]
 ToolName = Annotated[str, StringConstraints(strict=True, pattern=rf"^{TOOL_NAME_PATTERN}$")]
-PromptVersionName = Annotated[str, BeforeValidator(version_name)]
+ModelName = Annotated[
+    str, StringConstraints(min_length=1, max_length=512), AfterValidator(resource_name)
+]
+PromptVersionName = Annotated[str, AfterValidator(version_name)]
 JsonObject = Annotated[dict[str, Any], AfterValidator(validate_json_object)]
 ModelCategory = Literal["llm", "embedding", "rerank"]
 DEFAULT_DATABASE_REF: Literal["db_default"] = "db_default"
@@ -68,35 +67,17 @@ class StrictModel(BaseModel):
 
 class WorkspaceInfo(StrictModel):
     id: Identifier
-    name: str = "MeldFabric"
+    name: ResourceName = "MeldFabric"
     timezone: str = "Asia/Shanghai"
 
 
 class BaseResource(StrictModel):
     id: Identifier = Field(default_factory=lambda: f"res_{uuid4().hex}")
-    name: str = Field(min_length=1, max_length=128)
-    display_name: str | None = None
+    name: ResourceName
+    display_name: Annotated[str, AfterValidator(resource_name)] | None = None
     enabled: bool = True
     managed_by: ManagedBy = ManagedBy.CONFIG
     metadata: JsonObject = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def preserve_human_name(cls, value: Any) -> Any:
-        field = cls.model_fields.get("name")
-        constrained = field is not None and any(
-            isinstance(metadata, BeforeValidator) and metadata.func is model_name
-            for metadata in field.metadata
-        )
-        if constrained and isinstance(value, dict) and isinstance(value.get("name"), str):
-            original = value["name"]
-            if (
-                original.strip()
-                and model_name(original) != original
-                and not value.get("display_name")
-            ):
-                value = {**value, "display_name": original.strip()}
-        return value
 
 
 class DatabaseConnection(BaseResource):
@@ -123,7 +104,6 @@ class DatabaseConnection(BaseResource):
 
 
 class ModelProvider(BaseResource):
-    name: str = Field(min_length=1, max_length=128)
     adapter: str = "openai_compatible"
     base_url: str
     api_key_secret_ref: Identifier | None = None
@@ -147,9 +127,9 @@ class ModelCapabilities(StrictModel):
 
 
 class ModelResource(BaseResource):
-    name: str = Field(default="model", min_length=1, max_length=512)
+    name: ModelName = "model"
     provider_ref: Identifier
-    model_name: str
+    model_name: ModelName
     category: ModelCategory = "llm"
     protocol: Literal["chat_completions", "responses"] | None = None
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
@@ -227,7 +207,6 @@ class ToolResource(BaseResource):
 
 
 class MCPServer(BaseResource):
-    name: ResourceName
     transport: Literal["streamable_http"] = "streamable_http"
     url: str
     credential_secret_ref: Identifier | None = None
@@ -249,7 +228,6 @@ class MCPServer(BaseResource):
     @field_validator("credential_scheme")
     @classmethod
     def valid_credential_scheme(cls, value: str) -> str:
-        value = value.strip()
         return http_header_name(value) if value else value
 
 
@@ -274,7 +252,6 @@ class RegisteredPluginResource(BaseResource):
     """A trusted application plugin registered by host Python code."""
 
     kind: Literal["registered"] = "registered"
-    name: ResourceName
     registration_id: Identifier
     registration_digest: str | None = None
     config: JsonObject = Field(default_factory=dict)
@@ -284,7 +261,6 @@ class ContextOffloaderPluginResource(BaseResource):
     """Strands ContextOffloader configuration with durable MeldFabric storage."""
 
     kind: Literal["context_offloader"] = "context_offloader"
-    name: ResourceName
     database_ref: Identifier
     max_result_tokens: int = Field(default=2500, ge=100)
     preview_tokens: int = Field(default=1000, ge=50)
@@ -295,7 +271,6 @@ class GoalLoopPluginResource(BaseResource):
     """Strands GoalLoop configuration; planning is not an Agent core switch."""
 
     kind: Literal["goal_loop"] = "goal_loop"
-    name: ResourceName
     goal: str = Field(min_length=1)
     max_attempts: int = Field(default=3, ge=1, le=20)
     timeout_seconds: float = Field(default=300, gt=0)
@@ -311,7 +286,6 @@ PluginResource = Annotated[
 class HookResource(BaseResource):
     """Reusable configuration for a code-registered hook or hook group."""
 
-    name: ResourceName
     registration_id: Identifier
     registration_digest: str | None = None
     config: JsonObject = Field(default_factory=dict)
@@ -319,7 +293,6 @@ class HookResource(BaseResource):
 
 class RegisteredInterventionResource(BaseResource):
     kind: Literal["registered"] = "registered"
-    name: ResourceName
     registration_id: Identifier
     registration_digest: str | None = None
     config: JsonObject = Field(default_factory=dict)
@@ -330,9 +303,8 @@ class HumanInTheLoopInterventionResource(BaseResource):
     """Native Strands HumanInTheLoop intervention in interrupt/resume mode."""
 
     kind: Literal["human_in_the_loop"] = "human_in_the_loop"
-    name: ResourceName
     tool_refs: list[Identifier] = Field(default_factory=list)
-    mcp_tool_names: list[str] = Field(default_factory=list)
+    mcp_tool_names: list[ToolName] = Field(default_factory=list)
     enable_trust: bool = False
 
 
@@ -352,11 +324,10 @@ class RemoteAgentAuth(StrictModel):
     @field_validator("header_name")
     @classmethod
     def valid_header_name(cls, value: str | None) -> str | None:
-        return http_header_name(value) if value else None
+        return http_header_name(value) if value is not None else None
 
 
 class RemoteAgent(BaseResource):
-    name: ResourceName
     description: str = ""
     managed_by: ManagedBy = ManagedBy.REMOTE
     base_url: str
@@ -400,6 +371,7 @@ class InterventionBinding(ResourceBinding):
 
 class RemoteToolBinding(ResourceBinding):
     remote_agent_ref: Identifier
+    name: ToolName | None = None
     session_policy: SessionPolicy = SessionPolicy.PARENT_THREAD
     interaction_policy: InteractionPolicy = InteractionPolicy.BUBBLE_TO_PARENT
 
@@ -459,7 +431,7 @@ class RetryStrategyConfig(StrictModel):
 
 class StructuredOutputConfig(StrictModel):
     enabled: bool = False
-    name: ResourceName = "AgentOutput"
+    name: ToolName = "AgentOutput"
     description: str | None = None
     json_schema: JsonObject = Field(default_factory=dict)
     prompt: str | None = None
@@ -485,7 +457,6 @@ class BackgroundTasksConfig(StrictModel):
 class AgentDefinition(BaseResource):
     """A reusable Strands Agent specification, independent of publication and orchestration."""
 
-    name: ResourceName
     description: str = ""
     prompt: PromptConfig = Field(default_factory=PromptConfig)
     model_ref: Identifier | None = None
@@ -523,7 +494,6 @@ class AgentToolMember(StrictModel):
 
 class AgentAsToolOrchestration(BaseResource):
     kind: Literal["agent_as_tool"] = "agent_as_tool"
-    name: ResourceName
     description: str = ""
     coordinator_ref: Identifier
     members: list[AgentToolMember] = Field(default_factory=list)
@@ -531,7 +501,6 @@ class AgentAsToolOrchestration(BaseResource):
 
 class SwarmOrchestration(BaseResource):
     kind: Literal["swarm"] = "swarm"
-    name: ResourceName
     description: str = ""
     agent_refs: list[Identifier] = Field(min_length=2)
     entry_agent_ref: Identifier | None = None
@@ -575,7 +544,6 @@ class GraphEdge(StrictModel):
 
 class GraphOrchestration(BaseResource):
     kind: Literal["graph"] = "graph"
-    name: ResourceName
     description: str = ""
     nodes: list[GraphNode] = Field(min_length=1)
     edges: list[GraphEdge] = Field(default_factory=list)
@@ -624,7 +592,6 @@ class WorkflowTask(StrictModel):
 
 class WorkflowOrchestration(BaseResource):
     kind: Literal["workflow"] = "workflow"
-    name: ResourceName
     description: str = ""
     tasks: list[WorkflowTask] = Field(min_length=1)
     primary_task_ref: Identifier | None = None
@@ -682,7 +649,6 @@ def _default_endpoint_protocols() -> list[EndpointProtocol]:
 class PublishedEndpoint(BaseResource):
     """An executable Agent or orchestration exposed through one or more protocols."""
 
-    name: ResourceName
     description: str = ""
     target_type: Literal["agent", "orchestration"] = "agent"
     target_ref: Identifier
@@ -845,6 +811,19 @@ class WorkspaceConfig(StrictModel):
             if reference is not None and not by_id[reference].enabled:
                 raise ValueError(f"{path} references disabled resource {reference!r}")
 
+        def bind_tool_name(
+            binding: AgentToolMember | RemoteToolBinding,
+            reference: str,
+            owner: str,
+            names: set[str],
+        ) -> None:
+            # Copy a valid default once so renaming the target cannot change the tool contract.
+            if binding.name is None:
+                binding.name = resolve_agent_tool_name(None, by_id[reference].name, owner)
+            if binding.name in names:
+                raise ValueError(f"Duplicate tool name {binding.name!r} in {owner!r}")
+            names.add(binding.name)
+
         def validate_agent(agent: AgentDefinition) -> None:
             if agent.model_ref is not None:
                 model = by_id.get(agent.model_ref)
@@ -868,6 +847,7 @@ class WorkspaceConfig(StrictModel):
                     active_ref(
                         storage.database_ref, "databases", f"agent {agent.id}.{name}.database_ref"
                     )
+            remote_names: set[str] = set()
             for field, ref_field, pool in (
                 ("tool_bindings", "tool_ref", "tools"),
                 ("mcp_bindings", "mcp_ref", "mcp_servers"),
@@ -888,6 +868,8 @@ class WorkspaceConfig(StrictModel):
                         continue
                     if pool != "tools" or reference in by_id:
                         active_ref(reference, pool, f"binding {binding.id}")
+                    if isinstance(binding, RemoteToolBinding):
+                        bind_tool_name(binding, reference, agent.name, remote_names)
             resumable_intervention = any(
                 binding.enabled
                 and isinstance(
@@ -930,11 +912,13 @@ class WorkspaceConfig(StrictModel):
                         f"orchestration {orchestration.id}.coordinator_ref references "
                         "an unavailable Agent"
                     )
+                member_names: set[str] = set()
                 for member in orchestration.members:
                     if member.agent_ref not in agent_ids or not by_id[member.agent_ref].enabled:
                         raise ValueError(
                             f"orchestration member {member.id} references unavailable Agent"
                         )
+                    bind_tool_name(member, member.agent_ref, orchestration.name, member_names)
             elif isinstance(orchestration, SwarmOrchestration):
                 for reference in orchestration.agent_refs:
                     if reference not in agent_ids or not by_id[reference].enabled:

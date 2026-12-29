@@ -54,6 +54,10 @@ def test_invalid_tool_names_fail_during_registration(isolated_registration_catal
             assert repr(name) in error.value.message
             assert target.__qualname__ in error.value.message
             assert "[a-zA-Z0-9_-]{1,64}" in error.value.message
+    for value in ("", " ", " orders", "orders ", 0):
+        for decorator, target in ((register.tool, lookup), (plugin_tool, member)):
+            with pytest.raises(ToolRegistrationError, match="registration id"):
+                decorator(id=value)(target)
     assert not get_registered_tools()
     assert not hasattr(member, "__meldfabric_plugin_tool__")
 

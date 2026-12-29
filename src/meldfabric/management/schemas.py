@@ -11,9 +11,11 @@ from meldfabric.config.models import (
     Identifier,
     ModelCapabilities,
     ModelCategory,
+    ModelName,
     ModelProvider,
     ModelResource,
     RemoteAgentAuth,
+    ResourceName,
 )
 from meldfabric.config.transfer.selection import ImportOptions
 
@@ -61,7 +63,7 @@ class AgentDatabaseTestRequest(BaseModel):
 
 class ToolOverrideRequest(BaseModel):
     enabled: bool | None = None
-    display_name: str | None = None
+    display_name: ResourceName | None = None
     description: str | None = None
     parameter_descriptions: dict[str, str] | None = None
     expected_generation: int | None = None
@@ -94,9 +96,7 @@ class ModelPreviewRequest(ProviderPreviewRequest):
 
 
 class ModelImportItem(BaseModel):
-    model_name: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)
-    ]
+    model_name: ModelName
     category: ModelCategory
     capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
 

@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from strands.tools import ToolProvider
-from strands.types.tools import AgentTool, ToolGenerator, ToolSpec, ToolUse
-
 from meldfabric.config.models import AgentDefinition, MCPServer, WorkspaceConfig
-from meldfabric.domain.names import model_name
+from meldfabric.domain.names import TOOL_NAME_PATTERN
 from meldfabric.errors import AgentNotReadyError, OptionalDependencyError
 from meldfabric.runtime.logging import elapsed_ms, log_event, resource_name
 
@@ -21,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from strands.tools.mcp import MCPClient
+    from strands.types.tools import AgentTool
 
     from meldfabric.storage import SecretReader
 
@@ -33,62 +32,10 @@ class MCPServerStatus:
     error: str | None = None
 
 
-class _AliasedMCPTool(AgentTool):
-    """Expose a model-safe name while the MCP tool keeps its wire name."""
-
-    def __init__(self, source: AgentTool, alias: str) -> None:
-        super().__init__()
-        self.source = source
-        self.alias = alias
-
-    @property
-    def tool_name(self) -> str:
-        return self.alias
-
-    @property
-    def tool_spec(self) -> ToolSpec:
-        return {**self.source.tool_spec, "name": self.alias}
-
-    @property
-    def tool_type(self) -> str:
-        return self.source.tool_type
-
-    async def stream(
-        self,
-        tool_use: ToolUse,
-        invocation_state: dict[str, Any],
-        **kwargs: Any,
-    ) -> ToolGenerator:
-        async for event in self.source.stream(tool_use, invocation_state, **kwargs):
-            yield event
-
-
-class _NormalizedMCPProvider(ToolProvider):
-    def __init__(self, client: MCPClient) -> None:
-        self.client = client
-        self.sources: dict[str, str] = {}
-
-    async def load_tools(self, **kwargs: Any) -> list[AgentTool]:
-        loaded = await self.client.load_tools(**kwargs)
-        result: list[AgentTool] = []
-        sources: dict[str, str] = {}
-        for item in loaded:
-            alias = model_name(item.tool_name)
-            if alias in sources:
-                raise AgentNotReadyError(
-                    "MCP tool names collide after normalization",
-                    details={"tool_names": [sources[alias], item.tool_name], "alias": alias},
-                )
-            sources[alias] = item.tool_name
-            result.append(_AliasedMCPTool(item, alias))
-        self.sources = sources
-        return result
-
-    def add_consumer(self, consumer_id: Any, **kwargs: Any) -> None:
-        self.client.add_consumer(consumer_id, **kwargs)
-
-    def remove_consumer(self, consumer_id: Any, **kwargs: Any) -> None:
-        self.client.remove_consumer(consumer_id, **kwargs)
+@dataclass(frozen=True, slots=True)
+class _Connection:
+    client: MCPClient
+    tools: tuple[AgentTool, ...]
 
 
 class MCPManager:
@@ -99,22 +46,17 @@ class MCPManager:
     ) -> None:
         self._secrets_getter = secrets_getter
         self._locks: dict[tuple[int, str], asyncio.Lock] = {}
-        self._strands_clients: dict[tuple[int, str], MCPClient] = {}
-        self._strands_providers: dict[tuple[int, str], _NormalizedMCPProvider] = {}
-        self._strands_tool_names: dict[tuple[int, str], tuple[str, ...]] = {}
-        self._strands_tool_sources: dict[tuple[int, str], dict[str, str]] = {}
-        self._strands_catalog: dict[tuple[int, str], tuple[dict[str, Any], ...]] = {}
+        self._connections: dict[tuple[int, str], _Connection] = {}
 
     async def strands_tools_for_agent(
         self,
         config: WorkspaceConfig,
         agent: AgentDefinition,
-    ) -> tuple[list[Any], set[str]]:
-        """Return native Strands MCP providers and their normalized tool names."""
-
+    ) -> list[AgentTool]:
+        """Keep native MCP tools and their owning client together for the active revision."""
         servers = {item.id: item for item in config.resources.mcp_servers}
-        providers: list[Any] = []
-        names: set[str] = set()
+        tools: list[AgentTool] = []
+        sources: dict[str, str] = {}
         for binding in agent.mcp_bindings:
             if not binding.enabled:
                 continue
@@ -124,37 +66,32 @@ class MCPManager:
                     f"MCP server {binding.mcp_ref!r} is unavailable",
                     details={"agent_id": agent.id, "mcp_ref": binding.mcp_ref},
                 )
-            client, server_names = await self._strands_client(
-                config.config_generation,
-                server,
-            )
-            duplicates = names.intersection(server_names)
-            if duplicates:
-                raise AgentNotReadyError(
-                    f"duplicate compiled MCP tool names: {sorted(duplicates)}",
-                    details={"agent_id": agent.id, "mcp_ref": server.id},
-                )
-            names.update(server_names)
-            providers.append(client)
-        return providers, names
+            connection = await self._strands_client(config.config_generation, server)
+            for tool in connection.tools:
+                name = tool.tool_name
+                if name in sources:
+                    raise AgentNotReadyError(
+                        f"Agent {agent.name!r} cannot use MCP tool {name!r} from both "
+                        f"{sources[name]!r} and {server.name!r}. Select one server.",
+                        details={"agent_id": agent.id, "mcp_ref": server.id},
+                    )
+                sources[name] = server.name
+                tools.append(tool)
+        return tools
 
-    async def _strands_client(
-        self,
-        revision: int,
-        server: MCPServer,
-    ) -> tuple[ToolProvider, tuple[str, ...]]:
+    async def _strands_client(self, revision: int, server: MCPServer) -> _Connection:
         key = (revision, server.id)
-        if key in self._strands_clients:
-            return self._strands_providers[key], self._strands_tool_names[key]
+        if key in self._connections:
+            return self._connections[key]
         lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
-            if key in self._strands_clients:
-                return self._strands_providers[key], self._strands_tool_names[key]
+            if key in self._connections:
+                return self._connections[key]
             started = time.perf_counter()
             client = await self._build_strands_client(revision, server)
-            provider = _NormalizedMCPProvider(client)
             try:
-                loaded = await self._load_tools(provider)
+                loaded = await self._load_tools(client)
+                self._validate_names(server, loaded)
             except Exception:
                 log_event(
                     "MCP",
@@ -166,33 +103,15 @@ class MCPManager:
                 )
                 await asyncio.to_thread(client.stop, None, None, None)
                 raise
-            names = tuple(item.tool_name for item in loaded)
-            if len(names) != len(set(names)):
-                await asyncio.to_thread(client.stop, None, None, None)
-                raise AgentNotReadyError(
-                    "MCP tool names collide after prefixing",
-                    details={"mcp_ref": server.id},
-                )
-            self._strands_clients[key] = client
-            self._strands_providers[key] = provider
-            self._strands_tool_names[key] = names
-            self._strands_tool_sources[key] = dict(provider.sources)
-            self._strands_catalog[key] = tuple(
-                {
-                    "name": item.tool_name,
-                    "description": item.tool_spec.get("description", ""),
-                    "args_schema": item.tool_spec.get("inputSchema"),
-                }
-                for item in loaded
-            )
+            self._connections[key] = _Connection(client, loaded)
             log_event(
                 "MCP",
                 f'Connected to "{resource_name(server)}"',
                 id=server.id,
-                tools=len(names),
+                tools=len(loaded),
                 duration_ms=elapsed_ms(started),
             )
-            return provider, names
+            return self._connections[key]
 
     async def _build_strands_client(self, revision: int, server: MCPServer) -> MCPClient:
         try:
@@ -226,18 +145,17 @@ class MCPManager:
             url=server.url,
             headers=headers or None,
             startup_timeout=max(1, int(server.timeout_seconds)),
-            prefix=server.name,
             application_name="meldfabric",
         )
 
     async def test_server(self, revision: int, server: MCPServer) -> MCPServerStatus:
         started = time.perf_counter()
         client: MCPClient | None = None
+        tools: tuple[dict[str, Any], ...] = ()
         try:
             # Diagnostics are deliberately isolated from the revision-scoped runtime cache.
             client = await self._build_strands_client(revision, server)
-            provider = _NormalizedMCPProvider(client)
-            loaded = await self._load_tools(provider)
+            loaded = await self._load_tools(client)
             tools = tuple(
                 {
                     "name": item.tool_name,
@@ -246,6 +164,7 @@ class MCPManager:
                 }
                 for item in loaded
             )
+            self._validate_names(server, loaded)
         except Exception as exc:
             log_event(
                 "MCP",
@@ -257,8 +176,8 @@ class MCPManager:
             )
             return MCPServerStatus(
                 server_id=server.id,
-                reachable=False,
-                tools=(),
+                reachable=bool(tools),
+                tools=tools,
                 error=f"{type(exc).__name__}: {exc}",
             )
         finally:
@@ -281,38 +200,41 @@ class MCPManager:
         )
 
     @staticmethod
-    async def _load_tools(provider: _NormalizedMCPProvider) -> list[Any]:
-        async def load() -> list[Any]:
-            return list(await provider.load_tools())
+    async def _load_tools(client: MCPClient) -> tuple[AgentTool, ...]:
+        # Strands starts the client and lists tools synchronously inside load_tools.
+        return tuple(await asyncio.to_thread(lambda: asyncio.run(client.load_tools())))
 
-        return await asyncio.to_thread(lambda: asyncio.run(load()))
+    @staticmethod
+    def _validate_names(server: MCPServer, tools: tuple[AgentTool, ...]) -> None:
+        names: set[str] = set()
+        for tool in tools:
+            name = tool.tool_name
+            if not re.fullmatch(TOOL_NAME_PATTERN, name):
+                raise AgentNotReadyError(
+                    f"MCP server {server.name!r} exposes tool {name!r}. "
+                    f"MeldFabric model tool names must match {TOOL_NAME_PATTERN}.",
+                    details={"mcp_ref": server.id, "tool_name": name},
+                )
+            if name in names:
+                raise AgentNotReadyError(
+                    f"MCP server {server.name!r} returned duplicate tool name {name!r}",
+                    details={"mcp_ref": server.id, "tool_name": name},
+                )
+            names.add(name)
 
     async def prune(self, active_revisions: set[int]) -> None:
-        retired: list[MCPClient] = []
-        for key in list(self._strands_clients):
+        retired = []
+        for key in list(self._locks):
             if key[0] not in active_revisions:
-                retired.append(self._strands_clients.pop(key))
-                self._strands_providers.pop(key, None)
-                self._strands_tool_names.pop(key, None)
-                self._strands_tool_sources.pop(key, None)
-                self._strands_catalog.pop(key, None)
-                self._locks.pop(key, None)
+                self._locks.pop(key)
+                if connection := self._connections.pop(key, None):
+                    retired.append(connection.client)
         await asyncio.gather(
             *(asyncio.to_thread(client.stop, None, None, None) for client in retired),
             return_exceptions=True,
         )
 
     async def aclose(self) -> None:
-        clients = list(self._strands_clients.values())
-        if clients:
-            logger.debug("Closing MCP clients count=%d", len(clients))
-        self._strands_clients.clear()
-        self._strands_providers.clear()
-        self._strands_tool_names.clear()
-        self._strands_tool_sources.clear()
-        self._strands_catalog.clear()
-        self._locks.clear()
-        await asyncio.gather(
-            *(asyncio.to_thread(client.stop, None, None, None) for client in clients),
-            return_exceptions=True,
-        )
+        if self._connections:
+            logger.debug("Closing MCP clients count=%d", len(self._connections))
+        await self.prune(set())

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import re
 import types
 from collections.abc import Callable
 from copy import deepcopy
@@ -20,7 +19,7 @@ from meldfabric.registrations.catalog import (
     catalog as code_catalog,
 )
 from meldfabric.registrations.catalog import (
-    stable_registration_id,
+    resolve_registration_id,
     validate_tool_name,
 )
 
@@ -45,10 +44,6 @@ class ToolDefinition:
     input_model: type[BaseModel] = field(repr=False, compare=False)
     return_adapter: TypeAdapter[Any] = field(repr=False, compare=False)
     function: Callable[..., Any] = field(repr=False, compare=False)
-
-
-def _stable_tool_id(function: Callable[..., Any]) -> str:
-    return stable_registration_id("tool", function)
 
 
 def _unwrap_annotation(annotation: Any) -> Any:
@@ -102,6 +97,7 @@ def build_tool_definition(
     skip_first_parameter: bool = False,
 ) -> ToolDefinition:
     python_path = f"{function.__module__}:{function.__qualname__}"
+    resolved_id = resolve_registration_id(tool_id, "tool", function)
     resolved_name = validate_tool_name(function.__name__ if name is None else name, python_path)
     signature = inspect.signature(function)
     try:
@@ -150,12 +146,6 @@ def build_tool_definition(
     input_model = create_model(f"{function.__name__.title()}ToolInput", **fields)
     return_schema = TypeAdapter(return_annotation).json_schema()
     return_adapter = TypeAdapter(return_annotation)
-    resolved_id = tool_id or _stable_tool_id(function)
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", resolved_id):
-        raise ToolRegistrationError(
-            "tool id must start with an ASCII letter and contain only letters, digits, "
-            "'.', '_' or '-'; omit id to generate a stable identifier automatically"
-        )
     input_schema = input_model.model_json_schema()
     try:
         validate_json_schema(input_schema, source=f"tool {resolved_name!r} input")

@@ -295,7 +295,7 @@ function discoveryEntry(item) {
   }
   return {
     ...item,
-    name: (typeof name === "string" && name.trim()) || item.id,
+    name: typeof name === "string" && name.trim() ? name : item.id,
     brand: modelBrand(item.id),
     summary: details.join(" · "),
   };

@@ -363,3 +363,43 @@ def test_registration_ids_are_global_across_kinds() -> None:
         )
         def policy(event: BeforeToolCallEvent):
             return Proceed()
+
+
+def test_explicit_registration_names_and_ids_are_never_corrected(isolated_registration_catalog):
+    def callback(event: BeforeToolCallEvent):
+        return Proceed()
+
+    class Hooks:
+        @hook_callback
+        def before(self, event: BeforeToolCallEvent) -> None:
+            pass
+
+    class Policies:
+        @intervention_callback
+        def before(self, event: BeforeToolCallEvent):
+            return Proceed()
+
+    class AuditPlugin:
+        pass
+
+    def available(state) -> bool:
+        return True
+
+    for decorator, target in (
+        (register.hook, callback),
+        (register.hook_group, Hooks),
+        (register.intervention, callback),
+        (register.intervention_group, Policies),
+        (register.plugin, AuditPlugin),
+        (register.graph_condition, available),
+    ):
+        for field in ("id", "name"):
+            for value in ("", " ", " audit", "audit ", "a b", "audit\n", 0):
+                with pytest.raises(CodeRegistrationError, match=f"registration {field}"):
+                    decorator(**{field: value})(target)
+        assert not hasattr(target, "__meldfabric_registration__")
+
+    register.plugin(name=None, id=None)(AuditPlugin)
+    definition = AuditPlugin.__meldfabric_registration__
+    assert definition.name == "audit"
+    assert definition.id.startswith("plugin_")

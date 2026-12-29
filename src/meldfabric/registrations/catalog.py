@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from meldfabric.domain.names import TOOL_NAME_PATTERN
+from meldfabric.domain.names import IDENTIFIER_PATTERN, TOOL_NAME_PATTERN
 from meldfabric.errors import CodeRegistrationError, ConfigurationError, ToolRegistrationError
 
 RegistrationKind = Literal[
@@ -35,8 +35,6 @@ REGISTRATION_KINDS: tuple[RegistrationKind, ...] = (
     "intervention_group",
     "graph_condition",
 )
-
-_NAME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,22 +137,20 @@ class RegistrationDefinition:
         }
 
 
-def stable_registration_id(kind: RegistrationKind, target: Any) -> str:
+def resolve_registration_id(value: str | None, kind: RegistrationKind, target: Any) -> str:
+    if value is not None:
+        if not isinstance(value, str) or not re.fullmatch(IDENTIFIER_PATTERN, value):
+            error = ToolRegistrationError if kind == "tool" else CodeRegistrationError
+            raise error(
+                f"Invalid {kind} registration id {value!r} for {target.__qualname__}. "
+                f"Use {IDENTIFIER_PATTERN} or omit id to generate one.",
+                details={"registration_id": value},
+            )
+        return value
     module = "__main__" if target.__module__ == "__mp_main__" else target.__module__
     python_path = f"{module}:{target.__qualname__}"
     digest = hashlib.sha256(f"{kind}\x1f{python_path}".encode()).hexdigest()[:16]
     return f"{kind}_{digest}"
-
-
-def validate_registration_name(name: str) -> str:
-    value = name.strip()
-    if not _NAME_PATTERN.fullmatch(value):
-        raise CodeRegistrationError(
-            "registration name must start with an ASCII letter and contain only letters, "
-            "digits, '.', '_' or '-'",
-            details={"name": name},
-        )
-    return value
 
 
 def validate_tool_name(name: str, python_path: str) -> str:
@@ -214,8 +210,14 @@ class CodeRegistrationCatalog:
     def register(self, definition: RegistrationDefinition) -> None:
         if definition.kind == "tool":
             validate_tool_name(definition.name, definition.python_path)
-        elif definition.name != validate_registration_name(definition.name):
-            raise AssertionError("registration definitions must contain normalized names")
+        elif not isinstance(definition.name, str) or not re.fullmatch(
+            IDENTIFIER_PATTERN, definition.name
+        ):
+            raise CodeRegistrationError(
+                f"Invalid {definition.kind} registration name {definition.name!r} "
+                f"for {definition.python_path}. The name must match {IDENTIFIER_PATTERN}.",
+                details={"name": definition.name, "python_path": definition.python_path},
+            )
         with self._lock:
             existing_id = self._ids.get(definition.id)
             if existing_id is not None and (

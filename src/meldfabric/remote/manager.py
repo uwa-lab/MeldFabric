@@ -22,6 +22,7 @@ from meldfabric.config.models import (
 )
 from meldfabric.domain import InteractionPolicy, SessionPolicy
 from meldfabric.domain.identity import identity_digest
+from meldfabric.domain.names import resolve_agent_tool_name
 from meldfabric.domain.serialization import jsonable
 from meldfabric.errors import (
     AgentNotReadyError,
@@ -129,9 +130,10 @@ class RemoteAgentManager:
                     details={"agent_id": agent.id, "binding_id": binding.id},
                 )
             descriptor = await self.discover_resource(config.config_generation, resource)
-            if resource.name in names:
-                raise AgentNotReadyError(f"duplicate remote Agent tool name {resource.name!r}")
-            names.add(resource.name)
+            tool_name = resolve_agent_tool_name(binding.name, resource.name, agent.name)
+            if tool_name in names:
+                raise AgentNotReadyError(f"duplicate remote Agent tool name {tool_name!r}")
+            names.add(tool_name)
 
             def make_delegate(
                 selected_resource: RemoteAgent,
@@ -153,7 +155,7 @@ class RemoteAgentManager:
 
             result.append(
                 tool(
-                    name=resource.name,
+                    name=tool_name,
                     description=resource.description or descriptor.description,
                     context="tool_context",
                 )(make_delegate(resource, binding))

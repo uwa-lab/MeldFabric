@@ -1009,6 +1009,15 @@ def create_management_app(
                 reference = binding.database_ref
         return await probe_database(config, url, reference)
 
+    def saved_entity(config: WorkspaceConfig, collection: str, entity_id: str):
+        """Reply with the stored values, including resolved defaults and model names."""
+        if collection == "databases":
+            entity = database_resource(config, entity_id)
+        else:
+            owner = config.resources if collection in RESOURCE_ADAPTERS else config
+            entity = next(item for item in getattr(owner, collection) if item.id == entity_id)
+        return entity.model_dump(mode="json") | {"config_generation": config.config_generation}
+
     async def save_agent(payload: EntityMutationRequest, entity_id: str | None = None):
         raw = {**payload.resource, "id": entity_id or new_entity_id("agents")}
         databases = []
@@ -1047,9 +1056,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, "agents", entity.id)
 
     @app.post("/admin/agents", dependencies=draft_admin, tags=["agents"])
     async def create_agent(payload: EntityMutationRequest):
@@ -1099,9 +1106,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, "orchestrations", entity.id)
 
     @app.put("/admin/orchestrations/{entity_id}", dependencies=draft_admin, tags=["orchestrations"])
     async def put_orchestration(entity_id: str, payload: EntityMutationRequest):
@@ -1118,9 +1123,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, "orchestrations", entity.id)
 
     @app.delete(
         "/admin/orchestrations/{entity_id}", dependencies=draft_admin, tags=["orchestrations"]
@@ -1162,9 +1165,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, "endpoints", entity.id)
 
     @app.put("/admin/endpoints/{entity_id}", dependencies=draft_admin, tags=["endpoints"])
     async def put_endpoint(entity_id: str, payload: EntityMutationRequest):
@@ -1180,9 +1181,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, "endpoints", entity.id)
 
     @app.delete("/admin/endpoints/{entity_id}", dependencies=draft_admin, tags=["endpoints"])
     async def delete_endpoint(
@@ -1247,11 +1246,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        if collection == "databases":
-            entity = database_resource(loaded.config, entity.id)
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, collection, entity.id)
 
     @app.post("/admin/resources/{collection}", dependencies=draft_admin, tags=["resources"])
     async def create_resource(collection: str, payload: EntityMutationRequest):
@@ -1278,11 +1273,7 @@ def create_management_app(
             expected_generation=payload.expected_generation,
             expected_catalog_digest=payload.expected_catalog_digest,
         )
-        if collection == "databases":
-            entity = database_resource(loaded.config, entity.id)
-        return entity.model_dump(mode="json") | {
-            "config_generation": loaded.config.config_generation
-        }
+        return saved_entity(loaded.config, collection, entity.id)
 
     @app.delete(
         "/admin/resources/{collection}/{entity_id}",

@@ -6,6 +6,8 @@ import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import SelectControl from "./SelectControl.vue";
 import BindingPicker from "./BindingPicker.vue";
+import { initialToolName } from "../formValidation.js";
+import AgentToolName from "./AgentToolName.vue";
 import PromptEditor from "./PromptEditor.vue";
 import StructuredSettings from "./StructuredSettings.vue";
 
@@ -150,8 +152,7 @@ const jsonObjectSchema = computed(
     },
 );
 const remoteNames = computed(
-  () =>
-    new Map(collection("remote_agents").map((item) => [item.id, item.display_name || item.name])),
+  () => new Map(collection("remote_agents").map((item) => [item.id, item.name])),
 );
 const sessionPolicyOptions = [
   { value: "per_call", label: "每次调用新会话" },
@@ -333,10 +334,13 @@ async function probeDatabase(field) {
               v-model="draft.remote_tool_bindings"
               :items="collection('remote_agents')"
               ref-field="remote_agent_ref"
-              :defaults="{
-                session_policy: 'parent_thread',
-                interaction_policy: 'bubble_to_parent',
-              }"
+              :defaults="
+                (agent) => ({
+                  name: initialToolName(agent),
+                  session_policy: 'parent_thread',
+                  interaction_policy: 'bubble_to_parent',
+                })
+              "
             />
             <div v-if="draft.remote_tool_bindings.length" class="remote-binding-settings">
               <header>
@@ -346,7 +350,10 @@ async function probeDatabase(field) {
                 v-for="binding in draft.remote_tool_bindings"
                 :key="binding.id || binding.remote_agent_ref"
               >
-                <strong>{{ remoteNames.get(binding.remote_agent_ref) || "资源不可用" }}</strong>
+                <div class="remote-tool">
+                  <strong>{{ remoteNames.get(binding.remote_agent_ref) || "资源不可用" }}</strong>
+                  <AgentToolName v-model="binding.name" />
+                </div>
                 <SelectControl
                   :model-value="binding.session_policy"
                   :options="sessionPolicyOptions"

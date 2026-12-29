@@ -1,6 +1,13 @@
 import { nextTick } from "vue";
 import { notify } from "./store.js";
 
+export const toolNamePattern = String.raw`[a-zA-Z0-9_\-]{1,64}`;
+const validToolName = new RegExp("^" + toolNamePattern + "$");
+
+export function initialToolName(agent) {
+  return validToolName.test(agent.name) ? agent.name : "";
+}
+
 export function hasText(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -38,6 +45,8 @@ export async function validateFields(root) {
       target?.labels?.[0]?.textContent
     )?.trim();
     notify(label ? `请填写或选择「${label}」` : "请补全必填配置", true);
+  } else if (invalid.validity.patternMismatch && invalid.title) {
+    notify(invalid.title, true);
   } else {
     invalid.reportValidity();
   }

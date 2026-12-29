@@ -7,7 +7,7 @@ const props = defineProps({
   refField: { type: String, required: true },
   emptyAvailable: { type: String, default: "没有可挂载项" },
   emptyAttached: { type: String, default: "尚未挂载" },
-  defaults: { type: Object, default: () => ({}) },
+  defaults: { type: [Object, Function], default: () => ({}) },
   adaptiveHeight: Boolean,
   skill: Boolean,
 });
@@ -27,9 +27,10 @@ const available = computed(() => {
 });
 
 function add(item) {
+  const defaults = typeof props.defaults === "function" ? props.defaults(item) : props.defaults;
   emit("update:modelValue", [
     ...props.modelValue,
-    { ...props.defaults, enabled: true, [props.refField]: item.id },
+    { ...defaults, enabled: true, [props.refField]: item.id },
   ]);
 }
 

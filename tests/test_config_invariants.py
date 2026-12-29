@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from meldfabric.config.defaults import create_default_config
+from meldfabric.config.http_startup import HTTPStartupSettings
 from meldfabric.config.models import (
     AgentDefinition,
     CanvasPosition,
@@ -12,6 +13,9 @@ from meldfabric.config.models import (
     GraphOrchestration,
     HumanInTheLoopInterventionResource,
     InterventionBinding,
+    MCPServer,
+    PromptConfig,
+    PromptVersion,
     RemoteToolBinding,
     ResourcesConfig,
     ToolBinding,
@@ -20,6 +24,109 @@ from meldfabric.config.models import (
     WorkspaceConfig,
 )
 from meldfabric.management.mutations import deletion_patch
+
+
+def test_resource_labels_survive_round_trip_and_do_not_collide_with_identifiers() -> None:
+    names = ["订单审核 / 一组", "Analysis Agent", "Analysis_Agent", "  内部  预览  "]
+    config = WorkspaceConfig(
+        workspace=create_default_config().workspace,
+        agents=[AgentDefinition(name=name) for name in names],
+    )
+    saved = WorkspaceConfig.model_validate_json(config.model_dump_json())
+    assert [row.name for row in saved.agents] == names
+    assert all(row.display_name is None for row in saved.agents)
+
+
+def test_invalid_names_are_not_trimmed_or_rewritten() -> None:
+    for value in ("", "  ", " v1", "v1 ", "新 版本", "新　版本", "v1\t", "v1\x00", "x" * 129):
+        with pytest.raises(ValidationError, match="Prompt version names"):
+            PromptVersion(version=value, content="")
+        with pytest.raises(ValidationError, match="Prompt version names"):
+            PromptConfig(selected_version=value)
+    assert PromptVersion(version="方案_甲", content="").version == "方案_甲"
+    with pytest.raises(ValidationError):
+        AgentDefinition(id=" agent", name="Agent")
+    with pytest.raises(ValidationError):
+        MCPServer(name="MCP", url="http://localhost", headers={" ref ": "value"})
+    for path in ("/my admin", "/admin/", " /admin"):
+        with pytest.raises(ValidationError):
+            HTTPStartupSettings(management_path=path)
+
+
+def test_tool_binding_names_stay_stable_when_agent_names_change() -> None:
+    config = WorkspaceConfig.model_validate(
+        {
+            "workspace": {"id": "ws"},
+            "resources": {
+                "remote_agents": [
+                    {"id": "external", "name": "track", "base_url": "https://example.invalid"}
+                ],
+            },
+            "agents": [
+                {
+                    "id": "host",
+                    "name": "客服",
+                    "remote_tool_bindings": [{"remote_agent_ref": "external"}],
+                },
+                {"id": "child", "name": "lookup"},
+            ],
+            "orchestrations": [
+                {
+                    "name": "订单",
+                    "kind": "agent_as_tool",
+                    "coordinator_ref": "host",
+                    "members": [{"agent_ref": "child"}],
+                }
+            ],
+        }
+    )
+    raw = config.model_dump(mode="json")
+    raw["agents"][1]["name"] = "查询订单"
+    raw["resources"]["remote_agents"][0]["name"] = "查询物流"
+    saved = WorkspaceConfig.model_validate(raw)
+    assert saved.orchestrations[0].members[0].name == "lookup"
+    assert saved.agents[0].remote_tool_bindings[0].name == "track"
+    for item in (
+        raw["orchestrations"][0]["members"][0],
+        raw["agents"][0]["remote_tool_bindings"][0],
+    ):
+        old = item["name"]
+        item["name"] = ""
+        with pytest.raises(ValidationError):
+            WorkspaceConfig.model_validate(raw)
+        item["name"] = old
+
+
+def test_agent_tool_names_are_required_only_for_non_callable_names_when_mounted() -> None:
+    raw = {
+        "workspace": {"id": "ws"},
+        "agents": [{"id": "coordinator", "name": "协调员"}, {"id": "orders", "name": "查订单"}],
+        "resources": {
+            "remote_agents": [
+                {"id": "remote", "name": "物流查询", "base_url": "https://example.invalid"}
+            ]
+        },
+    }
+    WorkspaceConfig.model_validate(raw)
+    raw["agents"][0]["remote_tool_bindings"] = [{"remote_agent_ref": "remote"}]
+    with pytest.raises(ValidationError, match=r"Set a tool name.*物流查询"):
+        WorkspaceConfig.model_validate(raw)
+    raw["agents"][0]["remote_tool_bindings"][0]["name"] = "track"
+    raw["orchestrations"] = [
+        {
+            "kind": "agent_as_tool",
+            "name": "订单服务",
+            "coordinator_ref": "coordinator",
+            "members": [{"agent_ref": "orders"}],
+        }
+    ]
+    with pytest.raises(ValidationError, match=r"Set a tool name.*查订单"):
+        WorkspaceConfig.model_validate(raw)
+    raw["orchestrations"][0]["members"][0]["name"] = "lookup"
+    config = WorkspaceConfig.model_validate(raw)
+    assert config.agents[1].name == "查订单"
+    assert config.orchestrations[0].members[0].name == "lookup"
+    assert config.agents[0].remote_tool_bindings[0].name == "track"
 
 
 def test_per_call_remote_session_cannot_request_resumable_interaction() -> None:

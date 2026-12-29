@@ -31,8 +31,14 @@ watch(active, async () => {
   docsContent.value?.scrollTo({ top: 0, behavior: "instant" });
 });
 
+const registrationId = [
+  "id",
+  "否",
+  "省略时自动生成。显式指定时须全局唯一，以英文字母开头，限 1–128 个英文字母、数字、点、下划线或连字符。",
+  "不可覆盖",
+];
 const toolParameters = [
-  ["id", "否", "稳定注册 ID；省略后由类型、模块与 qualname 生成", "不可覆盖"],
+  registrationId,
   [
     "name",
     "否",
@@ -42,8 +48,8 @@ const toolParameters = [
   ["description", "否", "说明何时使用；默认读取 docstring", "可覆盖"],
 ];
 const registrationParameters = [
-  ["id", "否", "全局唯一注册 ID；默认由类型、模块与 qualname 生成", "不可覆盖"],
-  ["name", "否", "后台展示名称，可重名", "不可覆盖"],
+  registrationId,
+  ["name", "否", "可重名。显式指定时遵循 ID 的字符规则，不能留空或包含空格。", "不可覆盖"],
   ["description", "否", "代码能力说明；默认读取 docstring", "不可覆盖"],
   ["config_model", "否", "Pydantic BaseModel；生成后台配置表单", "填写字段值"],
 ];

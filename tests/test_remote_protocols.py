@@ -428,7 +428,7 @@ async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
         local_agent = workspace["agents"][0]
         remote_resource = RemoteAgent(
             id="remote_graph_peer",
-            name="graph_peer",
+            name="远程 协作助手",
             base_url=f"{base_url}/a2a/endpoint_agent/.well-known/agent-card.json",
         )
         graph = GraphOrchestration(
@@ -454,7 +454,7 @@ async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
         )
         if mode == "tool":
             local_agent.remote_tool_bindings = [
-                RemoteToolBinding(remote_agent_ref=remote_resource.id)
+                RemoteToolBinding(remote_agent_ref=remote_resource.id, name="graph_peer")
             ]
         loaded = await parent.apatch_config(
             {
@@ -521,7 +521,9 @@ async def test_meldfabric_instances_call_each_other(tmp_path, mode) -> None:
                     topology = await parent_http.get(
                         f"/admin/agents/{local_agent.id}/remote-topology", headers=admin
                     )
-                    assert [item["name"] for item in topology.json()["bindings"]] == ["graph_peer"]
+                    assert [item["name"] for item in topology.json()["bindings"]] == [
+                        "远程 协作助手"
+                    ]
                     again = await parent_http.post(
                         "/api/invoke",
                         headers={"Authorization": f"Bearer {created.json()['value']}"},

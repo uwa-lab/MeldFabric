@@ -28,8 +28,7 @@ from meldfabric.registrations.catalog import (
     RegistrationDefinition,
     RegistrationKind,
     catalog,
-    stable_registration_id,
-    validate_registration_name,
+    resolve_registration_id,
 )
 from meldfabric.registrations.types import EmptyConfig
 
@@ -75,20 +74,7 @@ def _default_name(target: DecoratorTarget) -> str:
         if name.endswith(suffix) and len(name) > len(suffix):
             name = name[: -len(suffix)]
             break
-    return validate_registration_name(name)
-
-
-def _validate_id(
-    registration_id: str | None, kind: RegistrationKind, target: DecoratorTarget
-) -> str:
-    value = registration_id or stable_registration_id(kind, target)
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,127}", value):
-        raise CodeRegistrationError(
-            "registration id must start with an ASCII letter and contain only letters, "
-            "digits, '.', '_' or '-'",
-            details={"registration_id": value},
-        )
-    return value
+    return name
 
 
 def _validate_config_model(value: type[BaseModel] | None) -> type[BaseModel]:
@@ -456,9 +442,9 @@ class RegistrationAPI:
     ) -> _F | Callable[[_F], _F]:
         def decorate(target: _F) -> _F:
             event_types = _event_types(target, method=False)
-            resolved_name = validate_registration_name(name or _default_name(target))
+            resolved_name = _default_name(target) if name is None else name
             definition = RegistrationDefinition(
-                id=_validate_id(id, "hook", target),
+                id=resolve_registration_id(id, "hook", target),
                 kind="hook",
                 name=resolved_name,
                 description=description or inspect.getdoc(target) or resolved_name,
@@ -518,9 +504,9 @@ class RegistrationAPI:
                 raise CodeRegistrationError(
                     f"hook group {target.__qualname__} has no @hook_callback methods"
                 )
-            resolved_name = validate_registration_name(name or _default_name(target))
+            resolved_name = _default_name(target) if name is None else name
             definition = RegistrationDefinition(
-                id=_validate_id(id, "hook_group", target),
+                id=resolve_registration_id(id, "hook_group", target),
                 kind="hook_group",
                 name=resolved_name,
                 description=description or inspect.getdoc(target) or resolved_name,
@@ -579,9 +565,9 @@ class RegistrationAPI:
                 raise CodeRegistrationError(
                     f"{events[0].__name__} is not an Intervention lifecycle event"
                 )
-            resolved_name = validate_registration_name(name or _default_name(target))
+            resolved_name = _default_name(target) if name is None else name
             definition = RegistrationDefinition(
-                id=_validate_id(id, "intervention", target),
+                id=resolve_registration_id(id, "intervention", target),
                 kind="intervention",
                 name=resolved_name,
                 description=description or inspect.getdoc(target) or resolved_name,
@@ -650,9 +636,9 @@ class RegistrationAPI:
                 raise CodeRegistrationError(
                     "an intervention group may declare at most one callback for each Event type"
                 )
-            resolved_name = validate_registration_name(name or _default_name(target))
+            resolved_name = _default_name(target) if name is None else name
             definition = RegistrationDefinition(
-                id=_validate_id(id, "intervention_group", target),
+                id=resolve_registration_id(id, "intervention_group", target),
                 kind="intervention_group",
                 name=resolved_name,
                 description=description or inspect.getdoc(target) or resolved_name,
@@ -707,9 +693,9 @@ class RegistrationAPI:
                 raise CodeRegistrationError(
                     f"plugin {target.__qualname__} declares duplicate tool names"
                 )
-            resolved_name = validate_registration_name(name or _default_name(target))
+            resolved_name = _default_name(target) if name is None else name
             definition = RegistrationDefinition(
-                id=_validate_id(id, "plugin", target),
+                id=resolve_registration_id(id, "plugin", target),
                 kind="plugin",
                 name=resolved_name,
                 description=description or inspect.getdoc(target) or resolved_name,
@@ -778,9 +764,9 @@ class RegistrationAPI:
             return_annotation = inspect.signature(target).return_annotation
             if return_annotation not in {inspect.Signature.empty, bool, "bool"}:
                 raise CodeRegistrationError("graph condition return annotation must be bool")
-            resolved_name = validate_registration_name(name or _default_name(target))
+            resolved_name = _default_name(target) if name is None else name
             definition = RegistrationDefinition(
-                id=_validate_id(id, "graph_condition", target),
+                id=resolve_registration_id(id, "graph_condition", target),
                 kind="graph_condition",
                 name=resolved_name,
                 description=description or inspect.getdoc(target) or resolved_name,

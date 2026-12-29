@@ -8,10 +8,13 @@ import ToggleSwitch from "./ToggleSwitch.vue";
 import GraphCanvas from "./GraphCanvas.vue";
 import WorkflowCanvas from "./WorkflowCanvas.vue";
 import RequiredValue from "./RequiredValue.vue";
+import { initialToolName } from "../formValidation.js";
+import AgentToolName from "./AgentToolName.vue";
 
 defineProps({ creating: Boolean });
 const draft = defineModel("draft", { type: Object, required: true });
 const agents = computed(() => collection("agents").filter((item) => item.enabled !== false));
+const agentNames = computed(() => new Map(agents.value.map((item) => [item.id, item.name])));
 const remotes = computed(() =>
   collection("remote_agents").filter((item) => item.enabled !== false),
 );
@@ -102,7 +105,7 @@ function addMember(agent) {
   draft.value.members.push({
     id: generateId("member"),
     agent_ref: agent.id,
-    name: null,
+    name: initialToolName(agent),
     description: null,
     preserve_context: true,
   });
@@ -229,15 +232,11 @@ function enableSession(value) {
             <span class="column-label">已加入</span>
             <article v-for="member in draft.members" :key="member.id || member.agent_ref">
               <span class="agent-avatar">{{
-                agents
-                  .find((item) => item.id === member.agent_ref)
-                  ?.name?.slice(0, 1)
-                  .toUpperCase() || "?"
+                agentNames.get(member.agent_ref)?.slice(0, 1).toUpperCase() || "?"
               }}</span>
               <div>
-                <strong>{{
-                  agents.find((item) => item.id === member.agent_ref)?.name || "资源不可用"
-                }}</strong>
+                <strong>{{ agentNames.get(member.agent_ref) || "资源不可用" }}</strong>
+                <AgentToolName v-model="member.name" />
                 <ToggleSwitch v-model="member.preserve_context" label="共享上下文" />
               </div>
               <UiButton

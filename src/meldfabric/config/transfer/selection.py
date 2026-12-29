@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from meldfabric.config.models import WorkspaceConfig
+from meldfabric.config.models import ResourceName, WorkspaceConfig
 from meldfabric.config.references import dependencies, document_groups, reachable
 from meldfabric.errors import ConfigurationError
 
@@ -16,7 +16,7 @@ SETTINGS = "@workspace"
 class Resolution(BaseModel):
     action: Literal["keep", "replace", "copy"]
     target_id: str
-    name: str | None = Field(default=None, max_length=128)
+    name: ResourceName | None = None
 
 
 class ImportOptions(BaseModel):

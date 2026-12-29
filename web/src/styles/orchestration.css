@@ -170,7 +170,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.member-pool article label {
+.member-pool > article > div {
+  gap: 8px;
+}
+.member-pool article .toggle-switch {
   color: var(--muted);
   font-size: var(--font-11);
 }

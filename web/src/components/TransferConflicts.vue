@@ -34,9 +34,10 @@ watch(
 );
 function choose(action) {
   const item = current.value;
-  const decision = { target_id: item.local.id, action };
-  if (needsName(item, action)) decision.name = item.incoming.name.slice(0, 50) + "_imported";
-  resolutions.value = { ...resolutions.value, [item.id]: decision };
+  if (chosen.value?.action === action) return;
+  const choice = { target_id: item.local.id, action };
+  if (needsName(item, action)) choice.name = "";
+  resolutions.value = { ...resolutions.value, [item.id]: choice };
 }
 function keepRemaining() {
   const next = { ...resolutions.value };
@@ -109,7 +110,13 @@ function format(value) {
       >
       <label class="transfer-field" v-if="rename">
         <span>新名称<RequiredMark /></span>
-        <input class="field" v-model="chosen.name" :disabled="disabled" />
+        <input
+          class="field"
+          v-model="chosen.name"
+          :disabled="disabled"
+          required
+          placeholder="请输入一个未使用的名称"
+        />
         <UiDescription>Prompt 中写明的名称需自行更新。</UiDescription>
       </label>
       <UiDescription v-if="chosen?.action === 'replace' && current.id !== '@workspace'"

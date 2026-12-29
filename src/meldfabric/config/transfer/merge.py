@@ -25,8 +25,7 @@ from meldfabric.config.transfer.conflicts import (
 )
 from meldfabric.config.transfer.package import PackageContents
 from meldfabric.config.transfer.selection import SETTINGS, ImportOptions, Selection
-from meldfabric.domain.names import model_name
-from meldfabric.errors import ConfigurationError, format_error_message
+from meldfabric.errors import format_error_message
 
 
 @dataclass
@@ -53,14 +52,6 @@ def _settings(document: Row) -> Row:
 def _bindings(agent: Row):
     for key in BINDINGS:
         yield from agent[key]
-
-
-def _name(group: str, name: str) -> str:
-    if not name.strip():
-        raise ConfigurationError("Enter a non-empty resource name")
-    if group in ("model_providers", "databases", "skill_sources"):
-        return name.strip()
-    return model_name(name)
 
 
 def _fresh_id(prefix: str, source_id: str, used: set[str]) -> str:
@@ -165,8 +156,8 @@ def build_plan(
                 if not conflict["rename"]:
                     issues[key] = "This resource cannot be renamed."
                 else:
-                    row["name"] = _name(group, choice.name)
-                    row["display_name"] = choice.name.strip()
+                    row["name"] = choice.name
+                    row["display_name"] = None
             collision = names.get((group, row["name"]))
             if collision and (duplicate or collision["id"] != dest):
                 issues[key] = "The new resource name is already in use."
@@ -248,7 +239,7 @@ def build_plan(
         )
         return plan
 
-    # Report the actual decisions after dependency pruning and name normalization.
+    # Report the actual decisions after dependency pruning and conflict resolution.
     # An item reused from an older base may still differ from the latest version.
     names_by_id = {
         item.id: item.display_name or item.name
