@@ -1,0 +1,12 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+site:
+  title: MeldFabric
+  structure:
+    - type: space
+      key: space-1
+      title: MeldFabric
+      path: docs
+      default: true
+      content:
+        directory: ./
+        language: zh
