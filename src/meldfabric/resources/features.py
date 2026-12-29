@@ -58,9 +58,9 @@ class FeatureRegistry:
         add("mcp", "MCP", available("strands.tools.mcp"))
         add("jwt", "JWT", available("jwt"))
         registrations = self.registrations()
-        add("plugins", "Strands 插件", True)
-        add("hooks", "Strands Hooks", True)
-        add("interventions", "Strands Interventions", True)
+        add("plugins", "插件", True)
+        add("hooks", "Hooks", True)
+        add("interventions", "Interventions", True)
         # Driver-level choices: PostgreSQL's two SQLAlchemy drivers need separate checks.
         drivers = {
             "sqlite": ["sqlite+aiosqlite"],

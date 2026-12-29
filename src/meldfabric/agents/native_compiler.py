@@ -422,7 +422,7 @@ class StrandsCompiledExecutable:
             if isinstance(event, NativeExecutionResult):
                 completed = event
         if completed is None:
-            raise AgentRunError("Strands execution finished without a result")
+            raise AgentRunError("Agent execution finished without a result")
         return completed
 
     async def stream(
@@ -488,7 +488,7 @@ class StrandsCompiledExecutable:
                 check_resumable(instance.root, interrupts)
             serialized_messages = [jsonable(message) for message in instance.primary.messages]
             if not all(isinstance(message, dict) for message in serialized_messages):
-                raise AgentRunError("Strands returned a message that cannot be serialized")
+                raise AgentRunError("The Agent returned a message that cannot be serialized")
             messages = [dict(message) for message in serialized_messages]
             if not isinstance(instance.root, Agent) and not interrupts:
                 messages = [{"role": "assistant", "content": [{"text": str(result)}]}]
@@ -1267,7 +1267,7 @@ class NativeStrandsCompiler:
             return self.strands_storages[reference]
         except KeyError as exc:
             raise AgentStorageUnavailableError(
-                f"Strands storage {reference!r} is unavailable"
+                f"Agent storage {reference!r} is unavailable"
             ) from exc
 
     def _database(self, reference: str) -> AsyncDatabase:
@@ -1275,7 +1275,7 @@ class NativeStrandsCompiler:
             return self.strands_databases[reference]
         except KeyError as exc:
             raise AgentStorageUnavailableError(
-                f"Strands memory database {reference!r} is unavailable"
+                f"Agent memory database {reference!r} is unavailable"
             ) from exc
 
     async def _orchestration_capabilities(

@@ -657,7 +657,7 @@ class PublishedEndpoint(BaseResource):
         if len(self.protocols) != len(set(self.protocols)):
             raise ValueError("published endpoint protocols must be unique")
         if "a2a" in self.protocols and self.target_type != "agent":
-            raise ValueError("native Strands A2A publication currently requires an Agent target")
+            raise ValueError("A2A publication currently requires an Agent target")
         return self
 
 

@@ -118,8 +118,7 @@ class MCPManager:
             from strands.tools.mcp import MCPClient
         except ImportError as exc:
             raise OptionalDependencyError(
-                "MCP support is unavailable in the installed Strands runtime; "
-                "reinstall meldfabric with its core dependencies"
+                "MCP support is unavailable. Reinstall meldfabric with its core dependencies"
             ) from exc
 
         headers = dict(server.headers)

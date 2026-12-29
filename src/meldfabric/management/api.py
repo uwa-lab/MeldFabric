@@ -172,7 +172,7 @@ def create_management_app(
     app = FastAPI(
         title="MeldFabric",
         version=__version__,
-        description="Strands-native Agent runtime and control plane",
+        description="MeldFabric Agent and management APIs",
         lifespan=lifespan,
     )
     app.add_middleware(PublishedSnapshotMiddleware, agent_kit=agent_kit)

@@ -248,7 +248,7 @@ async def transcode_runtime_events(
         for tool_id in tuple(open_tools):
             yield {"type": "TOOL_CALL_END", "toolCallId": tool_id}
         if result is None:
-            raise RuntimeError("Strands stream completed without a native execution result")
+            raise RuntimeError("Agent stream ended without a result")
         if result.interrupts:
             for interrupt in result.interrupts:
                 event = _interrupt_event(interrupt)

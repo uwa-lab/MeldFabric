@@ -142,7 +142,7 @@ class OpenAICompatibleAdapter:
             from strands.types.content import ContentBlock
         except ImportError as exc:
             raise OptionalDependencyError(
-                "Core Strands OpenAI dependencies are missing; reinstall meldfabric"
+                "OpenAI dependencies are missing. Reinstall meldfabric"
             ) from exc
 
         class MeldFabricOpenAIModel(OpenAIModel):
@@ -183,7 +183,7 @@ class OpenAICompatibleAdapter:
                 from strands.models.openai_responses import OpenAIResponsesModel
             except ImportError as exc:
                 raise OptionalDependencyError(
-                    f"The Strands Responses provider cannot be loaded: {exc}"
+                    f"The Responses API provider cannot be loaded: {exc}"
                 ) from exc
             model_class = OpenAIResponsesModel
         return model_class(
@@ -391,7 +391,7 @@ class ModelAdapterRegistry:
         builder = getattr(adapter, "build_strands", None)
         if builder is None:
             raise AgentNotReadyError(
-                f"model provider adapter {provider.adapter!r} has no Strands implementation",
+                f"model provider adapter {provider.adapter!r} does not support Agent inference",
                 details={"adapter": provider.adapter, "provider_id": provider.id},
             )
         return await asyncio.to_thread(

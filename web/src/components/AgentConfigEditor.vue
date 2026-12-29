@@ -430,9 +430,7 @@ async function probeDatabase(field) {
               required
               min="2"
           /></SettingRow>
-          <SettingRow
-            title="固定首部消息"
-            description="在裁剪时保留开头的 N 条消息。留空使用 Strands 默认值。"
+          <SettingRow title="固定首部消息" description="裁剪时保留最早的几条消息，留空使用默认值。"
             ><input
               v-model.number="draft.conversation_manager.pin_first"
               class="field compact-control"

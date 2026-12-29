@@ -129,7 +129,7 @@ class RuntimeA2AExecutor(AgentExecutor):
                     )
                     streamed = True
             if final is None:
-                raise RuntimeError("Strands A2A execution completed without a result")
+                raise RuntimeError("A2A execution completed without a result")
             if final.interrupts:
                 await updater.requires_input(
                     message=updater.new_agent_message(
