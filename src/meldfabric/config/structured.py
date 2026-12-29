@@ -70,7 +70,7 @@ def _walk_schema(value: Any, *, path: tuple[str | int, ...] = ()):
             yield from _walk_schema(child, path=(*path, index))
 
 
-def _resolve_local_reference(document: dict[str, Any], reference: str) -> Any:
+def resolve_local_reference(document: dict[str, Any], reference: str) -> Any:
     if reference == "#":
         return document
     if reference.startswith("#/"):
@@ -117,7 +117,7 @@ def validate_json_schema(
             reason = "remote JSON Schema references are not supported"
         else:
             try:
-                _resolve_local_reference(document, reference)
+                resolve_local_reference(document, reference)
             except (KeyError, IndexError, TypeError, ValueError):
                 reason = "the local JSON Schema reference does not exist"
             else:

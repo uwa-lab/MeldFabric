@@ -59,6 +59,7 @@ from meldfabric.management.entities import (
 )
 from meldfabric.management.errors import error_payload
 from meldfabric.management.mutations import deletion_patch
+from meldfabric.management.output_import import preview_output_schema
 from meldfabric.management.playground import (
     PlaygroundTranscriptCollector,
     playground_user_id,
@@ -82,6 +83,7 @@ from meldfabric.management.schemas import (
     KeyStatusRequest,
     ModelImportRequest,
     ModelPreviewRequest,
+    OutputSchemaPreviewRequest,
     PlaygroundConversationCreateRequest,
     PlaygroundResumeRequest,
     PlaygroundRunRequest,
@@ -994,6 +996,10 @@ def create_management_app(
     @app.get("/admin/agents", dependencies=draft_admin, tags=["agents"])
     def list_agents():
         return {"items": [item.model_dump(mode="json") for item in agent_kit.config.agents]}
+
+    @app.post("/admin/agents/structured-output/preview", dependencies=draft_admin, tags=["agents"])
+    def preview_agent_output(payload: OutputSchemaPreviewRequest):
+        return {"json_schema": preview_output_schema(payload.kind, payload.source)}
 
     @app.post("/admin/agents/database/test", dependencies=draft_admin, tags=["agents"])
     async def test_agent_database(payload: AgentDatabaseTestRequest):

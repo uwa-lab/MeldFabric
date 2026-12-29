@@ -17,10 +17,10 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from meldfabric.config.output_schema import output_schema
 from meldfabric.config.structured import (
     validate_database_options,
     validate_json_object,
-    validate_json_schema,
 )
 from meldfabric.domain.enums import (
     DatabaseEngine,
@@ -437,14 +437,10 @@ class StructuredOutputConfig(StrictModel):
     prompt: str | None = None
 
     @model_validator(mode="after")
-    def enabled_schema_is_object(self) -> StructuredOutputConfig:
+    def validate_output_contract(self) -> StructuredOutputConfig:
         if self.enabled or self.json_schema:
             try:
-                validate_json_schema(
-                    self.json_schema,
-                    source="structured output JSON schema",
-                    require_object=True,
-                )
+                output_schema(self.json_schema, enabled=self.enabled)
             except ConfigurationError as exc:
                 raise ValueError(format_error_message(exc.message, exc.details)) from exc
         return self
@@ -829,6 +825,10 @@ class WorkspaceConfig(StrictModel):
                 model = by_id.get(agent.model_ref)
                 if not isinstance(model, ModelResource) or model.category != "llm":
                     raise ValueError(f"agent {agent.id}.model_ref must reference an LLM model")
+                if agent.structured_output.enabled and model.capabilities.tool_calling is False:
+                    raise ValueError(
+                        f"Agent {agent.name!r}: structured output requires tool calling"
+                    )
             skill_names: set[str] = set()
             for binding in agent.skill_source_refs:
                 self._typed_ref(

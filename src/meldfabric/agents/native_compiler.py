@@ -20,9 +20,9 @@ import inspect
 import logging
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Union
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field, create_model
+from pydantic import BaseModel
 from strands import Agent
 from strands.agent.conversation_manager import (
     NullConversationManager,
@@ -33,8 +33,18 @@ from strands.event_loop._retry import ModelRetryStrategy
 from strands.hooks import AgentInitializedEvent, HookProvider, HookRegistry
 from strands.session import SnapshotSessionManager
 
-from meldfabric.agents.interrupts import check_resumable, discard_interrupt, guard_interrupts
+from meldfabric.agents.interrupts import (
+    ToolApproval,
+    check_resumable,
+    discard_interrupt,
+    guard_interrupts,
+)
 from meldfabric.agents.logging_hooks import AgentLogHooks, NodeLogHooks
+from meldfabric.agents.structured_output import (
+    OUTPUT_ATTEMPTS,
+    bind_output_schema,
+    build_output_model,
+)
 from meldfabric.agents.types import ActiveRun, NativeExecutionResult
 from meldfabric.config.models import (
     AgentAsToolOrchestration,
@@ -114,8 +124,12 @@ def _runtime_tool_name(tool: Any) -> str | None:
     return None
 
 
-def _validate_runtime_tool_names(tools: list[Any], plugins: list[Any], *, agent_name: str) -> None:
+def _validate_runtime_tool_names(
+    tools: list[Any], plugins: list[Any], *, agent_name: str, output_name: str | None = None
+) -> None:
     owners: dict[str, list[str]] = {}
+    if output_name:
+        owners[output_name] = ["structured output"]
     for tool in tools:
         if name := _runtime_tool_name(tool):
             owners.setdefault(name, []).append("agent binding")
@@ -261,6 +275,7 @@ class AgentBlueprint:
             [*self.tools, *(extra_tools or [])],
             plugins,
             agent_name=definition.name,
+            output_name=definition.structured_output.name if self.structured_output_model else None,
         )
 
         sdk_agent_id = _sdk_identifier("meldfabric_agent", self.workspace_id, definition.id)
@@ -271,7 +286,7 @@ class AgentBlueprint:
                 tools=[*self.tools, *(extra_tools or [])],
                 system_prompt=prompt,
                 structured_output_model=self.structured_output_model,
-                structured_output_prompt=definition.structured_output.prompt,
+                structured_output_prompt=definition.structured_output.prompt or None,
                 conversation_manager=conversation_manager,
                 agent_id=sdk_agent_id,
                 name=definition.name,
@@ -298,6 +313,8 @@ class AgentBlueprint:
                 trace_attributes=trace_attributes,
                 callback_handler=None,
             )
+            if self.structured_output_model is not None:
+                bind_output_schema(agent, self.structured_output_model)
             if session_manager is not None and agent.messages:
                 log_event(
                     "Session",
@@ -447,10 +464,10 @@ class StrandsCompiledExecutable:
                 control.cancel_native = instance.root.cancel
                 if control.cancel_requested:
                     return
-            async for event in instance.root.stream_async(
-                prompt,
-                invocation_state=invocation_state,
-            ):
+            options: dict[str, Any] = {"invocation_state": invocation_state}
+            if isinstance(instance.root, Agent):
+                options["limits"] = {"structured_output_attempts": OUTPUT_ATTEMPTS}
+            async for event in instance.root.stream_async(prompt, **options):
                 if isinstance(event, dict):
                     if instance.node_logs is not None:
                         instance.node_logs.on_stream(event)
@@ -458,7 +475,11 @@ class StrandsCompiledExecutable:
                         result = event["result"]
                 yield event
             if result is None:
-                raise AgentRunError("Strands execution stream did not provide an AgentResult")
+                raise AgentRunError("Agent stream ended without a result")
+            if getattr(result, "stop_reason", None) == "limit_structured_output_attempts":
+                raise AgentRunError(
+                    f"Model failed structured output validation {OUTPUT_ATTEMPTS} times"
+                )
             interrupts = [
                 item.to_dict() if hasattr(item, "to_dict") else jsonable(item)
                 for item in (getattr(result, "interrupts", ()) or ())
@@ -1003,7 +1024,7 @@ class NativeStrandsCompiler:
             session_storage=session_storage,
             memory_database=memory_database,
             context_offloader_storages=offload_storages,
-            structured_output_model=_structured_output_model(definition),
+            structured_output_model=build_output_model(definition.structured_output),
         )
         self._agents[agent_id] = blueprint
         return blueprint
@@ -1213,9 +1234,7 @@ class NativeStrandsCompiler:
                 allowed.extend(resource.mcp_tool_names)
 
                 def hitl_factory(*, allowed=allowed, resource=resource, **_runtime: Any):
-                    from strands.vended_interventions.hitl import HumanInTheLoop
-
-                    return HumanInTheLoop(
+                    return ToolApproval(
                         allowed_tools=allowed or None,
                         enable_trust=resource.enable_trust,
                     )
@@ -1291,57 +1310,6 @@ class NativeStrandsCompiler:
 async def _materialize(factory: Callable[..., Any], **runtime: Any) -> Any:
     value = factory(**runtime)
     return await value if inspect.isawaitable(value) else value
-
-
-def _structured_output_model(agent: AgentDefinition) -> type[BaseModel] | None:
-    config = agent.structured_output
-    if not config.enabled:
-        return None
-    schema = config.json_schema
-    raw_properties = schema.get("properties")
-    properties = dict(raw_properties) if isinstance(raw_properties, dict) else {}
-    required = set(schema.get("required") or [])
-    fields: dict[str, Any] = {}
-    for name, definition in properties.items():
-        if not isinstance(definition, dict):
-            definition = {}
-        annotation = _schema_type(definition)
-        default = ... if name in required else None
-        if name not in required:
-            annotation = Union.__getitem__((annotation, type(None)))
-        fields[name] = (
-            annotation,
-            Field(default=default, description=definition.get("description")),
-        )
-    return create_model(
-        config.name,
-        __doc__=config.description,
-        **fields,
-    )
-
-
-def _schema_type(schema: dict[str, Any]) -> Any:
-    if isinstance(schema.get("enum"), list) and schema["enum"]:
-        return Literal.__getitem__(tuple(schema["enum"]))
-    kind = schema.get("type")
-    if kind == "string":
-        return str
-    if kind == "integer":
-        return int
-    if kind == "number":
-        return float
-    if kind == "boolean":
-        return bool
-    if kind == "array":
-        return list.__class_getitem__(_schema_type(schema.get("items") or {}))
-    if kind == "object":
-        return dict[str, Any]
-    variants = schema.get("anyOf") or schema.get("oneOf")
-    if isinstance(variants, list) and variants:
-        types = tuple(_schema_type(item) for item in variants if isinstance(item, dict))
-        if types:
-            return Union.__getitem__(types)
-    return Any
 
 
 def _require_capability(value: bool | None, kind: str) -> None:

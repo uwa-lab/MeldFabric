@@ -55,6 +55,11 @@ class SystemDatabaseTestRequest(BaseModel):
     target: Literal["system_db", "agent_db"]
 
 
+class OutputSchemaPreviewRequest(BaseModel):
+    kind: Literal["schema", "example", "python"]
+    source: str = Field(min_length=1, max_length=131072)
+
+
 class AgentDatabaseTestRequest(BaseModel):
     field: Literal["session_manager", "memory_manager"]
     agent_id: Identifier | None = None

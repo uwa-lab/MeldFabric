@@ -1,16 +1,30 @@
-"""Reconcile the loaded Strands session with the run admitted by the control database."""
+"""Built-in tool approval and session interrupt handling."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from strands import Agent
-from strands.hooks import BeforeMultiAgentInvocationEvent
+from strands.hooks import BeforeMultiAgentInvocationEvent, BeforeToolCallEvent
+from strands.interventions import InterventionAction, Proceed
 from strands.session import SnapshotSessionManager
 from strands.session.snapshot_session_manager import _multi_agent_latest_key
+from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.vended_interventions.hitl import HumanInTheLoop
 
 from meldfabric.errors import AgentRunError, InterruptStateError
 from meldfabric.storage import StoredAgentRun
+
+
+class ToolApproval(HumanInTheLoop):
+    """Exempt the output formatter without granting privileges to a tool by name."""
+
+    async def before_tool_call(
+        self, event: BeforeToolCallEvent, **kwargs: Any
+    ) -> InterventionAction:
+        if isinstance(event.selected_tool, StructuredOutputTool):
+            return Proceed()
+        return await super().before_tool_call(event, **kwargs)
 
 
 def _manager(root: Any) -> SnapshotSessionManager | None:
