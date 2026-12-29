@@ -40,7 +40,7 @@ from meldfabric import hook_callback, plugin_hook, plugin_tool, intervention_cal
 
 `id` 使用 `[A-Za-z][A-Za-z0-9_.-]{0,127}`，并在各能力类型之间保持唯一。自动 ID 依赖模块与限定名称，代码迁移可能改变它。
 
-非工具实现的名称使用相同字符规则；默认名称从函数或类名生成，并处理 CamelCase 和约定后缀。工具名称另按模型侧命名规则规范化，见 [Tool API](tool-api.md)。
+非工具实现的名称使用相同字符规则，默认名称从函数或类名生成，并处理 CamelCase 和约定后缀。普通工具和插件工具在注册时使用单独的[工具名校验规则](tool-api.md)。
 
 ## 成员装饰器
 
