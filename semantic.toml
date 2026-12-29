@@ -3,8 +3,9 @@ build_command = """
     set -e
     python -m pip install uv==0.11.21
     uv lock
-    uvx --from mdformat==1.0.0 --with mdformat-gfm mdformat CHANGELOG.md gitbook/changelog/README.md
-    git add uv.lock
+    uvx --from mdformat==1.0.0 --with mdformat-gfm mdformat CHANGELOG.md
+    cp CHANGELOG.md gitbook/changelog/README.md
+    git add uv.lock gitbook/changelog/README.md
 """
 commit_message = "chore(release): v{version}"
 commit_parser = "conventional"
@@ -30,7 +31,6 @@ mode = "update"
 insertion_flag = "<!-- version list -->"
 
 [semantic_release.changelog.environment]
-# Leave GitBook's {% updates %} directives intact.
 block_start_string = "[%"
 block_end_string = "%]"
 trim_blocks = true

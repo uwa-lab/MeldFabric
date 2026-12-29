@@ -1,7 +1,7 @@
-stable:
+- slug: stable
   label: 正式版
   color: green
 
-beta:
+- slug: beta
   label: Beta
   color: blue
