@@ -10,22 +10,19 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Annotated, Any, Literal, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
 
 from meldfabric.config.structured import validate_json_schema
-from meldfabric.errors import CodeRegistrationError, ToolRegistrationError, ToolResultError
-from meldfabric.registrations.catalog import (
-    RegistrationDefinition,
-    stable_registration_id,
-    validate_tool_name,
-)
+from meldfabric.errors import ToolRegistrationError, ToolResultError
 from meldfabric.registrations.catalog import (
     catalog as code_catalog,
 )
-
-F = TypeVar("F", bound=Callable[..., Any])
+from meldfabric.registrations.catalog import (
+    stable_registration_id,
+    validate_tool_name,
+)
 
 
 class ToolResult(BaseModel):
@@ -179,46 +176,6 @@ def build_tool_definition(
         return_adapter=return_adapter,
         function=function,
     )
-
-
-def tool(
-    function: F | None = None,
-    *,
-    id: str | None = None,
-    name: str | None = None,
-    description: str | None = None,
-) -> F | Callable[[F], F]:
-    """Register a function as a code-owned MeldFabric tool."""
-
-    def decorator(target: F) -> F:
-        definition = build_tool_definition(
-            target,
-            tool_id=id,
-            name=name,
-            description=description,
-        )
-        try:
-            code_catalog.register(
-                RegistrationDefinition(
-                    id=definition.id,
-                    kind="tool",
-                    name=definition.name,
-                    description=definition.description,
-                    python_path=definition.python_path,
-                    module=target.__module__,
-                    target=target,
-                    payload=definition,
-                )
-            )
-        except CodeRegistrationError as exc:
-            raise ToolRegistrationError(exc.message, details=exc.details) from exc
-
-        vars(target)["__meldfabric_agent_tool__"] = definition
-        return target
-
-    if function is not None:
-        return decorator(function)
-    return decorator
 
 
 def get_registered_tools() -> tuple[ToolDefinition, ...]:

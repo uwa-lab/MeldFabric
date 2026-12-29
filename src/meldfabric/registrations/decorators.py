@@ -7,7 +7,7 @@ import re
 import types
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
+from typing import Any, Literal, TypeVar, Union, get_args, get_origin, get_type_hints, overload
 
 from pydantic import BaseModel
 from strands.hooks import (
@@ -22,7 +22,7 @@ from strands.hooks import (
 )
 
 from meldfabric.config.structured import validate_json_schema
-from meldfabric.errors import CodeRegistrationError
+from meldfabric.errors import CodeRegistrationError, ToolRegistrationError
 from meldfabric.registrations.catalog import (
     MemberDefinition,
     RegistrationDefinition,
@@ -33,6 +33,8 @@ from meldfabric.registrations.catalog import (
 )
 from meldfabric.registrations.types import EmptyConfig
 
+_F = TypeVar("_F", bound=Callable[..., Any])
+_C = TypeVar("_C", bound=type[Any])
 DecoratorTarget = Callable[..., Any] | type[Any]
 _INTERVENTION_EVENTS = {
     BeforeInvocationEvent,
@@ -60,6 +62,11 @@ def _attach_metadata(target: DecoratorTarget, attribute: str, value: Any) -> Non
     """Attach registration metadata to either a function or a class declaration."""
 
     setattr(target, attribute, value)
+
+
+def _register(definition: RegistrationDefinition) -> None:
+    catalog.register(definition)
+    _attach_metadata(definition.target, "__meldfabric_registration__", definition)
 
 
 def _default_name(target: DecoratorTarget) -> str:
@@ -164,7 +171,9 @@ def _python_path(target: DecoratorTarget) -> str:
     return f"{target.__module__}:{target.__qualname__}"
 
 
-def _validate_registered_class(target: type[Any]) -> None:
+def _validate_registered_class(target: type[Any], kind: RegistrationKind) -> None:
+    if not inspect.isclass(target):
+        raise CodeRegistrationError(f"register.{kind} can only decorate a class")
     parameters = list(inspect.signature(target).parameters.values())
     if len(parameters) > 1 or any(
         parameter.kind in {parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD}
@@ -237,14 +246,18 @@ def _members(target: type[Any], allowed: set[str]) -> tuple[MemberDefinition, ..
     return tuple(result)
 
 
-def hook_callback(
-    function: Callable[..., Any] | None = None,
-    *,
-    priority: float = 0,
-):
+@overload
+def hook_callback(function: None = None, *, priority: float = 0) -> Callable[[_F], _F]: ...
+
+
+@overload
+def hook_callback(function: _F, *, priority: float = 0) -> _F: ...
+
+
+def hook_callback(function: _F | None = None, *, priority: float = 0) -> _F | Callable[[_F], _F]:
     """Mark one method inside ``@register.hook_group`` as a lifecycle callback."""
 
-    def decorate(target: Callable[..., Any]):
+    def decorate(target: _F) -> _F:
         _attach_metadata(
             target,
             "__meldfabric_callback__",
@@ -257,10 +270,18 @@ def hook_callback(
     return decorate(function) if function is not None else decorate
 
 
-def intervention_callback(function: Callable[..., Any] | None = None):
+@overload
+def intervention_callback(function: None = None) -> Callable[[_F], _F]: ...
+
+
+@overload
+def intervention_callback(function: _F) -> _F: ...
+
+
+def intervention_callback(function: _F | None = None) -> _F | Callable[[_F], _F]:
     """Mark one method inside an intervention group as a typed policy callback."""
 
-    def decorate(target: Callable[..., Any]):
+    def decorate(target: _F) -> _F:
         event_types = _event_types(target, method=True)
         if len(event_types) != 1:
             raise CodeRegistrationError(
@@ -280,14 +301,18 @@ def intervention_callback(function: Callable[..., Any] | None = None):
     return decorate(function) if function is not None else decorate
 
 
-def plugin_hook(
-    function: Callable[..., Any] | None = None,
-    *,
-    priority: float = 0,
-):
+@overload
+def plugin_hook(function: None = None, *, priority: float = 0) -> Callable[[_F], _F]: ...
+
+
+@overload
+def plugin_hook(function: _F, *, priority: float = 0) -> _F: ...
+
+
+def plugin_hook(function: _F | None = None, *, priority: float = 0) -> _F | Callable[[_F], _F]:
     """Mark one method inside a registered plugin as a lifecycle callback."""
 
-    def decorate(target: Callable[..., Any]):
+    def decorate(target: _F) -> _F:
         _attach_metadata(
             target,
             "__meldfabric_callback__",
@@ -298,16 +323,32 @@ def plugin_hook(
     return decorate(function) if function is not None else decorate
 
 
+@overload
 def plugin_tool(
-    function: Callable[..., Any] | None = None,
+    function: None = None,
     *,
     id: str | None = None,
     name: str | None = None,
     description: str | None = None,
-):
+) -> Callable[[_F], _F]: ...
+
+
+@overload
+def plugin_tool(
+    function: _F, *, id: str | None = None, name: str | None = None, description: str | None = None
+) -> _F: ...
+
+
+def plugin_tool(
+    function: _F | None = None,
+    *,
+    id: str | None = None,
+    name: str | None = None,
+    description: str | None = None,
+) -> _F | Callable[[_F], _F]:
     """Mark one method as a tool owned by and mounted with its plugin."""
 
-    def decorate(target: Callable[..., Any]):
+    def decorate(target: _F) -> _F:
         from meldfabric.tools.registry import build_tool_definition
 
         definition = build_tool_definition(
@@ -326,22 +367,94 @@ def plugin_tool(
 class RegistrationAPI:
     """Namespace that keeps MeldFabric registration names separate from Strands decorators."""
 
-    def tool(self, function=None, **kwargs):
-        from meldfabric.tools.registry import tool as register_tool
+    @overload
+    def tool(
+        self,
+        function: None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> Callable[[_F], _F]: ...
 
-        return register_tool(function, **kwargs)
+    @overload
+    def tool(
+        self,
+        function: _F,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> _F: ...
 
+    def tool(
+        self,
+        function: _F | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> _F | Callable[[_F], _F]:
+        """Register a tool. The model sees the exact name and description supplied here."""
+
+        def decorate(target: _F) -> _F:
+            from meldfabric.tools.registry import build_tool_definition
+
+            tool = build_tool_definition(target, tool_id=id, name=name, description=description)
+            definition = RegistrationDefinition(
+                id=tool.id,
+                kind="tool",
+                name=tool.name,
+                description=tool.description,
+                python_path=tool.python_path,
+                module=target.__module__,
+                target=target,
+                payload=tool,
+            )
+            try:
+                _register(definition)
+            except CodeRegistrationError as exc:
+                raise ToolRegistrationError(exc.message, details=exc.details) from exc
+            _attach_metadata(target, "__meldfabric_agent_tool__", tool)
+            return target
+
+        return decorate(function) if function is not None else decorate
+
+    @overload
     def hook(
         self,
-        function: Callable[..., Any] | None = None,
+        function: None = None,
         *,
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         config_model: type[BaseModel] | None = None,
         priority: float = 0,
-    ):
-        def decorate(target: Callable[..., Any]):
+    ) -> Callable[[_F], _F]: ...
+
+    @overload
+    def hook(
+        self,
+        function: _F,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+        priority: float = 0,
+    ) -> _F: ...
+
+    def hook(
+        self,
+        function: _F | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+        priority: float = 0,
+    ) -> _F | Callable[[_F], _F]:
+        def decorate(target: _F) -> _F:
             event_types = _event_types(target, method=False)
             resolved_name = validate_registration_name(name or _default_name(target))
             definition = RegistrationDefinition(
@@ -362,25 +475,44 @@ class RegistrationAPI:
                     ),
                 ),
             )
-            catalog.register(definition)
-            _attach_metadata(target, "__meldfabric_registration__", definition)
+            _register(definition)
             return target
 
         return decorate(function) if function is not None else decorate
 
+    @overload
     def hook_group(
         self,
-        cls: type[Any] | None = None,
+        cls: None = None,
         *,
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         config_model: type[BaseModel] | None = None,
-    ):
-        def decorate(target: type[Any]):
-            if not inspect.isclass(target):
-                raise CodeRegistrationError("register.hook_group can only decorate a class")
-            _validate_registered_class(target)
+    ) -> Callable[[_C], _C]: ...
+
+    @overload
+    def hook_group(
+        self,
+        cls: _C,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+    ) -> _C: ...
+
+    def hook_group(
+        self,
+        cls: _C | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+    ) -> _C | Callable[[_C], _C]:
+        def decorate(target: _C) -> _C:
+            _validate_registered_class(target, "hook_group")
             members = _members(target, {"hook_group"})
             if not members:
                 raise CodeRegistrationError(
@@ -398,23 +530,46 @@ class RegistrationAPI:
                 config_model=_validate_config_model(config_model),
                 members=members,
             )
-            catalog.register(definition)
-            _attach_metadata(target, "__meldfabric_registration__", definition)
+            _register(definition)
             return target
 
         return decorate(cls) if cls is not None else decorate
 
+    @overload
     def intervention(
         self,
-        function: Callable[..., Any] | None = None,
+        function: None = None,
         *,
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         config_model: type[BaseModel] | None = None,
         on_error: Literal["throw", "proceed", "deny"] = "throw",
-    ):
-        def decorate(target: Callable[..., Any]):
+    ) -> Callable[[_F], _F]: ...
+
+    @overload
+    def intervention(
+        self,
+        function: _F,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+        on_error: Literal["throw", "proceed", "deny"] = "throw",
+    ) -> _F: ...
+
+    def intervention(
+        self,
+        function: _F | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+        on_error: Literal["throw", "proceed", "deny"] = "throw",
+    ) -> _F | Callable[[_F], _F]:
+        def decorate(target: _F) -> _F:
             events = _event_types(target, method=False)
             if len(events) != 1:
                 raise CodeRegistrationError(
@@ -443,32 +598,53 @@ class RegistrationAPI:
                 ),
                 default_on_error=on_error,
             )
-            catalog.register(definition)
-            _attach_metadata(target, "__meldfabric_registration__", definition)
+            _register(definition)
             return target
 
         return decorate(function) if function is not None else decorate
 
+    @overload
     def intervention_group(
         self,
-        cls: type[Any] | None = None,
+        cls: None = None,
         *,
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         config_model: type[BaseModel] | None = None,
         on_error: Literal["throw", "proceed", "deny"] = "throw",
-    ):
-        def decorate(target: type[Any]):
-            if not inspect.isclass(target):
-                raise CodeRegistrationError("register.intervention_group can only decorate a class")
+    ) -> Callable[[_C], _C]: ...
+
+    @overload
+    def intervention_group(
+        self,
+        cls: _C,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+        on_error: Literal["throw", "proceed", "deny"] = "throw",
+    ) -> _C: ...
+
+    def intervention_group(
+        self,
+        cls: _C | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+        on_error: Literal["throw", "proceed", "deny"] = "throw",
+    ) -> _C | Callable[[_C], _C]:
+        def decorate(target: _C) -> _C:
+            _validate_registered_class(target, "intervention_group")
             members = _members(target, {"intervention_group"})
             if not members:
                 raise CodeRegistrationError(
                     f"intervention group {target.__qualname__} has no "
                     "@intervention_callback methods"
                 )
-            _validate_registered_class(target)
             events = [member.event_types[0] for member in members]
             if len(events) != len(set(events)):
                 raise CodeRegistrationError(
@@ -487,25 +663,44 @@ class RegistrationAPI:
                 members=members,
                 default_on_error=on_error,
             )
-            catalog.register(definition)
-            _attach_metadata(target, "__meldfabric_registration__", definition)
+            _register(definition)
             return target
 
         return decorate(cls) if cls is not None else decorate
 
+    @overload
     def plugin(
         self,
-        cls: type[Any] | None = None,
+        cls: None = None,
         *,
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         config_model: type[BaseModel] | None = None,
-    ):
-        def decorate(target: type[Any]):
-            if not inspect.isclass(target):
-                raise CodeRegistrationError("register.plugin can only decorate a class")
-            _validate_registered_class(target)
+    ) -> Callable[[_C], _C]: ...
+
+    @overload
+    def plugin(
+        self,
+        cls: _C,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+    ) -> _C: ...
+
+    def plugin(
+        self,
+        cls: _C | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+    ) -> _C | Callable[[_C], _C]:
+        def decorate(target: _C) -> _C:
+            _validate_registered_class(target, "plugin")
             members = _members(target, {"plugin", "tool"})
             tool_names = [member.payload.name for member in members if member.kind == "tool"]
             if len(tool_names) != len(set(tool_names)):
@@ -524,22 +719,43 @@ class RegistrationAPI:
                 config_model=_validate_config_model(config_model),
                 members=members,
             )
-            catalog.register(definition)
-            _attach_metadata(target, "__meldfabric_registration__", definition)
+            _register(definition)
             return target
 
         return decorate(cls) if cls is not None else decorate
 
+    @overload
     def graph_condition(
         self,
-        function: Callable[..., Any] | None = None,
+        function: None = None,
         *,
         id: str | None = None,
         name: str | None = None,
         description: str | None = None,
         config_model: type[BaseModel] | None = None,
-    ):
-        def decorate(target: Callable[..., Any]):
+    ) -> Callable[[_F], _F]: ...
+
+    @overload
+    def graph_condition(
+        self,
+        function: _F,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+    ) -> _F: ...
+
+    def graph_condition(
+        self,
+        function: _F | None = None,
+        *,
+        id: str | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        config_model: type[BaseModel] | None = None,
+    ) -> _F | Callable[[_F], _F]:
+        def decorate(target: _F) -> _F:
             if inspect.iscoroutinefunction(target):
                 raise CodeRegistrationError("graph conditions must be synchronous")
             parameters = list(inspect.signature(target).parameters.values())
@@ -573,8 +789,7 @@ class RegistrationAPI:
                 target=target,
                 config_model=_validate_config_model(config_model),
             )
-            catalog.register(definition)
-            _attach_metadata(target, "__meldfabric_registration__", definition)
+            _register(definition)
             return target
 
         return decorate(function) if function is not None else decorate

@@ -53,6 +53,7 @@ def test_register_namespace_owns_tool_registration() -> None:
         return value
 
     assert registered("ok") == "ok"
+    assert registered.__meldfabric_registration__.payload is registered.__meldfabric_agent_tool__
     import meldfabric
     import meldfabric.registrations as registrations
 
@@ -60,6 +61,15 @@ def test_register_namespace_owns_tool_registration() -> None:
     for public_name in ("plugin_hook", "plugin_tool", "register"):
         assert public_name in vars(meldfabric)
         assert public_name in vars(registrations)
+
+
+def test_tool_decorators_expose_their_keyword_options() -> None:
+    for decorator in (register.tool, plugin_tool):
+        parameters = inspect.signature(decorator).parameters
+        assert list(parameters) == ["function", "id", "name", "description"]
+        for key in ("id", "name", "description"):
+            assert parameters[key].kind is inspect.Parameter.KEYWORD_ONLY
+            assert parameters[key].default is None
 
 
 @pytest.mark.asyncio
