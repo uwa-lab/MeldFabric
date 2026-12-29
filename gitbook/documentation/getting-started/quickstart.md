@@ -55,9 +55,9 @@ python app.py
 {% step %}
 ### 连接模型
 
-进入 **资源 → 模型**，添加服务商，填写 Base URL 和服务商 Key。发现并注册一个模型，选择与上游一致的 Chat Completions 或 Responses 协议。
+进入 **资源 → 模型 → 模型提供商**，添加提供商，填写 Base URL 和 API Key。进入提供商详情，点击 **探测模型**，选择一个对话模型，按 **LLM** 类别注册。若无法获取列表，可手动添加模型。
 
-先使用模型测试验证推理。发现模型成功只说明 `/models` 可访问。
+按提供商要求选择 Chat Completions 或 Responses，完成一次[模型测试](../agents/models.md)。
 {% endstep %}
 
 {% step %}
@@ -73,7 +73,7 @@ python app.py
 {% step %}
 ### 发布并应用
 
-创建发布端点，执行目标选择 `assistant`，启用 REST 和 AG-UI。保存后点击 **应用配置**。
+创建发布端点，执行目标选择 `assistant`，启用 REST 和 AG-UI。保存后点击 **应用更新**。
 
 在 **端点调试** 新建会话，选择这个端点并发送消息。
 {% endstep %}

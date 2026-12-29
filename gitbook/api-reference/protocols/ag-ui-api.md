@@ -47,7 +47,9 @@ description: 完整输入模型、人工回答、取消路由和可处理分块�
 }
 ```
 
-恢复必须使用原端点、用户和会话，新 runId；resume 数组至少一项。跨重启/Worker 的恢复还需要会话快照及原扩展代码。
+恢复必须使用原端点、用户和会话，新 runId；resume 数组至少一项。跨重启或 Worker 恢复需要会话快照及原扩展代码。
+
+等待回答的会话收到普通消息会触发 `THREAD_AWAITING_RESUME`。若返回 `INTERRUPT_STATE_MISMATCH`，核对原会话是否仍保存相应中断，避免重复提交审批。HTTP 错误为 409；已建立的流检查 `RUN_ERROR.code`。
 
 ## 取消运行
 
@@ -55,12 +57,17 @@ description: 完整输入模型、人工回答、取消路由和可处理分块�
 | -------------- | ---------------------------------------------------- |
 | 方法             | `POST /api/runs/{run_id}/cancel`                     |
 | 路径 `run_id`    | string，待取消运行 ID                                      |
-| 查询 `thread_id` | string，可省略；建议提供原会话以明确作用域                             |
+| 查询 `thread_id` | string，可选。填原请求的 `threadId`，跨会话复用运行 ID 时请提供           |
 | Header         | 原端点 Agent API Key、相同用户身份                             |
 | 请求体            | 不需要                                                  |
 | 成功结果           | `{"run_id":"...","status":"cancellation_requested"}` |
 
-结果表示已提交取消请求，流结束可收到 `outcome.type="cancelled"`。已发生的外部写操作不会回滚。
+`cancellation_requested` 仅表示已受理。AG-UI 流通过 `RUN_FINISHED` 的 `outcome.type="cancelled"` 确认取消。已完成的外部写操作不会回滚。
+
+| HTTP 状态与错误码           | 处理                                  |
+| --------------------- | ----------------------------------- |
+| 404 · `RUN_NOT_FOUND` | 没有匹配的活动运行。检查端点、用户、会话与运行 ID，确认运行尚未结束 |
+| 409 · `RUN_CONFLICT`  | 匹配到多个活动运行，未执行取消。补充原 `thread_id` 后重试 |
 
 ## HTTP 错误与流内错误
 

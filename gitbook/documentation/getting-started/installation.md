@@ -37,12 +37,16 @@ my_project/
     ├── agent.db                  # 默认 Agent 数据库，按持久化使用情况创建
     ├── keys/
     │   └── <workspace_id>.key     # 工作空间加密密钥
-    └── skills/                   # 项目自行准备的 Skill 目录
+    ├── log/
+    │   └── meldfabric.log        # 服务日志
+    └── skills/                   # 可选，本地导入 Skill 的源目录
         └── report_writer/
             └── SKILL.md
 ```
 
 首次启动会初始化工作空间与默认存储引用；启用存储或使用加密凭据时，会按需创建相应文件。真实模型、业务 Agent、端点和 Skill 内容由项目配置。
+
+已准备好的 Markdown 或 ZIP 也可直接在**管理后台**[上传导入](../agents/skills.md)。密钥文件用途见[管理密钥](../deployment/credentials.md)。
 
 默认双数据库及自定义连接的选择见[存储数据库指南](../agents/database-storage.md)。
 

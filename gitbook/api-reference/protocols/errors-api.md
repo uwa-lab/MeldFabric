@@ -36,51 +36,53 @@ description: 统一 HTTP 错误结构、完整内置错误码、AG-UI 与 A2A �
 
 ## 全部内置领域错误码
 
-下表覆盖当前源码定义的 41 个 AgentKitError 类错误码。HTTP 列是统一异常处理器的实际映射；未单独配置的 code 使用 422，不按 Python 继承关系推导状态。
+下表列出内置错误码及对应的 HTTP 状态。对于已建立的 AG-UI 流，按事件类型和错误码处理。
 
-| code                               | HTTP | 含义                 |
-| ---------------------------------- | ---- | ------------------ |
-| `AGENT_KIT_ERROR`                  | 422  | 库异常基类              |
-| `CONFIG_VALIDATION_FAILED`         | 422  | 配置内容无效             |
-| `CONFIG_GENERATION_CONFLICT`       | 409  | 配置代数发生冲突           |
-| `CODE_CATALOG_CONFLICT`            | 409  | 代码能力目录摘要不一致        |
-| `STARTUP_SETTINGS_CONFLICT`        | 409  | 启动设置版本冲突           |
-| `STARTUP_FIELDS_LOCKED`            | 409  | 尝试修改代码锁定的启动字段      |
-| `SYSTEM_DATABASE_ERROR`            | 422  | 系统数据库操作失败          |
-| `SYSTEM_DATABASE_UNAVAILABLE`      | 503  | 系统数据库不可用           |
-| `SYSTEM_DATABASE_CORRUPT`          | 422  | 系统数据库内容损坏或配置格式不受支持 |
-| `RESOURCE_NOT_FOUND`               | 422  | 引用的资源不存在           |
-| `RESOURCE_CAPABILITY_MISMATCH`     | 422  | 资源不具备所需能力          |
-| `TOOL_REGISTRATION_FAILED`         | 422  | 工具声明或注册失败          |
-| `CODE_REGISTRATION_FAILED`         | 422  | 代码扩展声明或注册失败        |
-| `TOOL_RESULT_INVALID`              | 422  | 工具返回值校验或序列化失败      |
-| `OPTIONAL_DEPENDENCY_MISSING`      | 422  | 缺少所需依赖             |
-| `AGENT_NOT_FOUND`                  | 404  | 执行目标不存在            |
-| `AGENT_DISABLED`                   | 403  | 执行目标被禁用            |
-| `AGENT_NOT_READY`                  | 503  | 执行目标尚未就绪           |
-| `SERVICE_SUSPENDED`                | 503  | 运行服务已暂停            |
-| `CONFIG_REVISION_UNAVAILABLE`      | 422  | 所需运行配置版本不可用        |
-| `MODEL_NOT_CONFIGURED`             | 422  | 尚未配置模型             |
-| `MODEL_CREDENTIAL_MISSING`         | 422  | 模型凭据缺失             |
-| `MODEL_SERVICE_ERROR`              | 502  | 模型连接或服务请求失败        |
-| `MODEL_INPUT_UNSUPPORTED`          | 422  | 输入结构或媒体类型不受支持      |
-| `MODEL_TIMEOUT`                    | 504  | 模型请求超时             |
-| `AGENT_RUN_FAILED`                 | 422  | 未进一步分类的执行错误        |
-| `PROMPT_RENDER_FAILED`             | 422  | Prompt 渲染失败        |
-| `IDENTITY_RESOLUTION_FAILED`       | 422  | 用户身份解析失败           |
-| `REMOTE_AGENT_ERROR`               | 422  | 远程 Agent 通用错误      |
-| `REMOTE_AGENT_UNREACHABLE`         | 422  | 无法连接远程 Agent       |
-| `REMOTE_INTERACTION_NOT_SUPPORTED` | 422  | 远程调用策略不支持此次交互      |
-| `REMOTE_TASK_FAILED`               | 422  | 远程任务失败             |
-| `RUN_CONFLICT`                     | 409  | 运行状态冲突             |
-| `THREAD_BUSY`                      | 409  | 同一会话正在执行           |
-| `RUN_ALREADY_ACTIVE`               | 409  | 运行已经处于活动状态         |
-| `RUN_ID_ALREADY_USED`              | 409  | 运行 ID 已被使用         |
-| `THREAD_AWAITING_RESUME`           | 422  | 会话正在等待中断回答         |
-| `RUN_LEASE_LOST`                   | 422  | 失去运行协调租约           |
-| `RUN_NOT_FOUND`                    | 404  | 运行不存在              |
-| `INTERRUPT_RESUME_INVALID`         | 422  | 中断恢复参数或状态无效        |
-| `RUN_CANCELLED`                    | 422  | 运行被取消              |
+| code                               | HTTP | 含义                      |
+| ---------------------------------- | ---- | ----------------------- |
+| `AGENT_KIT_ERROR`                  | 422  | 库异常基类                   |
+| `CONFIG_VALIDATION_FAILED`         | 422  | 配置内容无效                  |
+| `CONFIG_GENERATION_CONFLICT`       | 409  | 配置代数发生冲突                |
+| `CODE_CATALOG_CONFLICT`            | 409  | 代码能力目录摘要不一致             |
+| `STARTUP_SETTINGS_CONFLICT`        | 409  | 启动设置版本冲突                |
+| `STARTUP_FIELDS_LOCKED`            | 409  | 尝试修改代码锁定的启动字段           |
+| `SYSTEM_DATABASE_ERROR`            | 422  | 系统数据库操作失败               |
+| `SYSTEM_DATABASE_UNAVAILABLE`      | 503  | 系统数据库不可用                |
+| `AGENT_STORAGE_UNAVAILABLE`        | 503  | Agent 存储不可用，检查默认库或自定义连接 |
+| `SYSTEM_DATABASE_CORRUPT`          | 422  | 系统数据库内容损坏或配置格式不受支持      |
+| `RESOURCE_NOT_FOUND`               | 422  | 引用的资源不存在                |
+| `RESOURCE_CAPABILITY_MISMATCH`     | 422  | 资源不具备所需能力               |
+| `TOOL_REGISTRATION_FAILED`         | 422  | 工具声明或注册失败               |
+| `CODE_REGISTRATION_FAILED`         | 422  | 代码扩展声明或注册失败             |
+| `TOOL_RESULT_INVALID`              | 422  | 工具返回值校验或序列化失败           |
+| `OPTIONAL_DEPENDENCY_MISSING`      | 422  | 缺少所需依赖                  |
+| `AGENT_NOT_FOUND`                  | 404  | 执行目标不存在                 |
+| `AGENT_DISABLED`                   | 403  | 执行目标被禁用                 |
+| `AGENT_NOT_READY`                  | 503  | 执行目标尚未就绪                |
+| `SERVICE_SUSPENDED`                | 503  | 运行服务已暂停                 |
+| `CONFIG_REVISION_UNAVAILABLE`      | 422  | 所需运行配置版本不可用             |
+| `MODEL_NOT_CONFIGURED`             | 422  | 尚未配置模型                  |
+| `MODEL_CREDENTIAL_MISSING`         | 422  | 模型凭据缺失                  |
+| `MODEL_SERVICE_ERROR`              | 502  | 模型连接或服务请求失败             |
+| `MODEL_INPUT_UNSUPPORTED`          | 422  | 输入结构或媒体类型不受支持           |
+| `MODEL_TIMEOUT`                    | 504  | 模型请求超时                  |
+| `AGENT_RUN_FAILED`                 | 422  | 未进一步分类的执行错误             |
+| `PROMPT_RENDER_FAILED`             | 422  | Prompt 渲染失败             |
+| `IDENTITY_RESOLUTION_FAILED`       | 422  | 用户身份解析失败                |
+| `REMOTE_AGENT_ERROR`               | 422  | 远程 Agent 通用错误           |
+| `REMOTE_AGENT_UNREACHABLE`         | 422  | 无法连接远程 Agent            |
+| `REMOTE_INTERACTION_NOT_SUPPORTED` | 422  | 远程调用策略不支持此次交互           |
+| `REMOTE_TASK_FAILED`               | 422  | 远程任务失败                  |
+| `RUN_CONFLICT`                     | 409  | 运行状态冲突                  |
+| `THREAD_BUSY`                      | 409  | 同一会话正在执行                |
+| `RUN_ALREADY_ACTIVE`               | 409  | 运行已经处于活动状态              |
+| `RUN_ID_ALREADY_USED`              | 409  | 运行 ID 已被使用              |
+| `THREAD_AWAITING_RESUME`           | 409  | 会话正在等待中断回答，使用原中断 ID 恢复  |
+| `INTERRUPT_STATE_MISMATCH`         | 409  | 保存的会话状态与待恢复的中断不一致       |
+| `RUN_LEASE_LOST`                   | 422  | 失去运行协调租约                |
+| `RUN_NOT_FOUND`                    | 404  | 运行不存在                   |
+| `INTERRUPT_RESUME_INVALID`         | 422  | 中断恢复参数或状态无效             |
+| `RUN_CANCELLED`                    | 422  | 运行被取消                   |
 
 `RUN_CANCELLED` 在 AG-UI 中被专门转换为 `RUN_FINISHED` 的 cancelled 结果，不是 RUN\_ERROR。A2A 也有自己的任务取消和错误转换。自定义扩展可以抛出带自定义 code 的库异常，因此客户端仍应保留未知错误码分支。
 

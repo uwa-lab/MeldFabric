@@ -15,14 +15,29 @@ from meldfabric import register
 | 参数            | 类型 / 默认              | 含义                      |
 | ------------- | -------------------- | ----------------------- |
 | `id`          | `str \| None = None` | 稳定 ID；不填自动生成            |
-| `name`        | `str \| None = None` | 模型调用的工具名，未指定时使用函数名 |
+| `name`        | `str \| None = None` | 模型调用的工具名，省略时使用函数名       |
 | `description` | `str \| None = None` | 非空显式值 → docstring → 工具名 |
 
-`@register.tool` 和 `@plugin_tool` 在导入模块时校验工具名。名称必须完整匹配 `[a-zA-Z0-9_-]{1,64}`，只允许 1 到 64 个英文字母、数字、下划线或连字符。省略 `name` 或传入 `None` 时，函数名或方法名也要满足该规则。
+## 工具名校验
 
-空字符串、带空格的名称和中文工具名都会触发 `ToolRegistrationError`。注册时不会修剪空格、替换字符或截断名称。中文函数名可以通过 `@register.tool(name="search_orders")` 指定合法的工具名，描述可以使用中文。
+`@register.tool` 和 `@plugin_tool` 在模块导入时校验名称，必须完整匹配 `[A-Za-z0-9_-]{1,64}`。省略 `name` 或传入 `None` 时，使用函数名或方法名。
 
-不接受 `config_model`、`priority` 或 `on_error`。**管理后台**可改工具描述、参数描述和启用状态。修改代码中的工具名时，保持注册 ID 不变即可沿用原有挂载。
+| 写法                                                                   | 结果                                  |
+| -------------------------------------------------------------------- | ----------------------------------- |
+| `name="search_orders"`、`name="order-v2"`                             | 通过校验                                |
+| `name=""`、`name="订单查询"`、`name="order.lookup"`、`name="search orders"` | 抛出 `ToolRegistrationError`          |
+| 名称超过 64 个字符或带前后空格                                                    | 抛出 `ToolRegistrationError`，不自动截断或替换 |
+
+```python
+@register.tool(id="orders.lookup", name="search_orders")
+def 查询订单(order_id: str) -> str:
+    """按订单编号查询订单状态。"""
+    return f"{order_id} 已发货"
+```
+
+中文可用于函数名和描述。重命名工具时保留原注册 ID 可沿用已有挂载。**管理后台**可调整工具描述、参数描述和启用状态。
+
+`@register.tool` 不接受 `config_model`、`priority` 或 `on_error`。
 
 ## 函数签名
 

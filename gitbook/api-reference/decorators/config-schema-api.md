@@ -72,7 +72,7 @@ class ReviewConfig(BaseModel):
 | `graph_nodes`                                               | 当前图中的节点，供 Graph 条件参数使用         |
 | `agents` / `orchestrations` / `endpoints`                   | Agent / 编排 / 端点                |
 | `model_providers` / `models` / `databases`                  | 服务商 / 模型 / 数据库                 |
-| `tools` / `mcp_servers` / `skill_sources` / `remote_agents` | 工具 / MCP / Skill 目录 / 远程 Agent |
+| `tools` / `mcp_servers` / `skill_sources` / `remote_agents` | 工具 / MCP / Skill 来源 / 远程 Agent |
 | `plugins` / `hooks` / `interventions`                       | 扩展实例                           |
 
 来源必须由当前页面提供；不能写任意字符串就自动查询资源。选项值是资源 ID，不自动挂载资源。

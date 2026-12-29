@@ -46,7 +46,7 @@ def echo(text: str) -> str:
 meldfabric serve --load capabilities
 ```
 
-`--load` 接受 Python 模块名，导入时执行模块中的注册声明。服务会输出已加载模块及各类能力数量；在**管理后台**为 Agent 挂载工具并应用配置后，Agent 才能使用它。
+`--load` 接受 Python 模块名，导入时执行模块中的注册声明。在**管理后台**为 Agent 挂载工具并应用配置后，Agent 才能使用它。
 
 | 项目结构或需求                 | 写法                                                     |
 | ----------------------- | ------------------------------------------------------ |
@@ -75,6 +75,9 @@ meldfabric serve --load capabilities
 | `--system-db URL`                        | 数据库 URL | 使用 `state_dir` 下的 `system.db`（SQLite）                                     |
 | `--agent-db URL`                         | 数据库 URL | SQLite 使用 `state_dir` 下的 `agent.db`；MySQL/PostgreSQL 沿用系统库服务，库名加 `_agent` |
 | `--state-dir PATH`                       | 目录路径    | `.meldfabric`；保存默认 SQLite 数据库及工作空间文件                                      |
+| `--debug`、`--no-debug`                   | 开关，无需传值 | 默认开启详细控制台日志。关闭后文件保留 INFO 及以上日志                                            |
+| `--encryption-key VALUE`                 | 字符串     | 直接指定工作空间加密密钥，优先于环境变量。避免在命令历史中保留明文                                         |
+| `--encryption-key-env NAME`              | 环境变量名   | 默认 `MELDFABRIC_MASTER_KEY`，未提供密钥时使用工作空间密钥文件                               |
 | `--database-options JSON`                | JSON 对象 | 沿用默认连接选项；例如 `'{"pool_size": 5}'`，外层单引号用于 shell，数组和 `null` 不合法             |
 | `--capability-registry MODULE:ATTRIBUTE` | 可导入对象路径 | 使用默认能力注册表；别名 `--capability-registry-path`                                 |
 | `--identity-resolver MODULE:ATTRIBUTE`   | 可导入对象路径 | 使用默认身份解析器；别名 `--identity-resolver-path`                                   |
@@ -98,13 +101,13 @@ meldfabric serve --load capabilities
 
 ## 配置优先级与路径
 
-| 设置                     | 生效规则                                                 |
-| ---------------------- | ---------------------------------------------------- |
-| 监听地址、端口、Worker 数量、管理路径 | 本次 CLI 显式参数 > 系统数据库已保存值 > 首次默认值                      |
-| 显式传入上述四项               | 本次运行中字段被锁定，不能在**管理后台**修改；不会覆盖数据库保存值                  |
-| 省略上述四项                 | 使用已保存值；在**管理后台**修改后，需重启服务生效                          |
-| 管理能力开关                 | 每次启动默认启用，不保存到数据库；使用关闭选项控制本次启动                        |
-| 管理员 Key                | 已有凭据优先；需要初始化时依次使用 `--admin-key`、指定环境变量、随机生成值（日志打印一次） |
+| 设置                     | 生效规则                                                       |
+| ---------------------- | ---------------------------------------------------------- |
+| 监听地址、端口、Worker 数量、管理路径 | 本次 CLI 显式参数 > 系统数据库已保存值 > 首次默认值                            |
+| 显式传入上述四项               | 本次运行中字段被锁定，不能在**管理后台**修改；不会覆盖数据库保存值                        |
+| 省略上述四项                 | 使用已保存值；在**管理后台**修改后，需重启服务生效                                |
+| 管理能力开关                 | 每次启动默认启用，不保存到数据库；使用关闭选项控制本次启动                              |
+| 管理员 Key                | 已有凭据优先；需要初始化时依次使用 `--admin-key`、指定环境变量、随机生成值（启动时向标准错误输出一次） |
 
 {% hint style="info" %}
 已有管理员凭据时，`--admin-key` 或环境变量都不会重置 Key。需要更换时，在**管理后台**的系统设置中修改。管理员 Key 用于管理页面和管理 API，Agent 调用使用独立的 Agent API Key。
@@ -169,7 +172,17 @@ meldfabric serve \
 
 ## 常用部署命令
 
-**外部数据库与连接选项**
+### 使用环境密钥并关闭详细控制台日志
+
+部署环境已将工作空间密钥注入 `APP_MASTER_KEY` 时，执行以下命令。
+
+```bash
+meldfabric serve --encryption-key-env APP_MASTER_KEY --no-debug
+```
+
+管理员登录仍使用独立的管理员 Key。文件日志默认位于 `.meldfabric/log/meldfabric.log`。
+
+### 外部数据库与连接选项
 
 ```bash
 meldfabric serve \
@@ -182,14 +195,14 @@ meldfabric serve \
   --workers 4
 ```
 
-**从指定环境变量初始化管理员 Key**
+### 从指定环境变量初始化管理员 Key
 
 ```bash
 export PROJECT_ADMIN_KEY='replace-with-a-long-admin-key'
 meldfabric serve --admin-key-env PROJECT_ADMIN_KEY
 ```
 
-**仅提供已发布的业务接口**
+### 仅提供已发布的业务接口
 
 ```bash
 meldfabric serve --load capabilities --no-management
@@ -208,6 +221,14 @@ meldfabric serve --load capabilities --no-management
 排查导入失败时，先检查模块名与 `--app-dir`；排查启动参数时，使用 `meldfabric serve --help`。导入错误和 JSON 解析错误发生在创建工作空间之前；HTTP 设置校验发生在初始化之后，可能已生成工作空间文件。
 
 ## 相关指南
+
+{% content-ref url="credentials.md" %}
+[credentials.md](credentials.md)
+{% endcontent-ref %}
+
+{% content-ref url="../operations/logs.md" %}
+[logs.md](../operations/logs.md)
+{% endcontent-ref %}
 
 {% content-ref url="startup.md" %}
 [startup.md](startup.md)

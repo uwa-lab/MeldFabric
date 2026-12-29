@@ -75,7 +75,7 @@ sequenceDiagram
 
 ## 取消运行
 
-使用原端点 Key 和用户身份提交取消请求：
+保存请求中的 `runId` 和 `threadId`。取消正在执行的 `run-001` 时，用原端点 Key 和用户身份，将会话 ID 放在查询参数 `thread_id` 中。
 
 ```bash
 curl -sS -X POST \
@@ -84,8 +84,14 @@ curl -sS -X POST \
   -H 'X-User-ID: user-001'
 ```
 
+```json
+{"run_id":"run-001","status":"cancellation_requested"}
+```
+
+多个会话复用同一运行 ID 时，省略 `thread_id` 可能收到 `409 RUN_CONFLICT`。服务不会任选一个运行取消。在共享工作空间的多 Worker 部署中，可将取消请求发送到其他 Worker。
+
 {% hint style="warning" %}
-取消响应表示请求已受理，最终状态由执行结果确认。已经发生的外部业务写入不会自动回滚。
+收到 `cancellation_requested` 后继续读取原始流。`RUN_FINISHED` 中的 `outcome.type="cancelled"` 表示已取消。已经发生的外部业务写入不会自动回滚。
 {% endhint %}
 
 ## API 参考

@@ -58,7 +58,7 @@ Tool 和 Graph 条件的配置方式见[扩展概述](./)。
 Graph 条件失效时，对应边恢复为无条件；Intervention 失效时，该干预不再参与执行。部署前应检查预警并验证相关路径。
 {% endhint %}
 
-配置快照不包含 Python 源码。多 Worker 或多实例必须加载一致的业务能力，见[部署要求](../deployment/scaling.md)。
+配置备份不包含 Python 源码。多 Worker 或多实例必须加载一致的业务能力，见[部署要求](../deployment/scaling.md)。
 
 ## API 参考
 

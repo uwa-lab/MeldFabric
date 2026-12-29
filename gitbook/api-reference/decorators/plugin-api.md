@@ -57,7 +57,7 @@ plugin_hook(function=None, *, priority=0)
 | `init_agent(self, agent)`                    | 均支持   | 初始化 Agent，agent 为受限 PluginAgent 视图 |
 | `close(self)`                                | 均支持   | 执行对象释放时清理自建资源                      |
 
-生命周期方法均可省略。名称和参数名称按表中约定；构造函数不能增加其他业务参数。成员工具与 Hook 方法可以自定义命名。
+生命周期方法均可省略。名称和参数名称按表中约定；构造函数不能增加其他业务参数。成员工具与 Hook 方法可以自定义命名。`@plugin_tool` 的 `name` 省略时使用方法名，须符合[工具名校验规则](tool-api.md)。
 
 `PluginAgent` 的可用属性和状态方法见[上下文与 Agent 视图](../contexts.md)。工具与 Hook 应通过成员装饰器声明。
 

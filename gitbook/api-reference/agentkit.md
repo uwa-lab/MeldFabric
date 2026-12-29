@@ -8,7 +8,8 @@ description: 工作空间初始化、内置 HTTP 启动与 FastAPI 集成。
 
 ```
 AgentKit(system_db=None, *, agent_db=None, state_dir=".meldfabric",
-         database_options=None, capability_registry=None,
+         encryption_key=None, encryption_key_env="MELDFABRIC_MASTER_KEY",
+         debug=True, database_options=None, capability_registry=None,
          capability_registry_path=None,
          identity_resolver=None, identity_resolver_path=None)
 ```
@@ -24,16 +25,19 @@ kit = AgentKit(
 )
 ```
 
-| 参数                         | 默认值           | 使用说明                                                  |
-| -------------------------- | ------------- | ----------------------------------------------------- |
-| `system_db`                | `None`        | 系统数据库 URL；不传则使用 `state_dir` 下的 `system.db`            |
-| `agent_db`                 | `None`        | Agent 数据库 URL；省略时按下文规则推导                              |
-| `state_dir`                | `.meldfabric` | 工作目录，保存默认 SQLite 数据库，并作为相对路径的基准                       |
-| `database_options`         | `None`        | 系统数据库连接选项，例如连接池参数；通常无需设置                              |
-| `identity_resolver`        | `None`        | 自定义调用者身份解析器对象，见身份章节                                   |
-| `identity_resolver_path`   | `None`        | `module:attribute` 形式的身份解析器入口，适用于多 Worker             |
-| `capability_registry`      | `None`        | 自定义能力注册表，面向适配器开发；普通项目无需传入                             |
-| `capability_registry_path` | `None`        | `module:attribute` 形式的能力注册表入口，支持实例、无参类或工厂，适用于多 Worker |
+| 参数                         | 默认值                     | 使用说明                                                  |
+| -------------------------- | ----------------------- | ----------------------------------------------------- |
+| `system_db`                | `None`                  | 系统数据库 URL；不传则使用 `state_dir` 下的 `system.db`            |
+| `agent_db`                 | `None`                  | Agent 数据库 URL；省略时按下文规则推导                              |
+| `state_dir`                | `.meldfabric`           | 工作目录，保存默认 SQLite 数据库，并作为相对路径的基准                       |
+| `encryption_key`           | `None`                  | 工作空间加密密钥，显式字符串优先于环境变量和文件                              |
+| `encryption_key_env`       | `MELDFABRIC_MASTER_KEY` | 读取密钥的环境变量名，未提供密钥时使用工作空间密钥文件                           |
+| `debug`                    | `True`                  | bool，控制详细控制台日志。设为 `False` 后仍记录 INFO 及以上文件日志           |
+| `database_options`         | `None`                  | 系统数据库连接选项，例如连接池参数；通常无需设置                              |
+| `identity_resolver`        | `None`                  | 自定义调用者身份解析器对象，见身份章节                                   |
+| `identity_resolver_path`   | `None`                  | `module:attribute` 形式的身份解析器入口，适用于多 Worker             |
+| `capability_registry`      | `None`                  | 自定义能力注册表，面向适配器开发；普通项目无需传入                             |
+| `capability_registry_path` | `None`                  | `module:attribute` 形式的能力注册表入口，支持实例、无参类或工厂，适用于多 Worker |
 
 `agent_db: str | None = None` 指定 Agent 执行数据所用的数据库 URL。省略时按 system\_db 推导：
 
@@ -66,6 +70,48 @@ postgresql://user:password@127.0.0.1:5432/meldfabric
 相对 SQLite 系统库路径相对于 `state_dir`，不是脚本所在目录。系统库必须是持久化数据库，不支持内存 SQLite。MySQL、PostgreSQL 的数据库和账号需事先准备，并允许服务创建和升级自己的表。URL 中账号或密码含 `@`、`/`、`#` 等保留字符时，需要正确进行 URL 编码，不能用替换空格的方式处理连接凭据。
 
 实例化不是启动 HTTP 服务；真正启动使用 `run()`，或先创建 ASGI 应用交给自己的服务器运行。
+
+## aembed()
+
+```python
+async def aembed(self, model_ref: str, texts: str | list[str]) -> list[list[float]]: ...
+```
+
+| 参数          | 约束                       |
+| ----------- | ------------------------ |
+| `model_ref` | 已启用的 `embedding` 模型资源 ID |
+| `texts`     | 一个非空字符串，或由非空字符串组成的非空列表   |
+
+返回向量列表，与输入顺序一致。单条输入仍返回二维列表。
+
+```python
+vectors = await kit.aembed("model_embedding", ["退货流程", "运费说明"])
+first = vectors[0]
+```
+
+## arerank()
+
+```python
+async def arerank(
+    self, model_ref: str, query: str, documents: list[str],
+    *, top_n: int | None = None
+) -> list[dict[str, Any]]: ...
+```
+
+| 参数          | 约束                     |
+| ----------- | ---------------------- |
+| `model_ref` | 已启用的 `rerank` 模型资源 ID  |
+| `query`     | 非空查询字符串                |
+| `documents` | 非空候选列表，每项为非空字符串        |
+| `top_n`     | 仅限关键字，正整数。省略时由上游决定返回数量 |
+
+示例返回值中 `index` 是从 0 开始的原文下标，`relevance_score` 是相关度。上游提供的其他字段也会保留。
+
+```json
+[{"index": 1, "relevance_score": 0.9}]
+```
+
+两种调用都从运行配置读取模型。模型或提供商未启用时抛出 `ModelNotConfiguredError`；类别错误、仅含空白的输入或无效的 `top_n` 会触发 `ModelInputUnsupportedError`。完整示例见[连接与使用模型](../documentation/agents/models.md)。
 
 ## run()
 

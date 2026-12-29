@@ -4,7 +4,7 @@ description: 部署数据库状态、连接测试、Agent 存储覆盖和加密�
 
 # 系统与 Agent 数据库 API
 
-所有接口使用管理员 Key，例如 Authorization: Bearer 。默认路径前缀为 /admin，自定义管理路径时替换前缀。部署连接的构造参数见[AgentKit](../agentkit.md)。
+所有接口使用管理员 Key，例如 `Authorization: Bearer <admin-key>`。默认路径前缀为 /admin，自定义管理路径时替换前缀。部署连接的构造参数见[AgentKit](../agentkit.md)。
 
 ## GET /admin/system/database
 
@@ -18,23 +18,24 @@ description: 部署数据库状态、连接测试、Agent 存储覆盖和加密�
 }
 ```
 
-| 字段                 | 类型与存在条件                   | 含义                    |
-| ------------------ | ------------------------- | --------------------- |
-| service            | object 或 null，始终存在        | 两库地址相同时为公共服务；否则为 null |
-| service.engine     | sqlite、mysql 或 postgresql | 公共服务的数据库类型            |
-| service.address    | string                    | 公共服务地址，SQLite 为状态目录   |
-| system\_db.name    | string                    | 系统库名或文件名，始终存在         |
-| agent\_db.name     | string                    | Agent 库名或文件名，始终存在     |
-| system\_db.address | string，仅 service=null 时提供 | 系统库服务地址               |
-| agent\_db.address  | string，仅 service=null 时提供 | Agent 库服务地址           |
+| 字段                                   | 类型与存在条件                     | 含义                    |
+| ------------------------------------ | --------------------------- | --------------------- |
+| service                              | object 或 null，始终存在          | 两库地址相同时为公共服务；否则为 null |
+| service.engine                       | sqlite、mysql 或 postgresql   | 公共服务的数据库类型            |
+| service.address                      | string                      | 公共服务地址，SQLite 为状态目录   |
+| system\_db.name                      | string                      | 系统库名或文件名，始终存在         |
+| agent\_db.name                       | string                      | Agent 库名或文件名，始终存在     |
+| `system_db.engine`、`agent_db.engine` | string，仅 `service=null` 时提供 | 各自的数据库类型              |
+| system\_db.address                   | string，仅 service=null 时提供   | 系统库服务地址               |
+| agent\_db.address                    | string，仅 service=null 时提供   | Agent 库服务地址           |
 
 独立服务示例：
 
 ```json
 {
   "service": null,
-  "system_db": {"name": "system", "address": "postgresql://system-db:5432"},
-  "agent_db": {"name": "agent", "address": "mysql://agent-db:3306"}
+  "system_db": {"name": "system", "engine": "postgresql", "address": "postgresql://system-db:5432"},
+  "agent_db": {"name": "agent", "engine": "mysql", "address": "mysql://agent-db:3306"}
 }
 ```
 
@@ -177,7 +178,7 @@ SQLite、MySQL、PostgreSQL 使用以下封闭键集；custom 接受由适配器
 | `echo`              | boolean 或 "debug" | false       | 输出 SQL 日志              |
 | `echo_pool`         | boolean 或 "debug" | false       | 输出连接池日志                |
 
-connect\_args 和 execution\_options 均为开放 JSON 对象，具体子键由驱动或 SQLAlchemy 解释。已保存的 URL 连同凭据版本关联到配置代数；恢复快照可恢复旧绑定，默认部署连接不随快照回滚。
+connect\_args 和 execution\_options 均为开放 JSON 对象，具体子键由驱动或 SQLAlchemy 解释。已保存的 URL 连同凭据版本关联到配置代数；恢复配置备份可恢复旧绑定，默认部署连接仍由启动参数指定。
 
 ## 应用失败与重试
 

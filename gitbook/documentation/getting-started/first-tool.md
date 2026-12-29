@@ -1,10 +1,10 @@
 ---
-description: 从一个带类型注解的 Python 函数走到实际工具调用
+description: 注册订单查询工具，用一条示例订单验证参数和返回值。
 ---
 
 # 注册第一个业务工具
 
-本示例将为 agent 系统注册一个订单查询工具。在**管理后台**可以将工具挂载到 Agent，使其具备查询订单信息的能力。
+使用已有的 Agent 和端点完成本例。对话模型需支持工具调用。
 
 {% stepper %}
 {% step %}
@@ -63,13 +63,53 @@ async def search_orders(
 
 ```
 
-使用 `@register.tool` 注册工具。`name` 与 `description` 将用于 Agent 在运行时理解工具能力；自定义的工具参数（如本例中的 `keywords` 与 `limit` ）用于理解参数用法。函数的返回内容将作为工具输出注入 Agent。
-
-工具的文本描述可以在**管理后台**中实时修改。更多用法与细节请参考 [开发 Tool](../extensions/tools.md)。
+| 声明                                 | 作用                                |
+| ---------------------------------- | --------------------------------- |
+| `id="example.tools.search_orders"` | 保留稳定的挂载关系                         |
+| `name="search_orders"`             | 模型调用的名称，仅允许 1～64 个英文字母、数字、下划线或连字符 |
+| `description`                      | 说明何时应查询订单                         |
+| `keyword`、`limit`                  | 查询关键字、返回条数。`Field` 约束条数为 1～50     |
 {% endstep %}
 
 {% step %}
-### 导入模块
+### 准备示例订单
+
+在同一目录创建 `seed.py`，运行一次 `python seed.py`。示例数据库保存在 `search_orders_data/orders.sqlite3`。
+
+```python
+import sqlite3
+from capabilities import ORDER_DATABASE
+
+ORDER_DATABASE.parent.mkdir(parents=True, exist_ok=True)
+with sqlite3.connect(ORDER_DATABASE) as db:
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS orders (
+            order_id TEXT PRIMARY KEY, customer_name TEXT,
+            product_name TEXT, quantity INTEGER,
+            unit_price_cents INTEGER, note TEXT, created_at TEXT
+        )
+    """)
+    db.execute(
+        "INSERT OR IGNORE INTO orders VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("ORD-001", "张三", "咖啡豆", 2, 5990, "周五送达", "2026-01-01"),
+    )
+```
+{% endstep %}
+
+{% step %}
+### 加载模块并启动服务
+
+{% tabs %}
+{% tab title="CLI" %}
+在 `capabilities.py` 所在目录执行以下命令。
+
+```bash
+meldfabric serve --load capabilities
+```
+{% endtab %}
+
+{% tab title="Python" %}
+在启动入口中先导入 `capabilities`，再启动服务。
 
 ```python
 import capabilities
@@ -78,25 +118,32 @@ from meldfabric import AgentKit
 if __name__ == "__main__":
     AgentKit().run()
 ```
-
-在项目入口 Import 能力模块，然后重启服务。
+{% endtab %}
+{% endtabs %}
 {% endstep %}
 
 {% step %}
-### 在**管理后台**挂载
+### 挂载到 Agent
 
-打开 **资源 → 工具**，确认 `order_status` 可见。编辑已有 Agent，挂载这个工具，并在 Prompt 中说明查询订单状态时必须使用工具。
-
-保存后点击 **应用配置**。
+打开 **管理后台** → **资源 → 工具**，确认 `search_orders` 可见。编辑目标 Agent，挂载工具，在 Prompt 中写入“查询订单时必须调用 search\_orders”。保存后点击 **应用更新**。
 {% endstep %}
 
 {% step %}
-### 验证工具过程
+### 验证调用
 
-在 **端点调试** 新建会话，发送一条订单查询。
+在 **端点调试** 新建会话，发送“请查询订单 ORD-001，列出商品、数量和总价”。
+
+| 检查位置 | 预期结果                                     |
+| ---- | ---------------------------------------- |
+| 工具调用 | `search_orders`，参数 `keyword` 为 `ORD-001` |
+| 查询结果 | 咖啡豆，数量 2，单价 59.90 元，总价 119.80 元          |
 {% endstep %}
 {% endstepper %}
 
-{% hint style="info" %}
-Agent 挂载了新工具后，旧会话不会包含该工具能力，需要创建新会话使用
-{% endhint %}
+更多参数和返回类型示例见[开发 Tool](../extensions/tools.md)。
+
+## API 参考
+
+{% content-ref url="../../api-reference/decorators/tool-api.md" %}
+[tool-api.md](../../api-reference/decorators/tool-api.md)
+{% endcontent-ref %}

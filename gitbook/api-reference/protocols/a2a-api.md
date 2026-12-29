@@ -246,7 +246,17 @@ Header 为 `Authorization: Bearer <a2a-key>`。POST 使用 application/json；�
 
 `metadata.meldfabric.runId: string`、`metadata.meldfabric.configGeneration: integer` 是服务提供的执行关联值；其他 metadata 为开放对象。
 
-`tasks/resubscribe` 只接受 submitted/working 任务。它先返回当前 Task，再轮询已提交的任务快照；产物变化以 append=false 的完整更新返回，不能按原始文本 delta 再次追加。已经等待输入或终止的任务用 tasks/get 查询；恢复用 message/send 或 message/stream 提交回答。
+`tasks/resubscribe` 仅接受 `submitted` 或 `working` 任务。第一条事件是当前 Task，此后若产物变化，按 `artifactId` 替换 `append=false` 的完整产物。已等待输入或已结束的任务使用 `tasks/get` 查询。恢复使用 `message/send` 或 `message/stream`。
+
+### 查询与取消
+
+在共享工作空间的多 Worker 部署中，请求可由其他 Worker 处理。沿用创建任务时的 Key 与任务 `id`。例如，取消执行中的任务时发送以下 JSON-RPC 请求。
+
+```json
+{"jsonrpc":"2.0","id":"cancel-1","method":"tasks/cancel","params":{"id":"task-001"}}
+```
+
+外层 `id` 标识请求，`params.id` 标识任务。成功时 `result` 为 Task；任务不可取消时检查 `error.code=-32002`。
 
 ## JSON-RPC 完整内置错误码
 

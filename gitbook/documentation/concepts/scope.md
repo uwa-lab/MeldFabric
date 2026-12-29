@@ -20,16 +20,16 @@ MeldFabric 是一个基于 Strands Agents 的配置驱动 Agent 服务库。
 * 会话快照、上下文管理、长期记忆和结构化输出。
 * 代码注册的工具、插件、Hook、Intervention 和 Graph 条件。
 * REST、AG-UI 流式和 A2A 0.3 对外服务。
-* 配置显式应用、配置快照、系统数据库备份和运行诊断。
+* 配置应用、[配置备份与恢复](../operations/snapshots.md)、[导出与导入配置](../operations/configuration-transfer.md)和运行诊断。
 
 **管理后台**是配置和测试工具，不是交付给终端用户的聊天产品。业务聊天页面、账户系统和业务权限体系由使用者自己的项目提供。
 
 ## 当前支持范围
 
-* 暂时不提供已公开的本地 Agent/编排/模型推理 SDK；不要编写 `kit.agents.invoke()` 等不存在的示例。当前主入口是 HTTP 服务，`create_app()` 是 ASGI 集成，不是推理 SDK。
+* 通过 HTTP 调用 Agent 和编排。Python 可直接调用[向量与重排模型](../agents/models.md)，使用 `kit.aembed()` 和 `kit.arerank()`。
 * 暂时没有 Langfuse、沙箱或通用 shell 执行支持。
 * 暂时不承诺 A2A 1.0，远程协作统一为 A2A 0.3。
 * 不支持把编排直接发布成 A2A；不支持把任意远程资源直接加入所有编排模式。
 * 不提供最终用户账户系统、通用 RBAC、任意定时任务平台或通用文件管理服务。
 * 不提供一键清理所有孤立 Agent 业务数据的管理功能；删除配置不等于删除数据库内容。
-* 不把配置快照当成源码、Skill 文件、会话数据和密钥文件的完整备份。
+* 迁移整个服务时，[分别备份数据库、密钥和业务代码](../operations/backup.md)。

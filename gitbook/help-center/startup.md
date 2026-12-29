@@ -8,7 +8,7 @@ description: 检查 Python 环境、安装来源和已有管理员凭据。
 
 <summary>安装后应该运行什么？</summary>
 
-在业务入口中使用 `AgentKit().run()`，再执行该 Python 文件。最小示例见[快速上手](../documentation/getting-started/quickstart.md)。已构建发行包包含**管理后台**，不需要使用者安装 Node。
+在终端运行 `meldfabric serve`，或在业务入口中使用 `AgentKit().run()` 后执行该 Python 文件。最小示例见[快速上手](../documentation/getting-started/quickstart.md)。已构建发行包包含**管理后台**，不需要使用者安装 Node。
 
 </details>
 
@@ -16,7 +16,7 @@ description: 检查 Python 环境、安装来源和已有管理员凭据。
 
 <summary>首次登录用哪个 Key？</summary>
 
-初始化时优先使用代码显式传入的管理员 Key，其次读取 `MELDFABRIC_ADMIN_KEY`。都没有时会随机生成并在日志中完整打印一次。已有数据库时继续使用原凭据。
+初始化时优先使用 `--admin-key` 或代码显式传入的管理员 Key，其次读取 `MELDFABRIC_ADMIN_KEY`。都没有时会随机生成并在启动时向标准错误输出一次。已有管理员凭据时继续使用原 Key。`keys/<workspace_id>.key` 用于解密已保存的凭据，不能登录。参见[管理密钥](../documentation/deployment/credentials.md)。
 
 </details>
 

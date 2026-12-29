@@ -27,6 +27,8 @@ def order_status(
     return {"order_id": order_id, "status": "paid"}
 ```
 
+`id` 用于保存挂载关系，`name` 是模型调用的工具名。上例的 `guide.tools.order_status` 可作为 ID，工具名用 `order_status`。工具名仅允许 1～64 个英文字母、数字、下划线或连字符。省略 `name` 时使用函数名。
+
 | 示例声明                           | 作用                  |
 | ------------------------------ | ------------------- |
 | 工具 `description`               | 说明操作用途与适用场景，供模型选择   |

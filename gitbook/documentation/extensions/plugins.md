@@ -70,7 +70,7 @@ class UserProfilePlugin:
 * `record_invocation`：由事件触发，不依赖模型是否调用资料工具。
 
 {% hint style="info" %}
-插件成员不独立挂载；同一 Agent 的普通工具、MCP 和各插件工具名称必须唯一。
+插件成员随插件挂载。`@plugin_tool` 省略 `name` 时方法名必须符合[工具命名规则](../../api-reference/decorators/tool-api.md)。同一 Agent 的普通工具、MCP 和各插件工具名称必须唯一。
 {% endhint %}
 
 ## 配置与初始化
