@@ -2,6 +2,59 @@
 
 <!-- version list -->
 
+## v0.1.2-beta.1 (2026-12-30)
+
+### Bug Fixes
+
+- **admin**: Keep dialogs open when dragging onto the backdrop
+  ([`8ca724b`](https://github.com/uwa-lab/MeldFabric/commit/8ca724b2042f5a397b9e4ebeda58823fa0ca15d8))
+
+- **admin**: Keep prompt version spacing consistent across screen sizes
+  ([`ec24e39`](https://github.com/uwa-lab/MeldFabric/commit/ec24e393e1e92b3a92dbff5036f55541273828fc))
+
+- **names**: Preserve user-defined names and reject invalid tool and prompt identifiers
+  ([`59c200a`](https://github.com/uwa-lab/MeldFabric/commit/59c200aad76c43803c290a74cd3a82d9757455fa))
+
+### Features
+
+- **admin**: Display the running MeldFabric version in the sidebar
+  ([`9a155b2`](https://github.com/uwa-lab/MeldFabric/commit/9a155b22c5268bae57ac8e1a0644d783c1bcc862))
+
+- **admin**: Edit JSON values and organize structured output fields
+  ([`fc62607`](https://github.com/uwa-lab/MeldFabric/commit/fc6260784287560b1c985f6defc874af74e12d73))
+
+- **admin**: Edit output schemas and display structured playground results
+  ([`fb6a844`](https://github.com/uwa-lab/MeldFabric/commit/fb6a8442846980c454fb6ec9b60ac40e09283fdd))
+
+- **admin**: Render streaming Markdown replies in the endpoint playground
+  ([`be510c1`](https://github.com/uwa-lab/MeldFabric/commit/be510c1810baca580527f40acc35f7c65ba3ac08))
+
+- **admin**: Show MCP connection details and searchable tool parameters
+  ([`1aa55bc`](https://github.com/uwa-lab/MeldFabric/commit/1aa55bc5b24f3ac35da9e2276a1c4e615a413b20))
+
+- **admin**: Streamline model discovery, connection editing and inference settings
+  ([`697a56c`](https://github.com/uwa-lab/MeldFabric/commit/697a56ca13ccaad109a563bd67e21dff38e15103))
+
+- **admin**: Support typed JSON entries and custom field validation
+  ([`59b7600`](https://github.com/uwa-lab/MeldFabric/commit/59b7600cc7c2012f0c78989b3c119b138adfafeb))
+
+- **agents**: Enforce a shared JSON Schema for structured output
+  ([`c69753e`](https://github.com/uwa-lab/MeldFabric/commit/c69753ebf090808401e7615fb2523c2e3b6ad4d9))
+
+- **models**: Report response latency in connection tests
+  ([`e35b498`](https://github.com/uwa-lab/MeldFabric/commit/e35b4987635dca83829ed3512866758ea014c74d))
+
+### Refactoring
+
+- **admin**: Adapt resource navigation and editor headings to available space
+  ([`7e55712`](https://github.com/uwa-lab/MeldFabric/commit/7e557122eb76396330da7ab81358ecebc5a584a1))
+
+- **admin**: Clarify structured output field options
+  ([`ea657e6`](https://github.com/uwa-lab/MeldFabric/commit/ea657e6106bd300ced8ae0b9e962fe3a20f549f2))
+
+- **admin**: Simplify console labels and runtime error messages
+  ([`ecdfb30`](https://github.com/uwa-lab/MeldFabric/commit/ecdfb30649b08c57ed82553ad40ed7e449f922b2))
+
 ## v0.1.1 (2026-12-29)
 
 ### Bug Fixes
