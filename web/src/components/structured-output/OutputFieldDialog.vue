@@ -1,6 +1,8 @@
 <script setup>
 import { computed, reactive, ref } from "vue";
 import { confirmAction } from "../../dialogs.js";
+import { parseValues } from "../../domain/jsonValues.js";
+import JsonValues from "../json-values/JsonValues.vue";
 import ModalFrame from "../ModalFrame.vue";
 import SelectControl from "../SelectControl.vue";
 import ToggleSwitch from "../ToggleSwitch.vue";
@@ -17,6 +19,11 @@ import {
 const props = defineProps({ target: Object, schema: Object });
 defineEmits(["dismiss"]);
 const old = props.target.field || {};
+function emptyDefault(type) {
+  if (type === "object") return {};
+  if (type === "array") return [];
+  return "";
+}
 const form = reactive({
   name: props.target.name ?? "",
   description: old.description ?? "",
@@ -30,12 +37,7 @@ const form = reactive({
   pattern: old.pattern || "",
   choices: old.enum?.join("\n") ?? "",
   hasDefault: Object.hasOwn(old, "default"),
-  fallback:
-    old.default == null
-      ? ""
-      : typeof old.default === "string"
-        ? old.default
-        : JSON.stringify(old.default),
+  fallback: old.default ?? emptyDefault(old.type),
 });
 const bounds = computed(() => limits[form.type]);
 const numeric = computed(() => ["number", "integer"].includes(form.type));
@@ -65,7 +67,7 @@ function changeType(type) {
     pattern: "",
     hasDefault: false,
     useNull: false,
-    fallback: "",
+    fallback: emptyDefault(type),
   });
 }
 function definition() {
@@ -112,9 +114,9 @@ function definition() {
     field.default =
       form.nullable && form.useNull
         ? null
-        : type === "string"
-          ? form.fallback
-          : JSON.parse(form.fallback);
+        : numeric.value
+          ? parseValues(String(form.fallback), "number")
+          : form.fallback;
   } else if (!props.target.required || !form.required) delete field.default;
   return form.nullable ? nullableField(field, props.target) : field;
 }
@@ -205,32 +207,44 @@ async function save(dismiss, remove = false) {
           @update:model-value="objectDraft.additionalProperties = $event"
         />
         <ToggleSwitch v-if="!form.required" v-model="form.hasDefault" label="缺失时使用默认值" />
-      </div>
-      <div v-if="!form.required && form.hasDefault" class="output-control">
-        <div class="output-source-head">
-          默认值<ToggleSwitch v-if="form.nullable" v-model="form.useNull" label="使用 null" />
-        </div>
-        <span v-if="form.nullable && form.useNull">null</span>
-        <SelectControl
-          v-else-if="form.type === 'boolean'"
-          v-model="form.fallback"
-          :options="[
-            { value: 'true', label: 'true' },
-            { value: 'false', label: 'false' },
-          ]"
-          aria-label="默认值"
+        <ToggleSwitch
+          v-if="!form.required && form.hasDefault && form.nullable"
+          v-model="form.useNull"
+          label="默认值为 null"
         />
-        <input
-          v-else
+      </div>
+      <template v-if="!form.required && form.hasDefault && !(form.nullable && form.useNull)">
+        <JsonValues
+          v-if="form.type === 'array' || form.type === 'object'"
           v-model="form.fallback"
-          aria-label="默认值"
-          class="field"
-          :type="numeric ? 'number' : 'text'"
-          :placeholder="
-            form.type === 'string' ? '可留空字符串' : '输入 ' + form.type + ' 类型的 JSON 值'
+          title="默认值"
+          :kind="form.type"
+          :items="form.itemType === 'any' ? undefined : { type: form.itemType }"
+          :description="
+            form.type === 'array' ? '未添加条目时使用空列表。' : '未添加字段时使用空对象。'
           "
         />
-      </div>
+        <div v-else class="output-control">
+          默认值
+          <SelectControl
+            v-if="form.type === 'boolean'"
+            v-model="form.fallback"
+            :options="[
+              { value: true, label: 'true' },
+              { value: false, label: 'false' },
+            ]"
+            aria-label="默认值"
+          />
+          <input
+            v-else
+            v-model="form.fallback"
+            aria-label="默认值"
+            class="field"
+            :type="numeric ? 'number' : 'text'"
+            :placeholder="form.type === 'string' ? '可留空字符串' : '输入数字'"
+          />
+        </div>
+      </template>
       <Disclosure
         v-if="bounds"
         :open="!!(form.pattern || form.choices || form.lower !== '' || form.upper !== '')"

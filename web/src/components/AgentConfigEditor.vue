@@ -10,7 +10,7 @@ import { initialToolName } from "../formValidation.js";
 import AgentToolName from "./AgentToolName.vue";
 import PromptEditor from "./PromptEditor.vue";
 import OutputEditor from "./structured-output/OutputEditor.vue";
-import StructuredSettings from "./StructuredSettings.vue";
+import JsonValues from "./json-values/JsonValues.vue";
 
 const draft = defineModel("draft", { type: Object, required: true });
 const tabs = [
@@ -145,13 +145,6 @@ const modelOptions = computed(() => {
   return choices;
 });
 const defaultDatabaseRef = computed(() => state.config.default_database_ref);
-const jsonObjectSchema = computed(
-  () =>
-    state.features?.structured_schemas?.json_object || {
-      type: "object",
-      additionalProperties: {},
-    },
-);
 const remoteNames = computed(
   () => new Map(collection("remote_agents").map((item) => [item.id, item.name])),
 );
@@ -580,35 +573,40 @@ async function probeDatabase(field) {
     </section>
 
     <section v-show="tab === 'runtime'" data-agent-tab="runtime" class="editor-panel">
-      <div class="settings-group">
-        <SettingRow title="失败重试" description="模型请求遇到可重试的错误时自动重试。"
-          ><ToggleSwitch v-model="draft.retry_strategy.enabled"
-        /></SettingRow>
-        <SettingRow
-          v-if="draft.retry_strategy.enabled"
-          title="最大尝试次数"
-          description="包括首次请求。"
-          ><input
-            v-model.number="draft.retry_strategy.max_attempts"
-            class="field compact-control"
-            type="number"
-            required
-            min="1"
-            max="20"
-        /></SettingRow>
-        <SettingRow title="后台任务" description="允许工具在当前调用结束前并行执行长耗时工作。"
-          ><ToggleSwitch v-model="draft.background_tasks.enabled"
-        /></SettingRow>
+      <div class="runtime-options">
+        <div class="runtime-option">
+          <div>
+            <h3>失败重试</h3>
+            <UiDescription>模型请求重试时，次数包含首次请求。</UiDescription>
+          </div>
+          <label v-if="draft.retry_strategy.enabled" class="retry-limit"
+            >最多<input
+              v-model.number="draft.retry_strategy.max_attempts"
+              class="field"
+              aria-label="最大尝试次数"
+              type="number"
+              required
+              min="1"
+              max="20"
+            />次</label
+          >
+          <ToggleSwitch v-model="draft.retry_strategy.enabled" aria-label="失败重试" />
+        </div>
+        <div class="runtime-option">
+          <div>
+            <h3>后台任务</h3>
+            <UiDescription>允许工具在当前调用结束前并行执行耗时任务。</UiDescription>
+          </div>
+          <ToggleSwitch v-model="draft.background_tasks.enabled" aria-label="后台任务" />
+        </div>
       </div>
       <div class="section-divider" />
       <OutputEditor v-model="draft.structured_output" />
       <div class="section-divider" />
-      <StructuredSettings
+      <JsonValues
         v-model="draft.initial_state"
         title="初始状态"
-        description="创建 Agent 实例时载入的 JSON 状态。"
-        :schema="jsonObjectSchema"
-        collapsible
+        description="创建 Agent 实例时载入，供插件和 Hook 读写。"
       />
     </section>
   </div>

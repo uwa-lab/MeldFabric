@@ -1,6 +1,11 @@
 <script setup>
 defineProps({ name: String });
 const paths = {
+  chevron: "M9 5l7 7-7 7",
+  edit: "M4 16l12-12a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1z M14 6l4 4",
+  trash: "M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7",
+  up: "M12 20V4 M5 11l7-7 7 7",
+  down: "M12 4v16 M5 13l7 7 7-7",
   backup: "M3 11a9 9 0 1 1 2 7 M3 5v6h6 M12 7v5l3 2",
   upload: "M4 15v5h16v-5 M12 15V3 M7 8l5-5 5 5",
   download: "M4 15v5h16v-5 M12 3v12 M7 10l5 5 5-5",

@@ -103,97 +103,173 @@ textarea.output-code.field {
   height: clamp(200px, 39vh, 408px);
   white-space: pre;
 }
+
+.runtime-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px 32px;
+}
+.runtime-option,
+.retry-limit {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.runtime-option > div:first-child {
+  flex: 1;
+}
+.retry-limit {
+  flex: none;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--font-12);
+}
+.retry-limit .field {
+  margin: 0;
+  width: 62px;
+  padding: 5px 8px;
+}
+@container (max-width:890px) {
+  .runtime-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .output-contract {
   min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  container-type: inline-size;
 }
-.output-contract > header {
-  padding-block: 4px 10px;
+.output-contract > header,
+.output-contract > footer {
+  padding: 10px 14px;
+  font-size: var(--font-13);
+}
+.output-count {
+  padding-left: 5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.output-contract > footer {
+  border-top: 1px solid var(--line);
+  font-size: var(--font-12);
+  color: var(--muted);
+}
+.output-contract > footer .toggle-label {
+  color: var(--nav-ink);
 }
 .output-empty {
   background: var(--soft);
-  border-radius: var(--radius-md);
-  padding: 24px 16px;
+  padding: 22px 16px;
   text-align: center;
   font-size: var(--font-13);
 }
 .output-empty .ui-description {
   margin-top: 4px;
 }
-.output-contract > footer {
-  color: var(--muted);
-  font-size: var(--font-12);
-  padding: 10px 0 0;
-}
 .output-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 0;
-  margin: 0;
-  list-style: none;
+  min-width: 0;
+  max-height: min(45vh, 368px);
+  overflow: auto;
   container-type: inline-size;
 }
-.output-contract > .output-fields,
 .output-source > .output-fields {
-  border-block: 1px solid var(--line);
-}
-.output-fields li + li {
-  border-top: 1px solid var(--line);
-}
-.output-fields .output-fields {
-  margin: 0 0 8px 12px;
-  padding-left: 16px;
-  border-left: 1px solid var(--line-strong);
-}
-.output-fields .output-fields li + li {
-  border: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
 }
 .output-row {
-  min-height: 48px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
+  grid-template-columns: minmax(0, 32%) minmax(0, 19%) minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 14px;
   align-items: center;
-  gap: 14px;
-  padding: 7px 0;
+  min-height: 42px;
   font-size: var(--font-13);
 }
+.output-fields.editable .output-row {
+  grid-template-columns: minmax(0, 30%) minmax(0, 17%) minmax(0, 1fr) 60px;
+}
+.output-row + .output-row:not(.nested) {
+  border-top: 1px solid var(--line);
+}
+.output-column-names {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-size: var(--font-12);
+  color: var(--muted);
+  background: var(--soft);
+  font-weight: 500;
+  min-height: 32px;
+}
+.output-column-names > span:first-child {
+  padding-left: 22px;
+}
 .output-row .output-actions {
-  grid-column: 3;
+  grid-column: 4;
   grid-row: 1;
+  justify-content: flex-end;
+  gap: 2px;
   flex-wrap: nowrap;
+}
+.output-row .ui-button {
+  width: 28px;
+  min-height: 28px;
+  padding: 4px;
+}
+.output-row .icon {
+  width: 15px;
+  height: 15px;
+}
+.output-row .ui-button:hover {
+  background: var(--selected);
+}
+.output-fields.editable .output-row:not(.output-column-names):hover {
+  background: var(--soft);
 }
 .output-key {
   min-width: 0;
   gap: 0;
+  align-self: stretch;
+}
+.output-indent {
+  height: calc(100% + 12px);
+  width: 16px;
+  min-width: 2px;
+  margin-left: 10px;
+  margin-right: -10px;
+  border-left: 1px solid var(--line-strong);
 }
 .output-key code,
-.output-key > span:last-child {
+.output-type,
+.output-detail > * {
   white-space: nowrap;
-  text-overflow: ellipsis;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 .output-key code {
+  background: none;
+  padding: 0;
   color: var(--ink);
   font-weight: 600;
+  font-size: var(--font-13);
 }
-.output-key > span:last-child {
-  margin-left: 10px;
-  flex-shrink: 0;
-  max-width: 48%;
-  background: var(--soft);
-  border-radius: var(--radius-sm);
+.output-type {
+  width: fit-content;
+  max-width: 100%;
+  font-size: var(--font-12);
   color: var(--nav-ink);
-  font-size: var(--font-11);
-  padding: 2px 7px;
 }
 .output-detail {
   display: grid;
-  gap: 2px;
-  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
   color: var(--nav-ink);
 }
 .output-detail small {
-  color: var(--muted);
   font-size: var(--font-12);
+  color: var(--muted);
 }
 .output-result {
   width: min(600px, 100%);
@@ -213,37 +289,59 @@ textarea.output-code.field {
   padding-top: 2px;
   margin: 0;
 }
-@container (max-width: 610px) {
+
+@container (max-width:610px) {
   .output-metadata,
   .output-columns {
-    grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
+    grid-auto-flow: row;
   }
-  .output-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 4px;
+  .output-contract > header,
+  .output-contract > footer {
+    padding: 10px;
+  }
+  .output-contract > header .ui-button {
+    padding-inline: 7px;
+    font-size: var(--font-12);
+  }
+  .output-row,
+  .output-fields.editable .output-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 27%) auto;
+    gap: 4px 8px;
+    padding: 8px;
+  }
+  .output-column-names {
+    display: none;
   }
   .output-row .output-actions {
-    grid-column: 2;
+    grid-column: 3;
   }
   .output-detail {
     grid-column: 1/-1;
+    padding-left: 22px;
   }
-  .output-fields .output-fields {
-    margin-left: 4px;
-    padding-left: 9px;
+  .output-indent {
+    width: 10px;
+    margin-left: 6px;
+    margin-right: -6px;
+  }
+  .output-type {
+    font-size: var(--font-11);
   }
 }
-@container (max-width: 270px) {
-  .output-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
+@container (max-width:420px) {
+  .runtime-option {
+    display: grid;
+    grid-template-columns: 1fr auto;
   }
-  .output-row .output-actions {
-    grid-column: 1;
-    grid-row: auto;
+  .runtime-option .toggle-switch {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .retry-limit {
+    grid-row: 2;
   }
   .output-contract > header .output-actions {
-    gap: 5px;
+    gap: 3px;
   }
 }

@@ -60,6 +60,10 @@ def test_output_schema_editor_and_playground(tmp_path, admin_page):
         toggle("使用类型名 Order")
         click("使用此结构")
         expect(page.get_by_role("switch", name="允许顶层额外字段")).not_to_be_checked()
+        click("折叠 items")
+        expect(page.get_by_role("button", name="编辑字段 quantity")).to_have_count(0)
+        click("展开 items")
+        expect(page.get_by_role("button", name="编辑字段 quantity")).to_be_visible()
         click("编辑字段 items")
         toggle("允许数组元素包含额外字段")
         click("完成")
@@ -143,6 +147,16 @@ def test_output_schema_replacement_and_local_object_settings(tmp_path, admin_pag
         address = manual["properties"]["address"]["anyOf"][0]
         assert address["additionalProperties"] is True
         assert address["required"] == ["city"]
+
+        click("编辑字段 address")
+        toggle("必填字段")
+        toggle("缺失时使用默认值")
+        page.get_by_role("dialog").get_by_role("button", name="导入 JSON").click()
+        page.get_by_label("JSON 数据").fill('{"city":"杭州"}')
+        click("校验并预览")
+        click("确认导入")
+        click("完成")
+        assert save_and_reload()["properties"]["address"]["default"] == {"city": "杭州"}
 
         click("快速生成")
         page.get_by_label("结构定义").fill('{"items":[{"quantity":2}]}')

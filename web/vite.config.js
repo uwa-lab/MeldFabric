@@ -21,6 +21,9 @@ export default defineConfig(({ mode, command }) => {
     // Python substitutes this deployment prefix in index.html; chunks use relative imports.
     base: command === "build" ? "/__MELDFABRIC_ADMIN_STATIC__/" : "/",
     build: {
+      // The server expands the prefix in index.html only. Let native imports resolve
+      // lazy dialogs relative to the served module, without absolute JS preload URLs.
+      modulePreload: false,
       outDir: "../src/meldfabric/management/static",
       emptyOutDir: true,
     },

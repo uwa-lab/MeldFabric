@@ -1,14 +1,14 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, defineAsyncComponent, ref } from "vue";
 import { toolNamePattern } from "../../formValidation.js";
 import RequiredValue from "../RequiredValue.vue";
 import ToggleSwitch from "../ToggleSwitch.vue";
 import Icon from "../Icon.vue";
 import OutputFields from "./OutputFields.vue";
-import OutputFieldDialog from "./OutputFieldDialog.vue";
-import OutputSourceDialog from "./OutputSourceDialog.vue";
 import { canDesign, emptyObject } from "./schema.js";
 
+const OutputFieldDialog = defineAsyncComponent(() => import("./OutputFieldDialog.vue"));
+const OutputSourceDialog = defineAsyncComponent(() => import("./OutputSourceDialog.vue"));
 const output = defineModel({ type: Object, required: true });
 const schema = computed(() =>
   Object.keys(output.value.json_schema).length ? output.value.json_schema : emptyObject(),
@@ -30,7 +30,7 @@ function closeDialog(value) {
   <div class="subsection-heading">
     <div>
       <h3>结构化输出</h3>
-      <UiDescription>按字段返回 JSON 对象，需支持工具调用。</UiDescription>
+      <UiDescription>定义模型返回的 JSON 字段，需要模型支持工具调用。</UiDescription>
     </div>
     <ToggleSwitch v-model="output.enabled" aria-label="结构化输出" />
   </div>
@@ -58,7 +58,9 @@ function closeDialog(value) {
     <section class="output-contract">
       <RequiredValue v-if="visual" :valid="count > 0" label="返回字段" />
       <header>
-        <strong>返回字段</strong>
+        <strong
+          >返回字段 <span v-if="count" class="output-count">{{ count }}</span></strong
+        >
         <div class="output-actions">
           <UiButton variant="ghost" @click="source = 'schema'"
             ><Icon name="config" /> JSON Schema</UiButton
@@ -77,8 +79,8 @@ function closeDialog(value) {
         @edit="editing = $event"
       />
       <div v-else-if="visual" class="output-empty">
-        <strong>添加第一个返回字段</strong>
-        <UiDescription>也可以粘贴 JSON 示例或 Pydantic 类，批量生成字段。</UiDescription>
+        <strong>还没有定义返回字段</strong>
+        <UiDescription>逐个添加字段，或通过 JSON 示例、Pydantic 类快速生成。</UiDescription>
       </div>
       <footer v-if="visual && count">
         <span><RequiredMark /> 必填字段</span>

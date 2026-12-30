@@ -18,6 +18,8 @@ import {
   variantsFor,
 } from "../domain/structuredData.js";
 import { validateFields } from "../formValidation.js";
+import { openContainer } from "../domain/jsonValues.js";
+import JsonValues from "./json-values/JsonValues.vue";
 import ChoiceControl from "./ChoiceControl.vue";
 import ModalFrame from "./ModalFrame.vue";
 import NumberStepper from "./NumberStepper.vue";
@@ -70,6 +72,13 @@ const allowsAdditional = computed(
 const dynamicEntries = computed(() =>
   Object.entries(objectValue.value).filter(([key]) => !Object.hasOwn(properties.value, key)),
 );
+const openKind = computed(() => openContainer(definition.value));
+function replaceExtraFields(entries) {
+  const fixed = Object.entries(objectValue.value).filter(([key]) =>
+    Object.hasOwn(properties.value, key),
+  );
+  update({ ...Object.fromEntries(fixed), ...entries });
+}
 const options = computed(() => {
   const source = definition.value["x-meldfabric-option-source"];
   if (source) return props.optionSources[source] || [];
@@ -298,6 +307,18 @@ function inputString(event) {
     />
   </div>
 
+  <JsonValues
+    v-else-if="openKind && !Object.keys(properties).length"
+    :model-value="modelValue"
+    :kind="openKind"
+    :items="definition.items"
+    :title="title"
+    :description="help"
+    :required="markRequired"
+    :can-unset="canUnset && layout !== 'dialog'"
+    @unset="$emit('unset')"
+    @update:model-value="update"
+  />
   <section
     v-else-if="kind === 'object'"
     class="structured-object"
@@ -338,7 +359,14 @@ function inputString(event) {
       />
     </div>
 
-    <section v-if="allowsAdditional || dynamicEntries.length" class="structured-collection">
+    <JsonValues
+      v-if="openKind"
+      title="附加字段"
+      :model-value="Object.fromEntries(dynamicEntries)"
+      :reserved="properties"
+      @update:model-value="replaceExtraFields"
+    />
+    <section v-else-if="allowsAdditional || dynamicEntries.length" class="structured-collection">
       <header class="structured-collection-heading">
         <div>
           <strong>{{ Object.keys(properties).length ? "附加字段" : "字段" }}</strong>

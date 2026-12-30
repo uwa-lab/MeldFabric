@@ -9,6 +9,8 @@ import ToggleSwitch from "./ToggleSwitch.vue";
 import SelectControl from "./SelectControl.vue";
 import ConfigSchemaForm from "./ConfigSchemaForm.vue";
 import StructuredSettings from "./StructuredSettings.vue";
+import JsonValues from "./json-values/JsonValues.vue";
+import { openContainer } from "../domain/jsonValues.js";
 import ToolDescriptionEditor from "./ToolDescriptionEditor.vue";
 import ConfigurationModes from "./ConfigurationModes.vue";
 
@@ -417,14 +419,22 @@ onMounted(() => {
               ]"
           /></SettingRow>
         </div>
-        <div class="section-divider" />
-        <StructuredSettings
-          v-model="draft.parameters"
-          title="额外推理参数"
-          description="留空时使用模型适配器的默认参数。"
-          :schema="modelParametersSchema"
-        />
       </Disclosure>
+      <div class="section-divider" />
+      <JsonValues
+        v-if="openContainer(modelParametersSchema) && !modelParametersSchema.required?.length"
+        v-model="draft.parameters"
+        title="额外推理参数"
+        description="随请求传给模型提供商，支持嵌套对象和列表。"
+        :labels="draft.category === 'llm' ? modelParametersSchema.properties : undefined"
+      />
+      <StructuredSettings
+        v-else
+        v-model="draft.parameters"
+        title="额外推理参数"
+        description="留空时使用模型适配器的默认参数。"
+        :schema="modelParametersSchema"
+      />
       <div v-if="!creating" class="action-strip">
         <UiButton variant="secondary" :busy="busy === 'test'" @click="testCurrent()"
           >测试模型</UiButton

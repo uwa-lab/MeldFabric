@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from typing import Any
 from zipfile import ZipFile
 
 from playwright.sync_api import expect
@@ -628,6 +629,7 @@ def test_structured_configuration_uses_one_responsive_editor(
         tags: list[str] = Field(default_factory=list, description="Routing tags")
         channels: list[Channel] = Field(default_factory=list, description="Routes")
         metadata: dict[str, str] = Field(default_factory=dict, description="Metadata")
+        events: list[dict[str, Any]] = Field(default_factory=list, title="Events")
 
     @register.plugin(
         name="browser_structured_plugin",
@@ -667,6 +669,15 @@ def test_structured_configuration_uses_one_responsive_editor(
         expect(editor.get_by_label("Retries")).to_have_value("0")
         expect(editor.get_by_role("switch", name="Audit Enabled")).not_to_be_checked()
         editor.get_by_label("Tenant").fill("demo")
+        events = editor.locator(".json-values").filter(has_text="Events")
+        events.get_by_role("button", name="导入 JSON").click()
+        page.get_by_label("JSON 数据").fill("[1]")
+        page.get_by_role("button", name="校验并预览").click()
+        expect(page.get_by_role("alert")).to_contain_text("应为对象")
+        page.get_by_label("JSON 数据").fill('[{"active": false}]')
+        page.get_by_role("button", name="校验并预览").click()
+        page.get_by_role("button", name="确认导入").click()
+        expect(events.get_by_role("button", name="编辑 active")).to_contain_text("false")
         assert page.evaluate(
             "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
         )
@@ -692,6 +703,7 @@ def test_structured_configuration_uses_one_responsive_editor(
         expect(options.get_by_text("连接选项", exact=True)).to_have_count(0)
         expect(options.locator(".structured-field-row").first).to_be_visible()
         expect(options.locator(".choice-control")).to_have_count(2)
+        expect(options.get_by_role("button", name="导入 JSON")).to_have_count(2)
         expect(options.locator(".structured-union")).to_have_count(0)
         expect(
             options.locator(".choice-control").first.get_by_role("radio", name="调试模式")
