@@ -12,8 +12,8 @@ def open_editor(page, origin):
     def click(name):
         page.get_by_role("button", name=name, exact=True).click()
 
-    def toggle(name):
-        page.get_by_role("switch", name=name, exact=True).locator("..").click()
+    def toggle(name, scope=page):
+        scope.get_by_role("switch", name=name, exact=True).locator("..").click()
 
     page.goto(origin + "/admin/ui/agents/agent_coordinator")
     page.get_by_label("管理员 Key").fill("editor-admin")
@@ -59,13 +59,14 @@ def test_output_schema_editor_and_playground(tmp_path, admin_page):
         click("校验并预览")
         toggle("使用类型名 Order")
         click("使用此结构")
-        expect(page.get_by_role("switch", name="允许顶层额外字段")).not_to_be_checked()
+        expect(page.locator(".output-contract > footer")).to_have_text("允许包含未定义的字段")
+        expect(page.get_by_role("switch", name="允许包含未定义的字段")).not_to_be_checked()
         click("折叠 items")
         expect(page.get_by_role("button", name="编辑字段 quantity")).to_have_count(0)
         click("展开 items")
         expect(page.get_by_role("button", name="编辑字段 quantity")).to_be_visible()
         click("编辑字段 items")
-        toggle("允许数组元素包含额外字段")
+        toggle("允许数组元素包含未定义的字段")
         click("完成")
         click("为 items 添加子字段")
         page.get_by_label("字段名", exact=True).fill("unit")
@@ -88,7 +89,7 @@ def test_output_schema_editor_and_playground(tmp_path, admin_page):
         source.fill(json.dumps(schema))
         click("校验并预览")
         click("使用此结构")
-        expect(page.get_by_role("switch", name="允许顶层额外字段")).to_be_checked()
+        expect(page.get_by_role("switch", name="允许包含未定义的字段")).to_be_checked()
         click("格式纠正提示词")
         page.get_by_label("格式纠正提示词", exact=True).fill("请按指定字段返回订单")
         save_agent(page)
@@ -132,15 +133,16 @@ def test_output_schema_replacement_and_local_object_settings(tmp_path, admin_pag
         page.get_by_label("字段名", exact=True).fill("address")
         page.get_by_role("combobox", name="字段类型").click()
         page.get_by_role("option", name="对象", exact=True).click()
-        expect(page.get_by_role("switch", name="允许额外字段", exact=True)).not_to_be_checked()
-        toggle("允许额外字段")
+        dialog = page.get_by_role("dialog")
+        expect(dialog.get_by_role("switch", name="允许包含未定义的字段")).not_to_be_checked()
+        toggle("允许包含未定义的字段", scope=dialog)
         toggle("允许 null")
         click("添加")
         click("为 address 添加子字段")
         page.get_by_label("字段名", exact=True).fill("city")
         click("添加")
         click("编辑字段 address")
-        toggle("允许额外字段")
+        toggle("允许包含未定义的字段", scope=dialog)
         click("取消")
         manual = save_and_reload()
         assert manual["additionalProperties"] is False
@@ -179,7 +181,7 @@ def test_output_schema_replacement_and_local_object_settings(tmp_path, admin_pag
         click("使用此结构")
         click("编辑字段 note")
         expect(page.get_by_role("switch", name="缺失时使用默认值")).not_to_be_checked()
-        toggle("允许额外字段")
+        toggle("允许包含未定义的字段", scope=dialog)
         click("完成")
         branch["additionalProperties"] = True
         assert save_and_reload() == raw

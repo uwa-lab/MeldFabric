@@ -83,10 +83,9 @@ function closeDialog(value) {
         <UiDescription>逐个添加字段，或通过 JSON 示例、Pydantic 类快速生成。</UiDescription>
       </div>
       <footer v-if="visual && count">
-        <span><RequiredMark /> 必填字段</span>
         <ToggleSwitch
           :model-value="schema.additionalProperties !== false"
-          label="允许顶层额外字段"
+          label="允许包含未定义的字段"
           @update:model-value="output.json_schema = { ...schema, additionalProperties: $event }"
         />
       </footer>

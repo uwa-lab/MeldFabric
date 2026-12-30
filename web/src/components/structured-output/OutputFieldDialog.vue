@@ -203,7 +203,7 @@ async function save(dismiss, remove = false) {
         <ToggleSwitch
           v-if="objectDraft"
           :model-value="objectDraft.additionalProperties !== false"
-          :label="form.type === 'array' ? '允许数组元素包含额外字段' : '允许额外字段'"
+          :label="form.type === 'array' ? '允许数组元素包含未定义的字段' : '允许包含未定义的字段'"
           @update:model-value="objectDraft.additionalProperties = $event"
         />
         <ToggleSwitch v-if="!form.required" v-model="form.hasDefault" label="缺失时使用默认值" />

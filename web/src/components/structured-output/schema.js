@@ -28,7 +28,7 @@ export function objectRule(schema) {
   if (typeof schema.additionalProperties === "object")
     return "动态字段值 · " + typeLabel(schema.additionalProperties);
   if (!canDesign(schema)) return "";
-  return schema.additionalProperties === false ? "仅限已定义字段" : "允许额外字段";
+  return schema.additionalProperties === false ? "仅限已定义字段" : "允许未定义字段";
 }
 
 export async function parseOutput(kind, source) {

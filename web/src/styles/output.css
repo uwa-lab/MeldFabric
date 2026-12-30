@@ -76,7 +76,6 @@
 }
 .output-source-head,
 .output-contract > header,
-.output-contract > footer,
 .output-result header {
   justify-content: space-between;
   flex-wrap: wrap;
@@ -155,6 +154,9 @@ textarea.output-code.field {
   border-top: 1px solid var(--line);
   font-size: var(--font-12);
   color: var(--muted);
+}
+.output-contract > footer .toggle-switch {
+  margin-inline-start: auto;
 }
 .output-contract > footer .toggle-label {
   color: var(--nav-ink);
