@@ -81,6 +81,7 @@ def test_model_parameters_file_and_typed_presets(tmp_path, admin_page, monkeypat
         page.goto(origin + "/admin/ui/resources/models/model_scripted?entity=models")
         page.get_by_label("管理员 Key").fill("editor-admin")
         click("进入工作台")
+        page.get_by_role("tab", name="额外参数").click()
         click("导入 JSON")
         page.locator("input[type=file]").last.set_input_files(
             {

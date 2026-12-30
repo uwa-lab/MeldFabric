@@ -261,6 +261,7 @@ function summary(item, type = props.type) {
             :type="skillLibrary ? undefined : 'button'"
             :aria-label="skillLibrary ? item.display_name || item.name : undefined"
             class="entity-open"
+            :class="{ 'entity-open-full': skillLibrary }"
             @click="!skillLibrary && open(type, item.id)"
           >
             <span class="entity-symbol">

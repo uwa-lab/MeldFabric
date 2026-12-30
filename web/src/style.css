@@ -3,6 +3,7 @@
 @import "./styles/welcome.css";
 @import "./styles/directories.css";
 @import "./styles/editors.css";
+@import "./styles/connections.css";
 @import "./styles/structured.css";
 @import "./styles/orchestration.css";
 @import "./styles/operations.css";

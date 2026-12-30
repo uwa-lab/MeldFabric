@@ -75,10 +75,24 @@ export const orchestrationKinds = {
   workflow: "Workflow",
 };
 
+export const modelCapabilities = [
+  ["tool_calling", "工具调用"],
+  ["image_inputs", "图片输入"],
+  ["audio_inputs", "音频输入"],
+  ["video_inputs", "视频输入"],
+  ["pdf_inputs", "PDF 输入"],
+];
+
 export const modelCategories = ["llm", "embedding", "rerank"].map((value) => ({
   value,
   label: value.toUpperCase(),
 }));
+
+export function connectionProtocol(resource) {
+  if (resource.transport === "streamable_http") return "Streamable HTTP";
+  if (resource.adapter === "openai_compatible") return "OpenAI Compatible";
+  return resource.transport || resource.adapter;
+}
 
 export function createModelDraft(provider, modelName = "") {
   return {

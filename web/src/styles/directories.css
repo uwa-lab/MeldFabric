@@ -152,7 +152,7 @@
   border-bottom: 1px solid var(--line);
   background: var(--white);
 }
-.entity-row:has(> .button-row, > .entity-open > input[type="checkbox"]) {
+.entity-row:has(> .entity-open > input[type="checkbox"]) {
   flex-wrap: wrap;
 }
 .entity-open {
@@ -168,23 +168,20 @@
   background: transparent;
   text-align: left;
 }
-:is(.entity-row, .entity-card):has(> a.entity-open) {
+:is(.entity-row, .entity-card):has(> .entity-open-full) {
   position: relative;
 }
-a.entity-open::after {
+.entity-open-full::after {
   position: absolute;
   inset: 0;
   content: "";
 }
-a.entity-open:focus-visible::after {
+.entity-open-full:focus-visible::after {
   outline: 2px solid var(--control-focus);
   outline-offset: -2px;
 }
-a.entity-open + .toggle-switch {
+.entity-open-full ~ * {
   z-index: 1;
-}
-.entity-row:has(> .button-row) > .entity-open {
-  flex-basis: 140px;
 }
 .entity-open:has(> input[type="checkbox"]) {
   flex-basis: min(220px, 100%);
@@ -199,11 +196,6 @@ a.entity-open + .toggle-switch {
 .entity-row > .toggle-switch {
   flex: none;
   margin: 0 12px;
-}
-.entity-row > .button-row {
-  flex: none;
-  margin-left: auto;
-  padding: 8px;
 }
 .entity-row > .select-control {
   width: min(180px, 50%);
@@ -240,23 +232,8 @@ a.entity-open + .toggle-switch {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:is(.entity-card, .entity-row):has(> .button-row) > .entity-open .entity-main strong {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
 .entity-main small {
   color: var(--muted);
-}
-.entity-meta > .text-button {
-  flex: none;
-  min-inline-size: 3em;
-  padding: 0;
-  color: var(--ink);
-  text-align: start;
-  white-space: nowrap;
 }
 .entity-open:has(> input[type="checkbox"]) .entity-main :is(strong, small) {
   overflow-wrap: anywhere;
@@ -433,33 +410,6 @@ a.entity-open + .toggle-switch {
   grid-template-columns: 30px minmax(0, 1fr);
   gap: 10px;
   padding: 0;
-}
-.entity-card:has(.entity-meta > .text-button) {
-  position: relative;
-}
-.entity-card .entity-meta > .text-button {
-  position: absolute;
-  inset-block-end: 8px;
-  inset-inline-end: 12px;
-  text-align: end;
-}
-@media (hover: hover) and (pointer: fine) {
-  .entity-card .entity-meta > .text-button {
-    transition: opacity var(--motion-fast) var(--ease-standard);
-  }
-  .entity-card:not(:hover, :has(:focus-visible))
-    .entity-meta
-    > .text-button:not([aria-busy="true"]) {
-    opacity: 0;
-    pointer-events: none;
-  }
-}
-.entity-card:has(> .button-row) {
-  grid-template-rows: 1fr auto;
-}
-.entity-card > .button-row {
-  grid-column: 1 / -1;
-  justify-content: flex-end;
 }
 .template-grid button {
   grid-template-columns: 34px minmax(0, 1fr) auto;

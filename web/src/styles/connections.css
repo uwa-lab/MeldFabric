@@ -1,0 +1,270 @@
+/* Model providers and MCP connections */
+.provider-nav,
+.connection-overview header,
+.connection-heading,
+.model-secondary-actions,
+.protocol-choice,
+.model-capabilities > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.provider-nav,
+.connection-heading,
+.model-capabilities > div,
+.protocol-choice {
+  justify-content: space-between;
+}
+.connection-detail,
+.connection-panel,
+.model-editor,
+.mcp-tools {
+  min-width: 0;
+  container-type: inline-size;
+}
+.catalog-entry-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.catalog-entry-name .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+.catalog-action {
+  min-inline-size: 3em;
+  min-height: 24px;
+  padding: 3px 0;
+  font-size: var(--font-12);
+  white-space: nowrap;
+}
+.text-button.catalog-action {
+  color: var(--ink);
+}
+.entity-card.catalog-entry:has(> .catalog-action) {
+  grid-template-rows: 1fr 1fr;
+  row-gap: 2px;
+}
+.entity-card.catalog-entry > .entity-open {
+  grid-row: 1 / -1;
+}
+.entity-card.catalog-entry > .toggle-switch {
+  justify-self: center;
+}
+@media (hover: hover) and (pointer: fine) {
+  .catalog-entry-name .icon,
+  .entity-card > .text-button.catalog-action {
+    transition: opacity var(--motion-fast) var(--ease-standard);
+  }
+  .catalog-entry:not(:hover, :has(:focus-visible)) .catalog-entry-name .icon,
+  .entity-card:not(:hover, :has(:focus-visible))
+    > .text-button.catalog-action:not([aria-busy="true"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.connection-overview {
+  background: var(--soft);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  margin-bottom: 28px;
+}
+.connection-overview header .code-button {
+  flex: 1;
+  min-width: 0;
+}
+.connection-overview header code {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  font-size: var(--font-14);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.connection-overview dl {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr 1fr 1fr;
+  gap: 14px;
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-strong);
+}
+.connection-overview dt,
+.connection-heading > span,
+.connection-heading small,
+.connection-fields small {
+  color: var(--muted);
+  font-size: var(--font-12);
+  font-weight: 400;
+}
+.connection-overview dd {
+  margin: 3px 0 0;
+  font-size: var(--font-13);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.connection-dialog .dialog-head {
+  flex: none;
+}
+.connection-dialog .dialog-body {
+  padding: 20px 24px;
+}
+.connection-dialog .dialog-foot {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.connection-dialog .model-secondary-actions {
+  margin-right: auto;
+  gap: 6px;
+}
+.connection-panel {
+  max-width: 760px;
+}
+.connection-heading {
+  min-height: 32px;
+  margin-bottom: 14px;
+}
+.connection-heading h2 {
+  font-size: var(--font-15);
+}
+.connection-heading small {
+  margin-left: 5px;
+}
+.connection-panel .configuration-mode-switch {
+  width: 100%;
+  margin-block-end: 18px;
+}
+.connection-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(144px, 30%);
+  gap: 16px;
+}
+.connection-fields > * {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  align-content: start;
+  font-weight: 500;
+  font-size: var(--font-13);
+}
+.connection-fields small {
+  margin-left: 8px;
+}
+.connection-fields .full-field {
+  grid-column: 1/-1;
+}
+.connection-fields .field {
+  margin-top: 0;
+}
+.connection-empty {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 10px;
+  min-height: 142px;
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  background: var(--soft);
+  color: var(--muted);
+  text-align: center;
+  font-size: var(--font-13);
+}
+.json-values .connection-empty {
+  margin-top: 12px;
+}
+.connection-dialog .connection-panel,
+.connection-dialog .model-editor {
+  min-height: min(360px, 50vh);
+}
+.model-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 18px;
+}
+.model-editor .editor-tabs {
+  margin-top: -6px;
+}
+.model-editor .editor-tabs button {
+  flex: none;
+}
+.inference-panel {
+  display: grid;
+  gap: 18px;
+}
+.sampling-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.protocol-choice,
+.model-capabilities > div {
+  font-size: var(--font-13);
+  font-weight: 500;
+}
+.model-capabilities {
+  display: grid;
+  gap: 10px;
+}
+.model-capabilities .choice-control {
+  width: min(238px, 70%);
+}
+.model-capabilities .choice-control button {
+  min-width: 0;
+  padding-inline: 4px;
+  flex: 1;
+}
+@container (max-width: 580px) {
+  .connection-overview {
+    padding: 12px;
+  }
+  .connection-overview header .ui-button-content > span {
+    display: none;
+  }
+  .connection-overview header .ui-button {
+    padding-inline: 7px;
+  }
+  .connection-overview dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .protocol-choice {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .protocol-choice .choice-control {
+    width: 100%;
+  }
+  .protocol-choice .choice-control button {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-inline: 5px;
+  }
+}
+@container (max-width: 354px) {
+  .connection-fields:not(.sampling-fields) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .protocol-choice .choice-control button {
+    white-space: normal;
+  }
+  .sampling-fields {
+    gap: 12px;
+  }
+  .sampling-fields input {
+    font-size: var(--font-12);
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 480px) {
+  .connection-dialog .dialog-body,
+  .connection-dialog .dialog-foot {
+    padding: 12px;
+  }
+  .connection-dialog .dialog-foot .ui-button {
+    padding-inline: 7px;
+  }
+}

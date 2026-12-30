@@ -1,11 +1,15 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { adminBase, api, post } from "../api.js";
 import { confirmAction } from "../dialogs.js";
-import { createModelDraft, modelCategories, resourceSections } from "../domain/metadata.js";
+import {
+  createModelDraft,
+  modelCapabilities,
+  modelCategories,
+  resourceSections,
+} from "../domain/metadata.js";
 import { modelBrand, providerBrand } from "../domain/modelBrands.js";
-import { validateFields } from "../formValidation.js";
 import { useMotion } from "../motion.js";
 import { editorPath, modelProviderRoute } from "../router.js";
 import {
@@ -13,19 +17,19 @@ import {
   deleteEntity,
   importModels,
   notify,
-  saveEntity,
   setEntityEnabled,
   state,
 } from "../store.js";
 import ChoiceControl from "../components/ChoiceControl.vue";
+import EditorHeading from "../components/EditorHeading.vue";
 import Icon from "../components/Icon.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import PageHeadingCopy from "../components/PageHeadingCopy.vue";
-import ResourceConfigEditor from "../components/ResourceConfigEditor.vue";
+import ConnectionDialog from "../components/connections/ConnectionDialog.vue";
+import ConnectionOverview from "../components/connections/ConnectionOverview.vue";
 import ResourceReferences from "../components/ResourceReferences.vue";
 import SearchField from "../components/SearchField.vue";
 import SelectControl from "../components/SelectControl.vue";
-import TechnicalId from "../components/TechnicalId.vue";
 import ToggleSwitch from "../components/ToggleSwitch.vue";
 
 const route = useRoute();
@@ -56,9 +60,8 @@ const results = ref(null);
 const toggling = ref("");
 const testingModels = ref(new Set());
 const editor = ref(null);
-const editorFormId = useId();
 const editingModel = computed(
-  () => editor.value?.type === "models" && Boolean(editor.value.draft.id),
+  () => editor.value?.type === "models" && Boolean(editor.value.resource.id),
 );
 const { play } = useMotion();
 const displayName = (item) => item?.display_name || item?.name;
@@ -69,7 +72,7 @@ const providerId = computed(() =>
 );
 const providersById = computed(() => new Map(providers.value.map((item) => [item.id, item])));
 const provider = computed(() => providersById.value.get(providerId.value));
-const currentProviderBrand = computed(() => providerBrand(provider.value?.base_url));
+const editorProvider = computed(() => providersById.value.get(editor.value?.resource.provider_ref));
 const showProviders = computed(() => manage.value && !providerId.value);
 const entryType = computed(() => (showProviders.value ? "model_providers" : "models"));
 const providerOptions = computed(() => [
@@ -119,6 +122,8 @@ const entries = computed(() => {
       else if (providerStopped) testDisabledReason = "提供商已停用";
       else if (item.enabled === false) testDisabledReason = "模型已停用";
       const details = [item.category?.toUpperCase() || "LLM"];
+      if (manage.value && item.category === "llm")
+        details.push(item.protocol === "responses" ? "Responses" : "Chat Completions");
       if (providerStopped) details.push("提供商停用");
       if (!manage.value) details.push(displayName(accessProvider) || item.provider_ref);
       return {
@@ -225,26 +230,11 @@ async function removeProvider(item) {
 }
 
 function openEditor(type, item) {
-  editor.value = {
-    type,
-    draft: item ? JSON.parse(JSON.stringify(item)) : createModelDraft(provider.value),
-    secret: "",
-  };
+  editor.value = { type, resource: item ?? createModelDraft(provider.value) };
 }
 
-async function saveEditor(form, dismiss) {
-  const current = editor.value;
-  if (state.saving || !(await validateFields(form)) || editor.value !== current) return;
-  try {
-    const { type, draft, secret } = current;
-    const saved = await saveEntity(type, draft, draft.id, secret);
-    if (saved && editor.value === current) {
-      if (type === "model_providers" && secret) discoverySnapshot.value = null;
-      dismiss(true);
-    }
-  } catch {
-    // The store displays the save error and the draft stays open.
-  }
+function onSaved(_result, credentialsChanged) {
+  if (credentialsChanged) discoverySnapshot.value = null;
 }
 
 const discoveryOpen = ref(false);
@@ -287,13 +277,7 @@ function discoveryEntry(item) {
   if (Number.isSafeInteger(context_length) && context_length > 0) {
     details.push(`上下文 ${context_length.toLocaleString()} tokens`);
   }
-  for (const [key, label] of [
-    ["tool_calling", "工具调用"],
-    ["image_inputs", "图片输入"],
-    ["audio_inputs", "音频输入"],
-    ["video_inputs", "视频输入"],
-    ["pdf_inputs", "PDF 输入"],
-  ]) {
+  for (const [key, label] of modelCapabilities) {
     if (item.capabilities?.[key] === true) details.push(label);
   }
   return {
@@ -442,53 +426,41 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="directory-page">
-    <nav v-if="providerId" class="directory-toolbar" aria-label="模型页面">
-      <RouterLink class="back-link" :to="modelProviderRoute()">← 返回提供商列表</RouterLink>
-      <RouterLink class="back-link" :to="plazaRoute">模型广场</RouterLink>
-    </nav>
-    <header class="page-heading">
-      <div v-if="provider" class="heading-copy">
-        <div class="button-row">
-          <span class="entity-symbol">
-            <img
-              v-if="currentProviderBrand"
-              :src="currentProviderBrand.src"
-              :alt="currentProviderBrand.name"
-              width="20"
-              height="20"
-            />
-            <Icon v-else name="resources" />
-          </span>
-          <h1 :title="displayName(provider)">{{ displayName(provider) }}</h1>
-          <span class="button-row entity-status">
-            <ToggleSwitch
-              label="启用"
-              :model-value="provider.enabled !== false"
-              :disabled="toggling === `model_providers:${provider.id}`"
-              :aria-label="`${displayName(provider)} 启用状态`"
-              @click.prevent="toggle('model_providers', provider, provider.enabled === false)"
-            />
-          </span>
-        </div>
-      </div>
+    <EditorHeading
+      v-if="provider"
+      :entity-id="provider.id"
+      label="模型提供商"
+      :title="displayName(provider)"
+    >
+      <template #navigation>
+        <nav class="provider-nav" aria-label="模型页面">
+          <RouterLink class="back-link" :to="modelProviderRoute()">← 返回提供商列表</RouterLink>
+          <RouterLink class="back-link" :to="plazaRoute">模型广场</RouterLink>
+        </nav>
+      </template>
+      <ToggleSwitch
+        :label="provider.enabled === false ? '已禁用' : '已启用'"
+        :model-value="provider.enabled !== false"
+        :disabled="toggling === `model_providers:${provider.id}`"
+        :aria-label="`${displayName(provider)} 启用状态`"
+        @click.prevent="toggle('model_providers', provider, provider.enabled === false)"
+      />
+      <ResourceReferences :key="provider.id" :entity-id="provider.id" />
+      <UiButton
+        variant="danger"
+        aria-label="删除提供商"
+        :disabled="state.saving"
+        @click="removeProvider(provider)"
+        >删除</UiButton
+      >
+    </EditorHeading>
+    <header v-else class="page-heading">
       <PageHeadingCopy
-        v-else
         eyebrow="MODELS"
         :title="resourceSections.models.label"
         :description="resourceSections.models.description"
       />
-      <div v-if="provider" class="heading-actions">
-        <ResourceReferences :key="provider.id" :entity-id="provider.id" />
-        <UiButton
-          variant="danger"
-          aria-label="删除提供商"
-          :disabled="state.saving"
-          @click="removeProvider(provider)"
-        >
-          删除
-        </UiButton>
-      </div>
-      <div v-else-if="showProviders" class="heading-actions">
+      <div v-if="showProviders" class="heading-actions">
         <RouterLink
           class="ui-button primary"
           :to="{ path: editorPath('models', 'new'), query: { entity: 'model_providers' } }"
@@ -498,66 +470,32 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <p v-if="providerId && !provider" class="empty-state large">提供商不存在。</p>
-    <div v-else :class="{ 'stacked-fields': provider }">
-      <section v-if="provider" class="workspace-card" aria-labelledby="provider-connection-heading">
-        <header class="directory-toolbar">
-          <h2 id="provider-connection-heading">连接概览</h2>
-          <div class="button-row">
-            <UiButton
-              variant="secondary"
-              aria-label="编辑提供商"
-              :disabled="state.saving"
-              @click="openEditor('model_providers', provider)"
-            >
-              编辑
-            </UiButton>
-          </div>
-        </header>
-        <dl>
-          <div>
-            <dt><small>服务地址</small></dt>
-            <dd><TechnicalId label="服务地址" :value="provider.base_url" plain /></dd>
-          </div>
-          <div>
-            <dt><small>模型提供商 ID</small></dt>
-            <dd><TechnicalId label="模型提供商 ID" :value="provider.id" plain /></dd>
-          </div>
-          <div
-            v-for="[label, value] in [
-              ['API Key', provider.api_key_secret_ref ? '已配置' : '未配置'],
-              [
-                '协议适配器',
-                provider.adapter === 'openai_compatible' ? 'OpenAI Compatible' : provider.adapter,
-              ],
-              ['请求超时', `${provider.timeout_seconds} 秒`],
-            ]"
-            :key="label"
-          >
-            <dt>
-              <small>{{ label }}</small>
-            </dt>
-            <dd>{{ value }}</dd>
-          </div>
-          <div>
-            <dt><small>已注册模型 / 全部模型</small></dt>
-            <dd
-              :title="
-                discoverySnapshot
-                  ? `上次探测 ${new Date(discoverySnapshot.discovered_at).toLocaleString()}`
-                  : undefined
-              "
-            >
-              {{ registered.size }} /
-              {{ totalModelCount ?? (discoverySnapshot === undefined ? "读取中" : "待探测") }}
-            </dd>
-          </div>
-        </dl>
-      </section>
-      <section
-        :class="{ 'workspace-card': provider }"
-        :aria-labelledby="provider ? 'provider-models-heading' : undefined"
+    <div v-if="providerId && !provider" class="empty-state large">
+      提供商不存在。
+      <RouterLink class="back-link" :to="modelProviderRoute()">← 返回提供商列表</RouterLink>
+    </div>
+    <div v-else :class="{ 'connection-detail': provider }">
+      <ConnectionOverview
+        v-if="provider"
+        :key="provider.id"
+        :resource="provider"
+        @edit="openEditor('model_providers', provider)"
       >
+        <div>
+          <dt>已注册 / 全部模型</dt>
+          <dd
+            :title="
+              discoverySnapshot
+                ? '上次探测 ' + new Date(discoverySnapshot.discovered_at).toLocaleString()
+                : undefined
+            "
+          >
+            {{ registered.size }} /
+            {{ totalModelCount ?? (discoverySnapshot === undefined ? "读取中" : "待探测") }}
+          </dd>
+        </div>
+      </ConnectionOverview>
+      <section :aria-labelledby="provider ? 'provider-models-heading' : undefined">
         <header v-if="provider" class="directory-toolbar">
           <h2 id="provider-models-heading">模型列表</h2>
           <div class="button-row">
@@ -620,36 +558,29 @@ onBeforeUnmount(() => {
               testDisabledReason,
             } in entries"
             :key="item.id"
+            class="catalog-entry"
             :class="view === 'card' ? 'entity-card' : 'entity-row'"
           >
             <component
-              :is="showProviders ? RouterLink : 'div'"
+              :is="showProviders ? RouterLink : 'button'"
               :to="showProviders ? modelProviderRoute(item.id) : undefined"
-              :aria-label="showProviders ? name : undefined"
-              :title="showProviders ? summary : undefined"
-              class="entity-open"
+              :type="showProviders ? undefined : 'button'"
+              :aria-label="showProviders ? name : '编辑 ' + displayName(item)"
+              :title="showProviders ? summary : displayName(item)"
+              :disabled="!showProviders && state.saving"
+              class="entity-open entity-open-full"
+              @click="!showProviders && openEditor('models', item)"
             >
               <span class="entity-symbol">
                 <img v-if="brand" :src="brand.src" :alt="brand.name" width="20" height="20" />
                 <Icon v-else name="resources" />
               </span>
               <span class="entity-main">
-                <strong :title="name">{{ name }}</strong>
-                <span class="button-row entity-meta">
-                  <small :title="summary">{{ summary }}</small>
-                  <button
-                    v-if="!manage"
-                    type="button"
-                    class="text-button"
-                    :aria-label="`测试 ${displayName(item) || name}`"
-                    :aria-busy="testingModels.has(item.id) || undefined"
-                    :disabled="Boolean(testDisabledReason) || testingModels.has(item.id)"
-                    :title="testDisabledReason || undefined"
-                    @click="testModel(item, accessProvider)"
-                  >
-                    {{ testingModels.has(item.id) ? "测试中" : "测试" }}
-                  </button>
+                <span class="catalog-entry-name">
+                  <strong>{{ name }}</strong>
+                  <Icon name="edit" />
                 </span>
+                <small>{{ summary }}</small>
               </span>
             </component>
             <!-- Reflect the saved state after confirmation. -->
@@ -659,18 +590,27 @@ onBeforeUnmount(() => {
               :aria-label="`${name} 启用状态`"
               @click.prevent="toggle(entryType, item, item.enabled === false)"
             />
-            <div v-if="provider" class="button-row">
-              <UiButton
-                variant="secondary"
-                :disabled="state.saving"
-                @click="openEditor('models', item)"
-              >
-                编辑
-              </UiButton>
-              <UiButton variant="danger" :disabled="state.saving" @click="removeModel(item)">
-                删除
-              </UiButton>
-            </div>
+            <button
+              v-if="!manage"
+              type="button"
+              class="text-button catalog-action"
+              :aria-label="`测试 ${displayName(item) || name}`"
+              :aria-busy="testingModels.has(item.id) || undefined"
+              :disabled="Boolean(testDisabledReason) || testingModels.has(item.id)"
+              :title="testDisabledReason || undefined"
+              @click="testModel(item, accessProvider)"
+            >
+              {{ testingModels.has(item.id) ? "测试中" : "测试" }}
+            </button>
+            <UiButton
+              v-else-if="provider"
+              variant="danger"
+              class="catalog-action"
+              :disabled="state.saving"
+              @click="removeModel(item)"
+            >
+              删除
+            </UiButton>
           </article>
         </div>
         <div v-else ref="results" class="empty-state large">
@@ -679,51 +619,28 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <ModalFrame
+    <ConnectionDialog
       v-if="editor"
+      :type="editor.type"
+      :resource="editor.resource"
       :title="editingModel ? '编辑模型' : editor.type === 'models' ? '添加模型' : '编辑提供商'"
-      :description="displayName(editingModel ? editor.draft : provider)"
-      :dismissible="!state.saving"
+      :description="displayName(editingModel ? editor.resource : provider)"
+      @saved="onSaved"
       @dismiss="editor = null"
     >
-      <template #default="{ dismiss }">
-        <div v-if="editingModel" class="directory-toolbar">
-          <div class="heading-copy">
-            <small>模型 ID</small>
-            <TechnicalId label="模型 ID" :value="editor.draft.id" plain />
-          </div>
-          <div class="button-row">
-            <ResourceReferences :entity-id="editor.draft.id" />
-          </div>
-        </div>
-        <form
-          :id="editorFormId"
-          novalidate
-          @submit.prevent="saveEditor($event.currentTarget, dismiss)"
-        >
-          <ResourceConfigEditor
-            v-model:draft="editor.draft"
-            v-model:secret="editor.secret"
-            :type="editor.type"
-            :creating="!editor.draft.id"
-            :entity-id="editor.draft.id"
-            provider-locked
+      <template v-if="editingModel" #actions="{ draft, validate, closing }">
+        <div class="model-secondary-actions">
+          <ResourceReferences :entity-id="draft.id" />
+          <UiButton
+            :busy="testingModels.has(draft.id)"
+            :disabled="closing || state.saving || !editorProvider"
+            label="测试模型"
+            pending-label="测试中…"
+            @click="async () => (await validate()) && testModel(draft, editorProvider)"
           />
-        </form>
+        </div>
       </template>
-      <template #footer="{ dismiss, closing }">
-        <UiButton :disabled="closing || state.saving" @click="dismiss(false)">取消</UiButton>
-        <UiButton
-          variant="primary"
-          type="submit"
-          :form="editorFormId"
-          :busy="state.saving"
-          :disabled="closing"
-        >
-          保存
-        </UiButton>
-      </template>
-    </ModalFrame>
+    </ConnectionDialog>
 
     <ModalFrame
       v-if="discoveryOpen"
