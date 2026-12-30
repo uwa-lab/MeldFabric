@@ -66,13 +66,13 @@ onBeforeUnmount(() => {
     :aria-labelledby="labelledby"
     :aria-busy="closing"
     @cancel.prevent="dismissible && dismiss()"
-    @click="
-      (event) => {
-        if (dismissible && event.target === dialog) dismiss();
-      }
-    "
   >
-    <div ref="shade" class="dialog-shade" aria-hidden="true" />
+    <div
+      ref="shade"
+      class="dialog-shade"
+      aria-hidden="true"
+      @click.self="dismissible && dismiss()"
+    />
     <div ref="surface" class="dialog-surface" :inert="closing">
       <slot :dismiss="dismiss" :closing="closing" />
     </div>

@@ -15,7 +15,6 @@ dialog::backdrop {
   position: absolute;
   inset: 0;
   background: var(--overlay);
-  pointer-events: none;
 }
 .dialog-surface {
   width: min(720px, calc(100vw - 32px));
