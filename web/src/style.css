@@ -8,6 +8,7 @@
 @import "./styles/operations.css";
 @import "./styles/reconciliation.css";
 @import "./styles/playground.css";
+@import "./styles/markdown.css";
 @import "./styles/overlays-responsive.css";
 @import "./styles/transfer.css";
 @import "./styles/output.css";

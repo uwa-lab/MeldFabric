@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, post, streamSSE } from "../api.js";
+import MarkdownReply, { markdownPreview } from "../components/markdown/MarkdownReply.js";
 import OutputResult from "../components/structured-output/OutputResult.vue";
 import ModalFrame from "../components/ModalFrame.vue";
 import Icon from "../components/Icon.vue";
@@ -41,7 +42,7 @@ const filteredConversations = computed(() => {
   const needle = query.value.trim().toLocaleLowerCase();
   if (!needle) return conversations.value;
   return conversations.value.filter((item) =>
-    [item.title, item.endpoint_name, item.last_message_preview]
+    [item.title, item.endpoint_name, item.preview, item.last_message_preview]
       .filter(Boolean)
       .some((value) => String(value).toLocaleLowerCase().includes(needle)),
   );
@@ -159,7 +160,10 @@ async function loadDirectory() {
     api("/admin/playground/conversations"),
     api("/admin/playground/endpoints"),
   ]);
-  conversations.value = conversationData.items || [];
+  conversations.value = (conversationData.items || []).map((item) => ({
+    ...item,
+    preview: markdownPreview(item.last_message_preview),
+  }));
   endpoints.value = endpointData.items || [];
 }
 
@@ -524,7 +528,7 @@ onUnmounted(() => controller?.abort());
             @click="running && $event.preventDefault()"
           >
             <strong :title="item.title">{{ item.title }}</strong>
-            <span>{{ item.last_message_preview || "尚未发送消息" }}</span>
+            <span>{{ item.preview || "尚未发送消息" }}</span>
             <small>
               <span :title="item.endpoint_name">{{ item.endpoint_name }}</span>
               <time>{{ formatTime(item.updated_at, true) }}</time>
@@ -590,14 +594,14 @@ onUnmounted(() => controller?.abort());
                     v-if="message.payload?.structured_output != null"
                     :message="message"
                   />
-                  <p
-                    v-else
-                    :class="{
-                      streaming: message.role === 'assistant' && streamingMessageId === message.id,
-                    }"
-                  >
-                    {{ message.content || (running ? "正在生成…" : "") }}
-                  </p>
+                  <MarkdownReply
+                    v-else-if="message.role === 'assistant'"
+                    :text="
+                      message.content || (streamingMessageId === message.id ? '正在生成…' : '')
+                    "
+                    :streaming="streamingMessageId === message.id"
+                  />
+                  <p v-else>{{ message.content }}</p>
                 </div>
               </template>
 

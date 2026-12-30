@@ -1,0 +1,173 @@
+/* Assistant prose. Keep user messages, tool traces and structured data literal. */
+.reply-markdown {
+  width: 100%;
+  min-width: 0;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+  font-size: var(--font-15);
+}
+.reply-markdown:empty {
+  display: none;
+}
+.reply-markdown :where(p, ol, ul, blockquote, h1, h2, h3, h4, h5, h6, hr) {
+  margin: 0;
+}
+.reply-markdown > * + *,
+.reply-markdown blockquote > * + *,
+.reply-markdown li > p + p {
+  margin-top: 0.85em;
+}
+.reply-markdown :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.45;
+  letter-spacing: 0;
+  font-weight: 600;
+  font-size: var(--font-15);
+}
+.reply-markdown :is(h1, h2, h3, h4, h5, h6):not(:first-child) {
+  margin-top: 1.25em;
+}
+.reply-markdown :is(h1, h2, h3, h4, h5, h6) + * {
+  margin-top: 0.45em;
+}
+.reply-markdown h1 {
+  font-size: var(--font-22);
+}
+.reply-markdown h2 {
+  font-size: var(--font-18);
+}
+.reply-markdown h3 {
+  font-size: var(--font-17);
+}
+.reply-markdown :is(ul, ol) {
+  padding-inline-start: 1.6em;
+}
+.reply-markdown li {
+  padding-inline-start: 0.2em;
+}
+.reply-markdown li + li,
+.reply-markdown li > :is(ul, ol, .reply-code, .reply-table) {
+  margin-top: 0.35em;
+}
+.reply-markdown li::marker {
+  color: var(--nav-ink);
+}
+.reply-markdown a {
+  text-decoration: underline;
+  text-decoration-color: var(--control-focus);
+  text-underline-offset: 3px;
+}
+.reply-markdown a:is(:hover, :focus-visible) {
+  text-decoration-color: var(--ink);
+}
+.reply-markdown blockquote {
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--line-strong);
+  color: var(--nav-ink);
+}
+.reply-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin-block: 1.25em;
+}
+.reply-markdown code {
+  font-size: var(--font-13);
+}
+.reply-markdown :not(pre) > code {
+  white-space: break-spaces;
+  background: var(--hover);
+}
+.reply-table {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+.reply-table table {
+  width: 100%;
+  border-spacing: 0;
+  line-height: 1.6;
+  text-align: left;
+  font-size: var(--font-14);
+}
+.reply-table :is(th, td) {
+  min-width: 6.5em;
+  padding: 9px 13px;
+  vertical-align: top;
+}
+.reply-table th {
+  background: var(--soft);
+  font-weight: 600;
+}
+.reply-table td {
+  border-top: 1px solid var(--line);
+}
+.reply-table .align-center {
+  text-align: center;
+}
+.reply-table .align-right {
+  text-align: right;
+}
+.reply-code {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--soft);
+  border-radius: var(--radius-lg);
+}
+.reply-code header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 16px;
+  color: var(--nav-ink);
+  font-size: var(--font-12);
+}
+.reply-code header span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reply-code .ui-button {
+  flex: none;
+  font-size: var(--font-12);
+  min-height: 26px;
+  padding: 3px 8px;
+}
+.reply-code pre {
+  overflow-x: auto;
+  margin: 0;
+  padding: 10px 16px 16px;
+  tab-size: 4;
+  white-space: pre;
+}
+.reply-code pre code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  line-height: 1.65;
+  overflow-wrap: normal;
+}
+.reply-code :is(.hljs-comment, .hljs-quote, .hljs-meta) {
+  color: var(--muted);
+}
+.reply-code :is(.hljs-keyword, .hljs-type, .hljs-tag, .hljs-selector-tag) {
+  color: var(--ink);
+  font-weight: 700;
+}
+.reply-code :is(.hljs-string, .hljs-attr, .hljs-addition) {
+  color: var(--success);
+}
+.reply-code :is(.hljs-number, .hljs-literal, .hljs-title, .hljs-built_in) {
+  color: var(--warning);
+}
+.reply-code .hljs-deletion {
+  color: var(--danger);
+}
+@media (max-width: 780px) {
+  .reply-markdown {
+    font-size: var(--font-14);
+  }
+  .reply-table :is(th, td) {
+    padding: 7px 10px;
+  }
+}

@@ -239,6 +239,10 @@
 .timeline-entry.user .message-copy {
   align-items: flex-end;
 }
+.timeline-entry.assistant .message-copy {
+  flex: 1;
+  max-width: none;
+}
 .message-copy > header {
   display: flex;
   align-items: center;
@@ -268,7 +272,8 @@
   background: var(--ink);
   color: var(--white);
 }
-.timeline-entry.assistant .message-copy > p.streaming::after {
+.reply-markdown.streaming > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.reply-markdown.streaming > :is(ul, ol):last-child > li:last-child::after {
   width: 2px;
   height: 1em;
   display: inline-block;

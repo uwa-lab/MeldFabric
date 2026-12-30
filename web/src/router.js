@@ -9,7 +9,6 @@ import PoolLayout from "./views/PoolLayout.vue";
 import DiagnosticsView from "./views/DiagnosticsView.vue";
 import SystemView from "./views/SystemView.vue";
 import DeveloperDocsView from "./views/DeveloperDocsView.vue";
-import PlaygroundView from "./views/PlaygroundView.vue";
 import NotFoundView from "./views/NotFoundView.vue";
 import { extensionSections, resourceSections } from "./domain/metadata.js";
 
@@ -64,7 +63,7 @@ export const router = createRouter({
     {
       path: "/playground/:conversationId?",
       name: "playground",
-      component: PlaygroundView,
+      component: () => import("./views/PlaygroundView.vue"),
       meta: { contentLayout: "workspace" },
     },
     {

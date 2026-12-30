@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from "vue";
 import { notify } from "../../store.js";
+import MarkdownReply from "../markdown/MarkdownReply.js";
 
 const props = defineProps({ message: { type: Object, required: true } });
 const output = computed(() => props.message.payload.structured_output);
@@ -24,7 +25,7 @@ async function copy() {
 }
 </script>
 <template>
-  <p v-if="prose">{{ prose }}</p>
+  <MarkdownReply v-if="prose" :text="prose" />
   <section class="output-result">
     <header>
       <strong>结构化结果</strong><UiButton variant="ghost" @click="copy">复制 JSON</UiButton>

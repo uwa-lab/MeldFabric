@@ -18,7 +18,7 @@ def observe_stream(page, expected):
                 state.pending ||= !!pending?.checkVisibility({checkVisibilityCSS: true});
                 state.loading ||= !!chat.querySelector('.chat-loading');
                 const text = chat.querySelector(
-                    '.timeline-entry.assistant:not(.stream-pending) .message-copy > p'
+                    '.timeline-entry.assistant:not(.stream-pending) .reply-markdown'
                 )?.textContent?.trim() || '';
                 state.partial ||= !!text && text !== expected && expected.startsWith(text);
             }).observe(chat, { childList: true, subtree: true, characterData: true });
@@ -103,7 +103,7 @@ def test_playground_creates_streams_reopens_and_deletes_history(
         user_avatar = user_entry.locator(".speaker-mark").bounding_box()
         user_bubble = user_entry.locator(".message-copy > p").bounding_box()
         assistant_avatar = assistant_entry.locator(".speaker-mark").bounding_box()
-        assistant_copy = assistant_entry.locator(".message-copy > p").bounding_box()
+        assistant_copy = assistant_entry.locator(".reply-markdown").bounding_box()
         assert all(
             item is not None
             for item in (user_avatar, user_bubble, assistant_avatar, assistant_copy)
@@ -126,7 +126,7 @@ def test_playground_creates_streams_reopens_and_deletes_history(
             == "rgb(255, 255, 255)"
         )
         assert (
-            assistant_entry.locator(".message-copy > p").evaluate(
+            assistant_entry.locator(".reply-markdown").evaluate(
                 "element => getComputedStyle(element).backgroundColor"
             )
             == "rgba(0, 0, 0, 0)"
@@ -192,8 +192,76 @@ def test_playground_streams_multiagent_node_output_before_run_finishes(
         composer.fill("stream the team answer")
         page.get_by_role("button", name="发送").click()
         expect(
-            page.locator(".timeline-entry.assistant:not(.stream-pending) .message-copy > p")
+            page.locator(".timeline-entry.assistant:not(.stream-pending) .reply-markdown")
         ).to_have_text(expected)
         expect(page.locator(".stream-pending")).to_have_count(0)
         state = page.evaluate("window.streamState")
         assert state["pending"] and state["partial"], state
+
+
+def test_playground_streams_markdown_and_reopens_it_safely(tmp_path, admin_page) -> None:
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="browser-admin", debug=False)
+    answer = """## 清单
+
+**材料** 和 `deadline`
+
+- 明细
+- 报告
+
+> 示例
+
+| 项目 | 单位 | 材料 | 周期 |
+| --- | --- | --- | ---: |
+| 研发 | 企业 | 明细 | 7 天 |
+
+~~~python
+print("<example>")
+~~~
+
+[说明](https://example.com/docs) ![图片](https://example.com/image)
+<img src=x onerror="window.injected=true"> [无效](javascript:alert(1))
+"""
+    model = ScriptedStrandsModel(lambda *_: answer)
+    with admin_page(kit, model, include_orchestrations=False) as (page, origin):
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        page.goto(origin + "/admin/ui/playground")
+        page.get_by_label("管理员 Key").fill("browser-admin")
+        page.get_by_role("button", name="进入工作台").click()
+        page.get_by_role("button", name="选择端点").click()
+        page.locator(".endpoint-picker > button").first.click()
+        page.get_by_role("button", name="创建会话").click()
+
+        page.locator(".message-timeline").evaluate(
+            """pane => new MutationObserver(() => {
+                if (pane.querySelector('.reply-markdown.streaming strong')) window.sawBold = true;
+            }).observe(pane, {childList: true, subtree: true})"""
+        )
+        composer = page.locator(".composer-surface textarea")
+        composer.fill("**用户原文**")
+        composer.press("Enter")
+        reply = page.locator(".timeline-entry.assistant .reply-markdown:not(.streaming)")
+        expect(reply.locator("h2")).to_have_text("清单")
+        assert page.evaluate("window.sawBold")
+        expect(page.locator(".timeline-entry.user .message-copy > p")).to_have_text("**用户原文**")
+        expect(reply.locator("p code")).to_have_text("deadline")
+        expect(reply.locator("li")).to_have_text(["明细", "报告"])
+        expect(reply.locator("blockquote")).to_have_text("示例")
+        expect(reply.locator("td").last).to_have_css("text-align", "right")
+        expect(reply.locator(".hljs-string")).to_have_text('"<example>"')
+        expect(reply.get_by_role("link", name="说明")).to_have_attribute(
+            "href", "https://example.com/docs"
+        )
+        expect(reply.locator("img, script, a[href^='javascript:']")).to_have_count(0)
+        expect(reply).to_contain_text("<img src=x")
+        reply.get_by_role("button", name="复制", exact=True).click()
+        expect(reply.get_by_role("button", name="已复制")).to_be_visible()
+        assert page.evaluate("navigator.clipboard.readText()").strip() == 'print("<example>")'
+
+        page.reload()
+        expect(reply.locator("strong")).to_have_text("材料")
+        expect(page.locator(".conversation-list > a > span")).to_contain_text(
+            "清单 材料 和 deadline"
+        )
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert reply.locator(".reply-table").evaluate("e => e.scrollWidth > e.clientWidth")
+        assert page.locator(".message-timeline").evaluate("e => e.scrollWidth === e.clientWidth")
