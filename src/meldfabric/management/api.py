@@ -581,6 +581,7 @@ def create_management_app(
     def overview():
         config = agent_kit.config
         return {
+            "package_version": __version__,
             "workspace": config.workspace.model_dump(mode="json"),
             "counts": {
                 "agents": len(config.agents),

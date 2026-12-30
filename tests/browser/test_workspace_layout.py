@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from playwright.sync_api import expect
 
+from meldfabric import __version__
 from tests.support.strands_model import ScriptedStrandsModel
 from tests.support.workspace import prepare_test_kit
 
@@ -33,6 +34,7 @@ def test_main_content_retains_scroll_end_spacing_and_reference_scrolls_to_viewpo
         page.get_by_label("管理员 Key").fill("layout-admin")
         page.get_by_role("button", name="进入工作台").click()
         expect(page.locator(".main-scroll")).to_be_visible()
+        expect(page.locator(".sidebar .brand-version")).to_have_text(f"v{__version__}")
         for route, selector in routes:
             link = page.locator(f'.primary-nav a[href="/admin/ui{route}"]')
             if link.count():

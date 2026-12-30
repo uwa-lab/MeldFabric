@@ -193,7 +193,17 @@ onUnmounted(() => {
     <aside class="sidebar" :class="{ open: mobileMenu }">
       <div class="brand">
         <BrandMark />
-        <div class="brand-copy"><strong>MeldFabric</strong><small>管理控制台</small></div>
+        <div class="brand-copy">
+          <strong>MeldFabric</strong>
+          <span
+            v-if="state.overview?.package_version"
+            class="brand-version"
+            :title="state.overview.package_version"
+          >
+            v{{ state.overview.package_version }}
+          </span>
+          <small>管理控制台</small>
+        </div>
       </div>
       <nav class="primary-nav" aria-label="主导航">
         <section v-for="group in groups" :key="group.label" class="nav-group">

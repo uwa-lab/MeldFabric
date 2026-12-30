@@ -82,14 +82,29 @@
   padding: 4px 7px;
 }
 .brand-copy {
-  display: flex;
-  flex-direction: column;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 1px 7px;
   line-height: 1.25;
 }
 .brand-copy strong {
   font-size: var(--font-13);
 }
 .brand-copy small {
+  grid-column: 1 / -1;
+  font-size: var(--font-11);
+}
+.brand-version {
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  background: var(--selected);
+  color: var(--nav-ink);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--font-11);
 }
 .primary-nav {
