@@ -49,6 +49,26 @@
 .resource-outlet {
   min-width: 0;
 }
+@media (max-width: 1030px) {
+  .resource-pool {
+    display: block;
+  }
+  .resource-pool .pool-navigation {
+    position: static;
+    max-height: none;
+    margin-bottom: 24px;
+  }
+  .resource-pool .pool-navigation nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .resource-pool .pool-navigation nav a {
+    white-space: nowrap;
+  }
+  .resource-pool .pool-navigation nav a small {
+    display: none;
+  }
+}
 .directory-page {
   width: 100%;
 }

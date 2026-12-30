@@ -321,21 +321,6 @@ dialog::backdrop {
   .breadcrumb-separator {
     display: none;
   }
-  .pool-page {
-    display: block;
-  }
-  .pool-navigation {
-    position: static;
-    max-height: none;
-    margin-bottom: 24px;
-  }
-  .pool-navigation nav {
-    flex-direction: row;
-    overflow-x: auto;
-  }
-  .pool-navigation nav a {
-    min-width: 140px;
-  }
   .stat-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -352,8 +337,7 @@ dialog::backdrop {
     border-bottom: 0;
   }
   .page-heading,
-  .welcome-heading,
-  .editor-title-row {
+  .welcome-heading {
     align-items: stretch;
     flex-direction: column;
   }

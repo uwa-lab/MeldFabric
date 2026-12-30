@@ -21,12 +21,13 @@
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 24px;
+  gap: 14px 24px;
+  flex-wrap: wrap;
   margin-top: 14px;
 }
 .editor-title-row > div:first-child {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 310px;
 }
 .editor-title-row h1 {
   overflow: hidden;
@@ -34,7 +35,8 @@
   white-space: nowrap;
 }
 .editor-title-row .heading-actions {
-  flex: none;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .editor-title-row > div:first-child > .technical-id {
   max-width: min(520px, 100%);

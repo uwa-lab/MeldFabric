@@ -19,7 +19,7 @@ const base = computed(() => (props.group === "extensions" ? "/extensions" : "/re
 </script>
 
 <template>
-  <div class="page pool-page">
+  <div class="page pool-page resource-pool">
     <aside class="pool-navigation">
       <header>
         <p class="eyebrow">
