@@ -239,8 +239,11 @@ def test_provider_is_saved_then_discovers_and_registers_models(
             list_view.click()
             expect(beta_test).to_have_text("测试中")
         finally:
-            pending_test.pop().fulfill(json={"ok": True, "dimensions": 768})
-        expect(page.get_by_text("「公司服务/chat-beta」测试通过 · 向量维度 768")).to_be_visible()
+            pending_test.pop().fulfill(json={"ok": True, "duration_ms": 246, "dimensions": 768})
+        expect(
+            page.get_by_text("「公司服务/chat-beta」测试通过 · 响应延迟 246 ms · 向量维度 768")
+        ).to_be_visible()
+        expect(model_edit).not_to_be_visible()
         expect(beta_test).to_be_enabled()
 
         save_url = f"{origin}/admin/resources/models/{beta_id}"

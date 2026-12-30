@@ -1685,6 +1685,7 @@ def create_management_app(
         result = await probe_model(
             agent_kit.model_adapters, payload.resource, payload.model, api_key=api_key
         )
+        duration_ms = elapsed_ms(started)
         outcome = "succeeded" if result["ok"] else "failed"
         log_event(
             "Model",
@@ -1692,9 +1693,9 @@ def create_management_app(
             level=logging.INFO if result["ok"] else logging.WARNING,
             id=payload.model.id,
             code=result.get("error", {}).get("code"),
-            duration_ms=elapsed_ms(started),
+            duration_ms=duration_ms,
         )
-        return result
+        return {**result, "duration_ms": duration_ms}
 
     @app.post(
         "/admin/resources/skill-sources/{source_id}/scan",

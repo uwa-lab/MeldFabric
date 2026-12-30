@@ -213,6 +213,7 @@ def test_auxiliary_models_preview_and_invoke_configured_provider(tmp_path, monke
                 json={"resource": provider, "model": model},
             ).json()
             assert result["ok"] and result[field] == value, result
+            assert isinstance(result["duration_ms"], int) and result["duration_ms"] >= 0
 
         client.portal.call(
             partial(kit.aapply_latest_config, expected_generation=kit.config.config_generation)

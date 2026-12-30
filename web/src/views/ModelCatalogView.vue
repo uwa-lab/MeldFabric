@@ -142,13 +142,16 @@ async function testModel(model, resource) {
       resource,
       model,
     });
-    if (!result?.ok) throw new Error(result?.error?.message || "");
-    const details = [`${name}测试通过`];
+    const details = [`${name}${result.ok ? "测试通过" : "测试失败"}`];
+    if (Number.isFinite(result.duration_ms)) {
+      details.push(`${result.ok ? "响应延迟" : "耗时"} ${result.duration_ms} ms`);
+    }
+    if (result.error?.message) details.push(result.error.message);
     if (Number.isInteger(result.dimensions)) details.push(`向量维度 ${result.dimensions}`);
     if (Number.isInteger(result.ranked_documents)) {
       details.push(`排序文档数 ${result.ranked_documents}`);
     }
-    notify(details.join(" · "));
+    notify(details.join(" · "), !result.ok);
   } catch (error) {
     notify([`${name}测试失败`, error.message].filter(Boolean).join(" · "), true);
   } finally {
