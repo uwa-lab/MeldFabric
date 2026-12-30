@@ -6,6 +6,7 @@ import { fieldsOf } from "./schema.js";
 const props = defineProps({
   schema: { type: Object, required: true },
   editable: Boolean,
+  nameLabel: { type: String, default: "字段名" },
 });
 defineEmits(["edit", "source"]);
 const folded = ref(new Set());
@@ -33,7 +34,7 @@ function toggle(entry) {
 <template>
   <div class="output-fields" :class="{ editable }">
     <div class="output-row output-column-names">
-      <span>字段名</span>
+      <span>{{ nameLabel }}</span>
       <span>类型</span>
       <span>说明与约束</span>
     </div>

@@ -37,6 +37,8 @@ export async function parseOutput(kind, source) {
 }
 
 function typeLabel(schema) {
+  if (Array.isArray(schema?.type))
+    return schema.type.map((type) => typeLabel({ type })).join(" / ");
   if (schema?.type === "array")
     return schema.items?.type ? typeLabel(schema.items) + "数组" : "数组";
   if (schema?.anyOf) return schema.anyOf.map(typeLabel).join(" / ");
@@ -103,7 +105,11 @@ export function fieldsOf(schema, path = []) {
       variants.some((item) => item.type !== "null" && !item.anyOf) &&
       Object.keys(original).every((key) => key === "anyOf" || annotations.includes(key));
     const index = nullable ? variants.findIndex((item) => item.type !== "null") : -1;
-    const field = nullable ? { ...variants[index], ...original } : original;
+    const field = nullable
+      ? { ...variants[index], ...original }
+      : typeof original === "boolean"
+        ? {}
+        : original;
     if (nullable) {
       delete field.anyOf;
       if (!Object.hasOwn(original, "default")) delete field.default;

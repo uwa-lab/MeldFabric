@@ -21,7 +21,10 @@ import EndpointConfigEditor from "../components/EndpointConfigEditor.vue";
 import ResourceConfigEditor from "../components/ResourceConfigEditor.vue";
 import ResourceReferences from "../components/ResourceReferences.vue";
 import ModalFrame from "../components/ModalFrame.vue";
-import TechnicalId from "../components/TechnicalId.vue";
+import EditorHeading from "../components/EditorHeading.vue";
+import ConnectionDialog from "../components/connections/ConnectionDialog.vue";
+import ConnectionOverview from "../components/connections/ConnectionOverview.vue";
+import McpTools from "../components/connections/McpTools.vue";
 
 const props = defineProps({ type: String, id: String });
 const route = useRoute();
@@ -208,10 +211,15 @@ function defaultEntity(type) {
   return clone(defaults[type]);
 }
 
-const existing = creating.value
-  ? null
-  : collection(effectiveType.value).find((item) => item.id === props.id);
-const draft = ref(existing ? clone(existing) : defaultEntity(effectiveType.value));
+const existing = computed(() =>
+  creating.value ? null : collection(effectiveType.value).find((item) => item.id === props.id),
+);
+const mcpDetail = computed(() => effectiveType.value === "mcp_servers" && !creating.value);
+const editingConnection = ref(false);
+const draft = ref(
+  creating.value ? defaultEntity(effectiveType.value) : clone(existing.value ?? null),
+);
+const entity = computed(() => (mcpDetail.value ? existing.value : draft.value));
 const returnTo = computed(() => {
   if (props.type !== "models") return listPath(props.type);
   if (effectiveType.value === "model_providers") return modelProviderRoute();
@@ -223,7 +231,7 @@ watch(draft, (value) => setEditorDirty(JSON.stringify(value) !== initial.value),
 const title = computed(() =>
   creating.value
     ? `创建${labels[effectiveType.value] || "配置"}`
-    : draft.value.display_name || draft.value.name,
+    : entity.value.display_name || entity.value.name,
 );
 
 async function save() {
@@ -277,7 +285,7 @@ async function showSavedEntity(result) {
 }
 
 async function remove() {
-  const name = draft.value.display_name || draft.value.name;
+  const name = entity.value.display_name || entity.value.name;
   const retained = effectiveType.value === "agents" ? "会话快照和长期记忆将保留。" : "";
   const ok = await confirmAction(`删除「${name}」并解除相关挂载。${retained}`, {
     title: "永久删除配置？",
@@ -307,43 +315,48 @@ onBeforeUnmount(() => setEditorDirty(false));
 
 <template>
   <div class="route-view">
-    <div v-if="draft" class="entity-editor-page">
-      <header class="editor-heading">
-        <button type="button" class="back-link" @click="router.push(returnTo)">
-          ← {{ type === "models" ? "返回模型提供商" : "返回列表" }}
-        </button>
-        <div class="editor-title-row">
-          <div>
-            <p class="eyebrow">
-              {{ (labels[effectiveType] || effectiveType).toUpperCase() }}
-            </p>
-            <h1 :title="title">{{ title }}</h1>
-            <TechnicalId
-              v-if="!creating"
-              :label="`${labels[effectiveType] || effectiveType} ID`"
-              :value="id"
-            />
-          </div>
-          <div class="heading-actions">
-            <UiButton
-              v-if="!creating && effectiveType === 'agents'"
-              variant="secondary"
-              @click="showTopology"
-              >查看拓扑</UiButton
-            >
-            <ResourceReferences v-if="!creating" :key="id" :entity-id="id" />
-            <UiButton
-              v-if="!creating && effectiveType !== 'tools'"
-              variant="danger"
-              :disabled="state.saving"
-              @click="remove"
-              >删除</UiButton
-            >
-            <UiButton variant="primary" :busy="state.saving" @click="save">保存</UiButton>
-          </div>
-        </div>
-      </header>
-      <form ref="form" novalidate @submit.prevent="save">
+    <div v-if="entity" class="entity-editor-page">
+      <EditorHeading
+        :title="title"
+        :label="labels[effectiveType] || effectiveType"
+        :entity-id="creating ? null : id"
+      >
+        <template #navigation>
+          <button type="button" class="back-link" @click="router.push(returnTo)">
+            ← {{ type === "models" ? "返回模型提供商" : "返回列表" }}
+          </button>
+        </template>
+        <UiButton
+          v-if="!creating && effectiveType === 'agents'"
+          variant="secondary"
+          @click="showTopology"
+          >查看拓扑</UiButton
+        >
+        <ResourceReferences v-if="!creating" :key="id" :entity-id="id" />
+        <UiButton
+          v-if="!creating && effectiveType !== 'tools'"
+          variant="danger"
+          :disabled="state.saving"
+          @click="remove"
+          >删除</UiButton
+        >
+        <UiButton v-if="!mcpDetail" variant="primary" :busy="state.saving" @click="save"
+          >保存</UiButton
+        >
+      </EditorHeading>
+      <div v-if="mcpDetail" class="connection-detail">
+        <ConnectionOverview :resource="entity" mcp @edit="editingConnection = true" />
+        <McpTools :server="entity" />
+        <ConnectionDialog
+          v-if="editingConnection"
+          title="编辑连接"
+          :description="title"
+          type="mcp_servers"
+          :resource="entity"
+          @dismiss="editingConnection = false"
+        />
+      </div>
+      <form v-else ref="form" novalidate @submit.prevent="save">
         <AgentConfigEditor v-if="effectiveType === 'agents'" v-model:draft="draft" />
         <OrchestrationConfigEditor
           v-else-if="effectiveType === 'orchestrations'"

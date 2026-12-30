@@ -581,12 +581,6 @@
   place-items: center;
   border: 0;
 }
-.model-capability-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 26px 32px;
-  margin-top: 7px;
-}
 .operation-result {
   margin-top: 18px;
   padding: 14px;
@@ -606,8 +600,7 @@
   font-size: var(--font-12);
 }
 @container (max-width: 700px) {
-  .settings-group,
-  .model-capability-grid {
+  .settings-group {
     grid-template-columns: 1fr;
   }
 }

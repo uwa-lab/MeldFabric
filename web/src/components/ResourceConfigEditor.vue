@@ -2,22 +2,20 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { post } from "../api.js";
 import { toolNamePattern } from "../formValidation.js";
-import { modelCategories } from "../domain/metadata.js";
 import { collection, notify, state, storageOptions } from "../store.js";
 import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import SelectControl from "./SelectControl.vue";
 import ConfigSchemaForm from "./ConfigSchemaForm.vue";
 import StructuredSettings from "./StructuredSettings.vue";
-import JsonValues from "./json-values/JsonValues.vue";
-import { openContainer } from "../domain/jsonValues.js";
+import ModelEditor from "./connections/ModelEditor.vue";
+import ConnectionEditor from "./connections/ConnectionEditor.vue";
 import ToolDescriptionEditor from "./ToolDescriptionEditor.vue";
 import ConfigurationModes from "./ConfigurationModes.vue";
 
 const props = defineProps({
   type: String,
   creating: Boolean,
-  providerLocked: Boolean,
   entityId: String,
   secret: String,
 });
@@ -41,11 +39,6 @@ function setRemoteAuth(kind) {
   emit("update:secret", "");
 }
 
-const options = (items) =>
-  items
-    .filter((item) => item.enabled !== false)
-    .map((item) => ({ value: item.id, label: item.display_name || item.name }));
-const providerOptions = computed(() => options(collection("model_providers")));
 const databaseOptions = computed(storageOptions);
 const remoteCredentialRequired = computed(
   () =>
@@ -59,19 +52,6 @@ const databaseOptionSchema = computed(
     structuredSchemas.value.json_object ||
     {},
 );
-const selectedProvider = computed(() =>
-  collection("model_providers").find((item) => item.id === draft.value.provider_ref),
-);
-const modelParametersSchema = computed(
-  () =>
-    structuredSchemas.value.model_parameters?.[selectedProvider.value?.adapter] ||
-    structuredSchemas.value.json_object ||
-    {},
-);
-const stringMapSchema = {
-  type: "object",
-  additionalProperties: { type: "string" },
-};
 const registeredDefinitions = (kind) => state.features?.code_registrations?.[kind] || [];
 const registrationOptions = (kind) =>
   registeredDefinitions(kind).map((item) => ({
@@ -154,7 +134,7 @@ const resultFacts = computed(() => {
           value.every((item) => ["string", "number", "boolean"].includes(typeof item))),
     )
     .map(([key, value]) => [
-      { dimensions: "向量维度", ranked_documents: "排序文档数" }[key] || key.replaceAll("_", " "),
+      key.replaceAll("_", " "),
       Array.isArray(value) ? value.join("、") : String(value),
     ]);
 });
@@ -164,19 +144,8 @@ async function testCurrent(silent = false) {
   try {
     if (props.type === "databases")
       result.value = await post(`/admin/resources/databases/${props.entityId}/test`);
-    if (props.type === "mcp_servers")
-      result.value = await post(`/admin/resources/mcp-servers/${props.entityId}/test`);
     if (props.type === "skill_sources")
       result.value = await post(`/admin/resources/skill-sources/${props.entityId}/scan`);
-    if (props.type === "models") {
-      const provider = collection("model_providers").find(
-        (item) => item.id === draft.value.provider_ref,
-      );
-      result.value = await post("/admin/resources/model-providers/test-preview", {
-        resource: provider,
-        model: draft.value,
-      });
-    }
     if (!silent) {
       if (props.type === "databases")
         notify(
@@ -184,21 +153,6 @@ async function testCurrent(silent = false) {
             ? `数据库连接正常${result.value?.capabilities?.length ? ` · ${result.value.capabilities.join("、")}` : ""}`
             : result.value?.error || "Database connection test failed",
           !result.value?.reachable,
-        );
-      if (props.type === "mcp_servers")
-        notify(
-          result.value?.error ||
-            (result.value?.reachable
-              ? `MCP 连接正常 · 发现 ${result.value.tools?.length || 0} 个工具`
-              : "MCP 连接失败"),
-          !result.value?.reachable || Boolean(result.value?.error),
-        );
-      if (props.type === "models")
-        notify(
-          result.value?.ok
-            ? "模型请求测试通过"
-            : result.value?.error?.message || "模型请求测试失败",
-          !result.value?.ok,
         );
       if (props.type === "skill_sources")
         notify(
@@ -274,7 +228,16 @@ onMounted(() => {
 
 <template>
   <div class="resource-editor-form">
-    <section v-if="type !== 'models' || !providerLocked" class="editor-panel">
+    <ConnectionEditor
+      v-if="type === 'model_providers' || type === 'mcp_servers'"
+      v-model:draft="draft"
+      :secret="secret"
+      @update:secret="emit('update:secret', $event)"
+      :creating="creating"
+      :mcp="type === 'mcp_servers'"
+    />
+    <ModelEditor v-else-if="type === 'models'" v-model:draft="draft" />
+    <section v-else class="editor-panel">
       <div class="stacked-fields">
         <label
           ><span>名称<RequiredMark v-if="type !== 'tools'" /></span
@@ -292,162 +255,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section v-if="type === 'model_providers'" class="editor-panel">
-      <ConfigurationModes v-model="configurationMode" advanced-label="自定义 Header">
-        <template #basic>
-          <div class="settings-group">
-            <SettingRow
-              title="服务地址"
-              description="兼容 OpenAI API 的基础 URL，例如 https://example.com/v1。"
-              required
-              ><input v-model="draft.base_url" class="field control-wide" type="url" required
-            /></SettingRow>
-            <SettingRow title="协议适配器"
-              ><SelectControl
-                v-model="draft.adapter"
-                :options="[{ value: 'openai_compatible', label: 'OpenAI Compatible' }]"
-            /></SettingRow>
-            <SettingRow title="请求超时（秒）" description="用于发现模型，也是模型请求的默认超时。"
-              ><input
-                v-model.number="draft.timeout_seconds"
-                class="field compact-control"
-                type="number"
-                required
-                min="1"
-            /></SettingRow>
-            <SettingRow
-              title="API Key"
-              :description="draft.api_key_secret_ref ? '留空沿用已保存的 Key。' : undefined"
-              ><input
-                :value="secret"
-                class="field control-wide"
-                type="password"
-                placeholder="输入新凭据"
-                @input="emit('update:secret', $event.target.value)"
-            /></SettingRow>
-          </div>
-        </template>
-        <template #advanced>
-          <StructuredSettings v-model="draft.headers" :schema="stringMapSchema" headerless />
-        </template>
-      </ConfigurationModes>
-    </section>
-
-    <section v-else-if="type === 'models'" class="editor-panel">
-      <div class="settings-group">
-        <SettingRow title="模型类别" required>
-          <SelectControl v-model="draft.category" :options="modelCategories" required />
-        </SettingRow>
-        <SettingRow v-if="creating && !providerLocked" title="模型服务商">
-          <SelectControl v-model="draft.provider_ref" :options="providerOptions" required />
-        </SettingRow>
-        <SettingRow title="服务商模型 ID" required
-          ><input v-model="draft.model_name" class="field control-wide" required
-        /></SettingRow>
-      </div>
-      <Disclosure v-if="draft.category === 'llm'">
-        <template #title>推理设置</template>
-        <div class="settings-group">
-          <SettingRow title="调用接口" description="根据模型提供商的接口选择。">
-            <SelectControl
-              :model-value="draft.protocol || 'chat_completions'"
-              :options="[
-                { value: 'chat_completions', label: '标准对话接口' },
-                { value: 'responses', label: 'Responses API' },
-              ]"
-              @update:model-value="draft.protocol = $event"
-            />
-          </SettingRow>
-          <SettingRow title="温度" description="留空使用服务商默认值。"
-            ><input
-              v-model.number="draft.temperature"
-              class="field compact-control"
-              type="number"
-              min="0"
-              max="2"
-              step="0.1"
-          /></SettingRow>
-          <SettingRow title="Top P" description="留空使用服务商默认值。"
-            ><input
-              v-model.number="draft.top_p"
-              class="field compact-control"
-              type="number"
-              min="0"
-              max="1"
-              step="0.05"
-          /></SettingRow>
-          <SettingRow title="请求超时" description="留空继承模型服务商设置。"
-            ><input
-              v-model.number="draft.timeout_seconds"
-              class="field compact-control"
-              type="number"
-              min="0.1"
-              step="0.1"
-          /></SettingRow>
-          <SettingRow title="最大重试" description="留空使用模型适配器默认值。"
-            ><input
-              v-model.number="draft.max_retries"
-              class="field compact-control"
-              type="number"
-              min="0"
-          /></SettingRow>
-        </div>
-        <div class="section-divider" />
-        <div class="subsection-heading">
-          <div>
-            <h3>显式能力</h3>
-            <UiDescription>未确认的能力可保留为「未知」。</UiDescription>
-          </div>
-        </div>
-        <div class="model-capability-grid">
-          <SettingRow
-            v-for="[field, label] in [
-              ['tool_calling', '工具调用'],
-              ['image_inputs', '图片输入'],
-              ['audio_inputs', '语音输入'],
-              ['video_inputs', '视频输入'],
-              ['pdf_inputs', 'PDF 输入'],
-            ]"
-            :key="field"
-            :title="label"
-            ><SelectControl
-              v-model="draft.capabilities[field]"
-              :options="[
-                { value: null, label: '未知' },
-                { value: true, label: '支持' },
-                { value: false, label: '不支持' },
-              ]"
-          /></SettingRow>
-        </div>
-      </Disclosure>
-      <div class="section-divider" />
-      <JsonValues
-        v-if="openContainer(modelParametersSchema) && !modelParametersSchema.required?.length"
-        v-model="draft.parameters"
-        title="额外推理参数"
-        description="随请求传给模型提供商，支持嵌套对象和列表。"
-        :labels="draft.category === 'llm' ? modelParametersSchema.properties : undefined"
-      />
-      <StructuredSettings
-        v-else
-        v-model="draft.parameters"
-        title="额外推理参数"
-        description="留空时使用模型适配器的默认参数。"
-        :schema="modelParametersSchema"
-      />
-      <div v-if="!creating" class="action-strip">
-        <UiButton variant="secondary" :busy="busy === 'test'" @click="testCurrent()"
-          >测试模型</UiButton
-        ><span>{{
-          {
-            embedding: "发送样例文本，验证返回的向量。",
-            rerank: "对样例文档排序，验证返回的评分。",
-          }[draft.category] || "发送最小文本请求验证协议、参数和凭据。"
-        }}</span>
-      </div>
-    </section>
-
-    <section v-else-if="type === 'databases'" class="editor-panel">
+    <section v-if="type === 'databases'" class="editor-panel">
       <ConfigurationModes v-model="configurationMode" advanced-label="连接选项">
         <template #basic>
           <div class="settings-group">
@@ -486,45 +294,6 @@ onMounted(() => {
         >
       </div>
       <ToolDescriptionEditor v-model:draft="draft" />
-    </section>
-
-    <section v-else-if="type === 'mcp_servers'" class="editor-panel">
-      <ConfigurationModes v-model="configurationMode" advanced-label="自定义 Header">
-        <template #basic>
-          <div class="settings-group">
-            <SettingRow title="Streamable HTTP URL" required
-              ><input
-                v-model="draft.url"
-                class="field control-wide"
-                type="url"
-                required /></SettingRow
-            ><SettingRow
-              title="认证凭据"
-              :description="draft.credential_secret_ref ? '留空沿用已保存的凭据。' : undefined"
-              ><input
-                :value="secret"
-                class="field control-wide"
-                type="password"
-                @input="emit('update:secret', $event.target.value)" /></SettingRow
-            ><SettingRow title="请求超时（秒）" description="同时用于连接和工具调用。"
-              ><input
-                v-model.number="draft.timeout_seconds"
-                class="field compact-control"
-                type="number"
-                required
-                min="1"
-            /></SettingRow>
-          </div>
-        </template>
-        <template #advanced>
-          <StructuredSettings v-model="draft.headers" :schema="stringMapSchema" headerless />
-        </template>
-      </ConfigurationModes>
-      <div v-if="!creating" class="action-strip">
-        <UiButton variant="secondary" :busy="busy === 'test'" @click="testCurrent()"
-          >测试连接</UiButton
-        >
-      </div>
     </section>
 
     <section v-else-if="type === 'remote_agents'" class="editor-panel">

@@ -762,3 +762,92 @@ def test_structured_configuration_uses_one_responsive_editor(
             options.locator(".choice-control").first.get_by_role("radio", name="调试模式")
         ).to_be_visible()
         assert not errors
+
+
+def test_mcp_connection_headers_and_discovered_tools(tmp_path, admin_page, monkeypatch):
+    from meldfabric.mcp.manager import MCPServerStatus
+
+    kit = prepare_test_kit(state_dir=tmp_path, admin_key="editor-admin", debug=False)
+    tools = (
+        {
+            "name": "search_orders",
+            "description": "按条件搜索订单",
+            "args_schema": {
+                "json": {
+                    "type": "object",
+                    "properties": {"order_id": {"type": "string", "description": "订单编号"}},
+                    "required": ["order_id"],
+                },
+            },
+        },
+        {"name": "ping", "description": "检查版本", "args_schema": {"type": "object"}},
+    )
+
+    async def probe(_revision, server):
+        assert server.headers == {"X-Team": "support", "X-Region": "east"}
+        return MCPServerStatus(server.id, True, tools)
+
+    monkeypatch.setattr(kit.mcp, "test_server", probe)
+    with admin_page(kit) as (page, origin):
+
+        def click(name):
+            page.get_by_role("button", name=name, exact=True).click()
+
+        page.goto(origin + "/admin/ui/resources/mcp_servers/new")
+        page.get_by_label("管理员 Key").fill("editor-admin")
+        click("进入工作台")
+        page.get_by_role("textbox", name="服务地址").fill("https://example.invalid/mcp")
+        page.get_by_role("tab", name="自定义 Header").click()
+        click("导入 JSON")
+        source = page.get_by_label("JSON 数据")
+        source.fill('{"X-Team": 123}')
+        click("校验并预览")
+        expect(page.get_by_role("alert")).to_contain_text("X-Team")
+        source.fill('{"X-Team":"support"}')
+        click("校验并预览")
+        click("确认导入")
+        click("自定义 Header · 添加字段")
+        key = page.get_by_label("字段名", exact=True)
+        key.fill("x-team")
+        page.get_by_label("文本值").fill("east")
+        click("添加")
+        expect(page.get_by_role("alert")).to_contain_text("重复")
+        key.fill("X-Region")
+        click("添加")
+        click("保存")
+        overview = page.get_by_role("region", name="连接概览")
+        expect(overview).to_contain_text("https://example.invalid/mcp")
+        expect(overview).to_contain_text("2 项")
+        expect(page.get_by_role("button", name="保存", exact=True)).to_have_count(0)
+        click("测试连接")
+        catalogue = page.get_by_role("region", name="服务工具")
+        rows = catalogue.locator(".mcp-tool")
+        expect(rows).to_have_count(2)
+        catalogue.get_by_role("searchbox").fill("order_id")
+        expect(rows).to_have_count(1)
+        catalogue.get_by_role("button", name="search_orders").click()
+        detail = page.get_by_role("dialog", name="search_orders")
+        expect(detail.get_by_text("订单编号", exact=True)).to_be_visible()
+        expect(detail.locator(".required-mark")).to_have_count(1)
+        page.keyboard.press("Escape")
+        expect(detail).not_to_be_visible()
+        click("编辑连接")
+        page.get_by_role("textbox", name="服务地址").fill("https://example.invalid/discard")
+        page.mouse.click(8, 8)
+        expect(overview).to_contain_text("https://example.invalid/mcp")
+        expect(rows).to_have_count(1)
+        click("编辑连接")
+        expect(page.get_by_role("textbox", name="服务地址")).to_have_value(
+            "https://example.invalid/mcp"
+        )
+        page.get_by_role("textbox", name="服务地址").fill("https://example.invalid/another")
+        page.get_by_role("tab", name="自定义 Header").click()
+        click("自定义 Header · 添加字段")
+        expect(key).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(key).not_to_be_visible()
+        click("保存")
+        expect(overview).to_contain_text("https://example.invalid/another")
+        expect(rows).to_have_count(0)
+        click("测试连接")
+        expect(rows).to_have_count(2)
