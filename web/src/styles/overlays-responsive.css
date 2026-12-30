@@ -363,24 +363,6 @@ dialog::backdrop {
   .settings-group {
     grid-template-columns: 1fr;
   }
-  .split-editor {
-    grid-template-columns: 1fr;
-  }
-  .split-index {
-    display: flex;
-    gap: 4px;
-    padding: 10px 0;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    overflow-x: auto;
-  }
-  .split-index > button:not(.ui-button) {
-    width: auto;
-    min-width: 120px;
-  }
-  .split-editor-body {
-    padding-left: 0;
-  }
   .protocol-grid,
   .choice-grid,
   .diagnostic-summary,
@@ -395,13 +377,6 @@ dialog::backdrop {
   }
   .snapshot-list time {
     display: none;
-  }
-  .editor-footer.compact {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .variable-list {
-    flex-wrap: wrap;
   }
   .template-grid {
     grid-template-columns: 1fr;

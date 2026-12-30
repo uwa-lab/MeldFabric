@@ -36,9 +36,11 @@ def test_agent_required_fields_survive_tab_changes_and_prefilled_selects_are_unm
         name.fill("browser_required_agent")
         page.get_by_role("button", name="Prompt", exact=True).click()
         version = page.get_by_label("版本名称").first
+        version_top = version.bounding_box()["y"]
         version.fill("测试 版本")
         page.get_by_role("button", name="新增版本").click()
         expect(version).not_to_be_visible()
+        assert page.get_by_label("版本名称").last.bounding_box()["y"] == version_top
         save.click()
         expect(version).to_be_focused()
         expect(version).to_have_value("测试 版本")

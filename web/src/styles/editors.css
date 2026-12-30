@@ -235,6 +235,7 @@
   color: var(--ink);
 }
 .split-index small {
+  flex: none;
   font-size: var(--font-10);
 }
 .split-index > button.active small {
@@ -244,22 +245,24 @@
   min-width: 0;
   padding: 22px 0 22px 26px;
 }
-.prompt-editor .split-editor-body > label + label {
-  display: block;
-  margin-top: 16px;
+.prompt-editor .split-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 .prompt-content {
   min-height: 280px !important;
 }
 .editor-footer.compact {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-top: 14px;
 }
 .variable-list {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   color: var(--muted);
@@ -276,6 +279,28 @@
 .variable-list button:hover {
   color: var(--ink);
   background: var(--hover);
+}
+@container (max-width: 700px) {
+  .split-editor {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+  .split-index {
+    flex-flow: row wrap;
+    align-items: center;
+    padding: 10px 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .split-index > button:not(.ui-button),
+  .split-index > .ui-button {
+    width: auto;
+    max-width: 100%;
+    gap: 8px;
+  }
+  .split-editor-body {
+    padding-left: 0;
+  }
 }
 
 .binding-grid {
