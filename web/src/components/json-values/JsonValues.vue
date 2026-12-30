@@ -1,17 +1,20 @@
 <script setup>
-import { computed, defineAsyncComponent, ref, shallowRef } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { confirmAction } from "../../dialogs.js";
 import { arrayItems, changeValue, checkField } from "../../domain/jsonValues.js";
 import Icon from "../Icon.vue";
+import JsonEntryDialog from "./JsonEntryDialog.vue";
+import JsonImportDialog from "./JsonImportDialog.vue";
 import JsonValueTree from "./JsonValueTree.vue";
 
-const JsonEntryDialog = defineAsyncComponent(() => import("./JsonEntryDialog.vue"));
-const JsonImportDialog = defineAsyncComponent(() => import("./JsonImportDialog.vue"));
 const props = defineProps({
   title: String,
   description: String,
   kind: { type: String, default: "object" },
   items: [Object, Boolean],
+  additionalProperties: Object,
+  validate: Function,
+  headerless: Boolean,
   labels: Object,
   reserved: Object,
   required: Boolean,
@@ -26,16 +29,17 @@ const target = shallowRef(null);
 const importing = ref(false);
 const revision = ref(0);
 
-function check(value) {
+function check(value, editing) {
   for (const [key, item] of Object.entries(value)) {
     if (Object.hasOwn(props.reserved || {}, key))
       throw new Error("请在上方的固定字段中设置「" + key + "」。");
     checkField(
-      array.value ? props.items : props.labels?.[key],
+      array.value ? props.items : (props.labels?.[key] ?? props.additionalProperties),
       item,
       array.value ? "[" + key + "]" : key,
     );
   }
+  props.validate?.(value, editing);
 }
 function entry(path = [], key) {
   const parent = path.reduce((node, k) => node[k], data.value);
@@ -45,7 +49,14 @@ function entry(path = [], key) {
       : path.length === 1
         ? arrayItems(props.labels?.[path[0]])
         : null;
-  target.value = { parent, path, key, items, caption: [props.title, ...path].join(" / ") };
+  target.value = {
+    parent,
+    path,
+    key,
+    items,
+    additionalProperties: path.length ? null : props.additionalProperties,
+    caption: [props.title, ...path].join(" / "),
+  };
 }
 function finishEntry(result) {
   if (result) {
@@ -95,7 +106,7 @@ function move(row, offset) {
   <section class="json-values">
     <header class="json-toolbar">
       <div>
-        <h3>{{ title }}<RequiredMark v-if="required" /></h3>
+        <h3 v-if="!headerless">{{ title }}<RequiredMark v-if="required" /></h3>
         <UiDescription v-if="description">{{ description }}</UiDescription>
       </div>
       <div class="json-tools">
@@ -122,6 +133,7 @@ function move(row, offset) {
       @remove="remove"
       @move="move"
     />
+    <slot v-else name="empty" />
     <JsonImportDialog
       v-if="importing"
       :title="title"

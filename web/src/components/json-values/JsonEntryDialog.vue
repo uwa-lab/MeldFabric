@@ -38,7 +38,9 @@ const presets = computed(() =>
 );
 const spec = computed(() => {
   if (isArray) return props.target.items;
-  return Object.hasOwn(props.labels || {}, name.value) ? props.labels[name.value] : null;
+  return Object.hasOwn(props.labels || {}, name.value)
+    ? props.labels[name.value]
+    : props.target.additionalProperties;
 });
 const types = computed(() => fieldTypes(spec.value));
 const numberHint = computed(() => {
@@ -70,7 +72,7 @@ function submit(dismiss) {
       ? parseValues(String(raw), kind.value)
       : raw;
     if (isArray) checkField(spec.value, value, "条目");
-    else if (!path.length) props.check({ [name.value]: value });
+    else if (!path.length) props.check({ [name.value]: value }, { parent, key });
     dismiss({ name: name.value, value });
   } catch (e) {
     error.value = e.message;
@@ -91,18 +93,17 @@ function submit(dismiss) {
           >{{ schema.title || field }}</UiButton
         >
       </div>
-      <div class="json-key-type">
+      <div v-if="!isArray || types.length > 1" :class="{ 'json-key-type': types.length > 1 }">
         <label v-if="!isArray"
           ><span>字段名<RequiredMark /></span>
           <input v-model="name" class="field" aria-label="字段名" required autocomplete="off" />
         </label>
-        <div class="json-control">
+        <div v-if="types.length > 1" class="json-control">
           <span>值类型</span>
           <SelectControl
             v-model="kind"
             aria-label="值类型"
             :options="types"
-            :disabled="types.length === 1"
             @update:model-value="error = ''"
           />
         </div>
